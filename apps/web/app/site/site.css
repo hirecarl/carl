@@ -1851,7 +1851,7 @@ mark {
 
 /* the slack mock */
 .sk-stage {
-  background: #2d1b5e url(/assets/scenes/hero-golden.svg?v=1) center bottom / cover no-repeat;
+  background: #4cc8ff url(/assets/scenes/hero-beach.svg?v=1) center bottom / cover no-repeat;
   padding: 64px 48px 96px;
   border-radius: 28px;
 }
