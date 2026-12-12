@@ -120,9 +120,11 @@ describe("MCP presets", () => {
     ).toEqual([connections[0]]);
   });
 
-  it("keeps Todoist and Calendly private to the member who connects them", () => {
+  it("keeps Todoist, Calendly, Granola and Fireflies private to the member who connects them", () => {
     expect(mcpPresets.todoist.private).toBe(true);
     expect(mcpPresets.calendly.private).toBe(true);
+    expect(mcpPresets.granola.private).toBe(true);
+    expect(mcpPresets.fireflies.private).toBe(true);
   });
 });
 

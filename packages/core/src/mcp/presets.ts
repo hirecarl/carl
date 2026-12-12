@@ -344,9 +344,10 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
   granola: {
     name: "Granola",
     // OAuth with dynamic registration or a client metadata document, checked on 2026-12-09.
-    // Carl reads the notes the approving member can see in Granola.
+    // Meeting notes are personal, so each member connects their own.
     url: "https://mcp.granola.ai/mcp",
     auth: "oauth",
+    private: true,
     docs: "https://docs.granola.ai/help-center/sharing/integrations/mcp",
     capabilities: "search and read meeting notes, summaries and transcripts",
     // Granola's "Read-only" tools from the docs above on 2026-12-09. Transcript tools need a
@@ -1002,8 +1003,10 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     name: "Fireflies",
     // OAuth with dynamic registration or a client metadata document, checked against the
     // server's OAuth metadata on 2026-12-11.
+    // Meeting transcripts are personal, so each member connects their own.
     url: "https://api.fireflies.ai/mcp",
     auth: "oauth",
+    private: true,
     docs: "https://docs.fireflies.ai/getting-started/mcp-configuration",
     capabilities: "search and read meeting transcripts, summaries, channels and soundbites",
     // Reads from https://docs.fireflies.ai/mcp-tools/overview on 2026-12-11. Sharing, uploads,

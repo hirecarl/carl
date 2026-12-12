@@ -204,11 +204,10 @@ it("lists the presets that aren't connected yet with their connect commands", ()
   expect(text).toContain(
     "Amplitude (`connect amplitude`), Mixpanel (`connect mixpanel`), Supabase",
   );
-  expect(text).toContain("Close (`connect close-crm`), Pipedrive (`connect pipedrive`)");
-  expect(text).toContain("Fireflies (`connect fireflies`).");
+  expect(text).toContain("Close (`connect close-crm`), Pipedrive (`connect pipedrive`).");
   // Each member connects their own personal presets, so those are offered apart.
   expect(text).toContain(
-    ". Connect your own: Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Calendly (`connect calendly`).",
+    ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`).",
   );
   expect(text).not.toContain("connect notion");
   expect(text).not.toContain("Not set up on this deployment");
@@ -229,7 +228,7 @@ it("says which presets this deployment hasn't set up instead of offering them", 
     ).blocks,
   );
   expect(text).toContain(
-    ". Connect your own: Google Calendar (`connect google-calendar`), Todoist (`connect todoist`), Calendly (`connect calendly`). Not set up",
+    ". Connect your own: Granola (`connect granola`), Google Calendar (`connect google-calendar`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`). Not set up",
   );
   expect(text).toContain("Not set up on this deployment: HubSpot, Google Drive.");
   expect(text).not.toContain("connect hubspot");
