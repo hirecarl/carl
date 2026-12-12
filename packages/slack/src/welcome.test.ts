@@ -47,8 +47,9 @@ it("offers a public channel picker, one button per preset connection and a skip"
   const buttons = blocks.flatMap((block) =>
     block.type === "actions" ? block.elements.map((element) => element.action_id) : [],
   );
+  // Slack allows 25 elements in an actions block, so the first 24 presets get buttons.
   expect(buttons).toEqual([
-    ...mcpPreset.options.map((preset) => `${ONBOARDING_ACTIONS.connect}${preset}`),
+    ...mcpPreset.options.slice(0, 24).map((preset) => `${ONBOARDING_ACTIONS.connect}${preset}`),
     ONBOARDING_ACTIONS.skip,
   ]);
 

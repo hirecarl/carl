@@ -1161,6 +1161,37 @@ it("connects monday.com by its key and asks before its GraphQL tool, which can w
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
 
+it("connects Close by its key and selects it by name with CRM, never the verb", async () => {
+  const closeUrl = "https://mcp.close.com/mcp";
+  const read: JSONSchema7 = { type: "object", properties: { query: { type: "string" } } };
+  const pkce = mockOAuthMcp(closeUrl, [
+    { name: "find_leads", description: "Leads", inputSchema: read },
+    { name: "submit_feedback", inputSchema: read, annotations: { readOnlyHint: true } },
+    { name: "create_lead", inputSchema: { type: "object" } },
+  ]);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target: "close-crm", private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(messages.find(({ text }) => text.includes("Close is connected"))?.text).toContain(
+    "Carl can search and read leads",
+  );
+  const verb = await stub.mcpTools({ actor: member, text: "close the ticket once it ships" });
+  expect(verb.selected).toBe(false);
+  const chosen = await stub.mcpTools({ actor: member, text: "which Close CRM leads went quiet?" });
+  expect(chosen.tools.map(({ name, policy }) => [name, policy])).toEqual([
+    ["find_leads", "auto"],
+    ["create_lead", "ask"],
+    ["submit_feedback", "ask"],
+  ]);
+  const id = z.string().parse(chosen.tools[0]?.connectionId);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+}, 25_000);
+
 it("connects the Stripe preset with an agent key and asks before writes", async () => {
   let accepted = true;
   mockMcp(

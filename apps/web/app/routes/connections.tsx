@@ -26,6 +26,11 @@ const logos: Partial<Record<string, string>> = {
   airtable: "/assets/logos/airtable.svg",
   vercel: "/assets/logos/vercel.svg",
   mixpanel: "/assets/logos/mixpanel.svg",
+  supabase: "/assets/logos/supabase.svg",
+  neon: "/assets/logos/neon.svg",
+  miro: "/assets/logos/miro.svg",
+  todoist: "/assets/logos/todoist.svg",
+  calendly: "/assets/logos/calendly.svg",
 };
 
 const statusText = {

@@ -53,6 +53,14 @@ describe("MCP presets", () => {
       vercel: ["oauth", "https://mcp.vercel.com"],
       amplitude: ["oauth", "https://mcp.amplitude.com/mcp"],
       mixpanel: ["oauth", "https://mcp.mixpanel.com/mcp"],
+      supabase: ["oauth", "https://mcp.supabase.com/mcp"],
+      neon: ["oauth", "https://mcp.neon.tech/mcp"],
+      miro: ["oauth", "https://mcp.miro.com/"],
+      todoist: ["oauth", "https://ai.todoist.net/mcp"],
+      "close-crm": ["oauth", "https://mcp.close.com/mcp"],
+      pipedrive: ["oauth", "https://mcp.pipedrive.ai/mcp"],
+      fireflies: ["oauth", "https://api.fireflies.ai/mcp"],
+      calendly: ["oauth", "https://mcp.calendly.com"],
     });
   });
 
@@ -94,6 +102,29 @@ describe("MCP presets", () => {
     expect(
       selectConnections("which <http://monday.com|monday.com> items are overdue?", connections),
     ).toEqual([connections[0]]);
+  });
+  it("matches Close by name with CRM or its domain, never the verb", () => {
+    const connections = [
+      { name: "Close", preset: "close-crm" },
+      { name: "Linear", preset: "linear" },
+    ] as const;
+    expect(findMcpPreset("close")).toBeUndefined();
+    expect(selectConnections("close the Linear issue once it ships", connections)).toEqual([
+      connections[1],
+    ]);
+    expect(selectConnections("which Close CRM leads went quiet?", connections)).toEqual([
+      connections[0],
+    ]);
+    expect(
+      selectConnections("open opportunities in <http://close.com|close.com>", connections),
+    ).toEqual([connections[0]]);
+  });
+
+  it("keeps Todoist, Calendly, Granola and Fireflies private to the member who connects them", () => {
+    expect(mcpPresets.todoist.private).toBe(true);
+    expect(mcpPresets.calendly.private).toBe(true);
+    expect(mcpPresets.granola.private).toBe(true);
+    expect(mcpPresets.fireflies.private).toBe(true);
   });
 });
 
@@ -202,6 +233,38 @@ describe("preset tool policy defaults", () => {
     ["mixpanel", "List-Cohorts", "auto"],
     ["mixpanel", "Update-Dashboard", "ask"],
     ["mixpanel", "Delete-Cohort", "ask"],
+    ["supabase", "list_tables", "auto"],
+    ["supabase", "get_advisors", "auto"],
+    ["supabase", "execute_sql", "ask"],
+    ["supabase", "get_publishable_keys", "ask"],
+    ["neon", "describe_project", "auto"],
+    ["neon", "list_branches", "auto"],
+    ["neon", "run_sql", "ask"],
+    ["neon", "get_connection_string", "ask"],
+    ["miro", "content_search", "auto"],
+    ["miro", "canvas_read_as_svg", "auto"],
+    ["miro", "board_share", "ask"],
+    ["miro", "image_get_upload_url", "ask"],
+    ["todoist", "find-tasks", "auto"],
+    ["todoist", "get-overview", "auto"],
+    ["todoist", "add-tasks", "ask"],
+    ["todoist", "export-project", "ask"],
+    ["close-crm", "find_leads", "auto"],
+    ["close-crm", "fetch_meeting_transcript", "auto"],
+    ["close-crm", "create_lead", "ask"],
+    ["close-crm", "submit_feedback", "ask"],
+    ["pipedrive", "searchDeals", "auto"],
+    ["pipedrive", "getAccountContext", "auto"],
+    ["pipedrive", "updateDeal", "ask"],
+    ["pipedrive", "getMailThreadMessages", "ask"],
+    ["fireflies", "fireflies_get_transcript", "auto"],
+    ["fireflies", "fireflies_search", "auto"],
+    ["fireflies", "fireflies_share_meeting", "ask"],
+    ["fireflies", "fred_session_create", "ask"],
+    ["calendly", "meetings-list_events", "auto"],
+    ["calendly", "availability-list_user_busy_times", "auto"],
+    ["calendly", "meetings-cancel_event", "ask"],
+    ["calendly", "meetings-list_event_invitees", "ask"],
   ] as const)("%s %s is %s", (preset, name, expected) => {
     expect(decideToolPolicy({ ...tool, name }, { preset }, clean)).toBe(expected);
   });
