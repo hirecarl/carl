@@ -64,3 +64,6 @@ jobs:
             echo "$path $code"
             [[ "$code" == 200 || "$code" == 302 ]] || exit 1
           done
+          # Connection links, OAuth callbacks and webhooks all need the agent to accept this host.
+          curl -fsS https://hirecarl.com/mcp/client/T0DEPLOYCHECK |
+            jq -e '.client_id == "https://hirecarl.com/mcp/client/T0DEPLOYCHECK"'
