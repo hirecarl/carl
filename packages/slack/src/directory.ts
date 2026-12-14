@@ -1,4 +1,4 @@
-import type { WorkspaceId } from "@carl/core";
+import type { MemberId, WorkspaceId } from "@carl/core";
 import { SlackAPIClient } from "slack-web-api-client";
 import { z } from "zod";
 import { publicChannel } from "./channels.js";
@@ -50,21 +50,23 @@ async function collect(
   return { names: names.toSorted((a, b) => a.name.localeCompare(b.name)), partial: cursor !== "" };
 }
 
-/** Public channels Carl may learn from: current ones, not shared with another company. */
-export function channelNames(token: string) {
+/** Current public channels not shared with another company: all of them, or one member's. */
+function publicChannels(token: string, member?: MemberId) {
   const client = new SlackAPIClient(token, { retryHandlers: [] });
   return collect(async (cursor) => {
-    const result = await slackCall(
-      "conversations.list",
-      () =>
-        client.conversations.list({
-          types: ["public_channel"],
-          exclude_archived: true,
-          limit: PAGE_SIZE,
-          ...(cursor && { cursor }),
-        }),
-      channelPage,
-    );
+    const request = {
+      types: ["public_channel" as const],
+      exclude_archived: true,
+      limit: PAGE_SIZE,
+      ...(cursor && { cursor }),
+    };
+    const result = await (member
+      ? slackCall(
+          "users.conversations",
+          () => client.users.conversations({ ...request, user: member }),
+          channelPage,
+        )
+      : slackCall("conversations.list", () => client.conversations.list(request), channelPage));
     return {
       names: result.channels.flatMap((row) => {
         const { data } = namedChannel.safeParse(row);
@@ -82,6 +84,12 @@ export function channelNames(token: string) {
     };
   });
 }
+
+/** Public channels Carl may learn from. */
+export const channelNames = (token: string) => publicChannels(token);
+
+/** The public channels this member has joined, whether or not Carl is in them. */
+export const memberChannels = (token: string, member: MemberId) => publicChannels(token, member);
 
 /** Full members of the workspace: no apps, guests or people who left. */
 export function memberNames(token: string, workspace: WorkspaceId) {

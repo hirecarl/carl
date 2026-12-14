@@ -1,15 +1,18 @@
-import { workspaceId } from "@carl/core";
+import { memberId, workspaceId } from "@carl/core";
 import { afterEach, expect, it, vi } from "vitest";
-import { channelNames, memberNames } from "./index.js";
+import { channelNames, memberChannels, memberNames } from "./index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function stubSlack(reply: (cursor: string | null, method: string) => object) {
+function stubSlack(reply: (cursor: string | null, method: string, user: string | null) => object) {
   const fetcher = vi.fn<typeof fetch>(async (input, init) => {
     const request = new Request(input, init);
     const method = new URL(request.url).pathname.replace("/api/", "");
-    const cursor = new URLSearchParams(await request.text()).get("cursor");
-    return Response.json({ ok: true, ...reply(cursor, method) });
+    const fields = new URLSearchParams(await request.text());
+    return Response.json({
+      ok: true,
+      ...reply(fields.get("cursor"), method, fields.get("user")),
+    });
   });
   vi.stubGlobal("fetch", fetcher);
   return fetcher;
@@ -66,6 +69,18 @@ it("lists full members only, falling back to the handle when there is no full na
       { id: "U2", name: "Ada Lovelace", detail: "@ada" },
       { id: "U1", name: "zed", detail: "@zed" },
     ],
+    partial: false,
+  });
+});
+
+it("lists the public channels one member is in", async () => {
+  stubSlack((_cursor, method, user) =>
+    method === "users.conversations" && user === "U1"
+      ? { channels: [{ ...channel, id: "C1", name: "support" }] }
+      : { channels: [] },
+  );
+  await expect(memberChannels("xoxb-fixture", memberId.parse("U1"))).resolves.toEqual({
+    names: [{ id: "C1", name: "support" }],
     partial: false,
   });
 });

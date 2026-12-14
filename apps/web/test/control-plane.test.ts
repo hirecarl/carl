@@ -1874,20 +1874,19 @@ it("loads learned facts for the selected workspace and posts confirmed Forget as
   const context = new RouterContextProvider();
   context.set(servicesContext, () => webServices({ ...env, CARL_AGENT: binding }, Date.now));
   const query = "a".repeat(200);
-  const url = `${origin}/app/memory?team=TMEMORY&q=${query}truncated`;
+  const url = `${origin}/app/memory?team=TMEMORY`;
   const headers = { Cookie: owner.cookie, Origin: origin };
   const request = new Request(url, { headers });
   const caller = { workspaceId: "TMEMORY", memberId: "UWebMemory", orgId: owner.org };
   await expect(memoryLoader({ request, context })).resolves.toMatchObject({
     team: "TMEMORY",
-    query,
     names,
     settings: { role: "member", memory: { total: 1 } },
     learned,
   });
-  expect(learnedFacts).toHaveBeenCalledExactlyOnceWith({ ...caller, query });
+  expect(learnedFacts).toHaveBeenCalledExactlyOnceWith({ ...caller, query: "" });
 
-  const fields = { kind: "forget-learned-fact", team: "TMEMORY", id: "7" };
+  const fields = { kind: "forget-learned-fact", team: "TMEMORY", id: "7", query: "" };
   const submit = (body: Record<string, string>, requestOrigin = origin) =>
     memoryAction({
       request: new Request(url, {
@@ -1905,6 +1904,19 @@ it("loads learned facts for the selected workspace and posts confirmed Forget as
   expect(forgetLearnedFact).not.toHaveBeenCalled();
   await expect(submit(confirmed)).resolves.toEqual({ notice: "Fact forgotten." });
   expect(forgetLearnedFact).toHaveBeenCalledExactlyOnceWith({ ...caller, id: 7 });
+
+  // The words someone searches for stay in the form post, never in an address analytics can see.
+  const search = { kind: "search-learned-facts", team: "TMEMORY", query };
+  learnedFacts.mockClear();
+  await expect(submit(search)).resolves.toMatchObject({ search: { query, learned } });
+  await expect(submit({ ...search, query: "x".repeat(201) })).resolves.toEqual({
+    notice: "Check the value and try again.",
+  });
+  await expect(submit({ ...confirmed, query })).resolves.toEqual({
+    notice: "Fact forgotten.",
+    search: { query, learned },
+  });
+  expect(learnedFacts.mock.calls).toEqual([[{ ...caller, query }], [{ ...caller, query }]]);
 
   const fallback = {
     settings: { role: "member", memory: { total: 1 } },
@@ -1977,10 +1989,12 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
       names: [
         { id: "CIN", name: "general", joined: true },
         { id: "COUT", name: "random" },
+        { id: "CNOTTHEIRS", name: "finance", joined: true },
       ],
       partial: false,
     }),
   );
+  let memberChannels: readonly string[] | undefined = ["CIN", "COUT"];
   const createSchedule = vi.fn<ConnectionsBinding["createSchedule"]>(() =>
     Promise.resolve({ created: "abcdef" }),
   );
@@ -1993,7 +2007,12 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
         directory,
         createSchedule,
         taskDefaults: () =>
-          Promise.resolve({ role: "member", tz: "Africa/Lagos", cost: microUsd(50_000) }),
+          Promise.resolve({
+            role: "member",
+            tz: "Africa/Lagos",
+            cost: microUsd(50_000),
+            memberChannels,
+          }),
         schedules: () =>
           Promise.resolve({
             role: "member",
@@ -2032,8 +2051,13 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
     tz: "Africa/Lagos",
     cost: 50_000,
     connections: [{ id: "c_aaaaaaaa", personal: false }],
-    channels: { names: [{ id: "CIN" }] },
+    channels: { names: [{ id: "CIN", name: "general", joined: true }] },
   });
+  memberChannels = undefined;
+  await expect(newTaskPage(get("/x"), services, "standup")).resolves.toMatchObject({
+    channels: undefined,
+  });
+  memberChannels = ["CIN", "COUT"];
   await expect(newTaskPage(get("/x"), services, "own")).resolves.toMatchObject({
     connections: [{ id: "c_aaaaaaaa" }, { id: "c_cccccccc" }],
   });
@@ -2073,7 +2097,7 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
   );
   await send({ to: "me", connection: "" });
   expect(createSchedule).toHaveBeenLastCalledWith(
-    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: undefined } }),
+    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: null } }),
   );
   await expect(schedulesPage(get("/schedules?added=abcdef"), services)).resolves.toMatchObject({
     added: { id: "abcdef" },

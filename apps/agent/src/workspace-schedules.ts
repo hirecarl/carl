@@ -308,6 +308,7 @@ export class WorkspaceSchedules {
       const [same] = this.sql`SELECT * FROM schedules WHERE status = 'active'
         AND creator = ${owner.memberId} AND org_id IS ${draft.orgId}
         AND channel_id = ${owner.channelId} AND connection_id IS ${draft.connectionId}
+        AND thread_ts IS ${draft.threadTs} AND tz = ${draft.tz}
         AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)}`.map(decode);
       if (same) return { kind: "saved", schedule: same };
       return { kind: "saved", schedule: await this.insert(owner, draft, next) };

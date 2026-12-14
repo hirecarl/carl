@@ -8,9 +8,10 @@ import {
 } from "@carl/core";
 import type { McpActor, MemberId, OrgId, WorkspaceId } from "@carl/core";
 import { quoteModelCost } from "@carl/metering";
-import { SlackChannels } from "@carl/slack";
+import { SlackChannels, memberChannels } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
 import { z } from "zod";
+import { agentLogger, errorCode } from "./wiring/config.js";
 import type { agentConfig } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 
@@ -22,7 +23,8 @@ export const newTask = z.object({
   time: z.string(),
   /** Without one, Carl sends the results to the member directly. */
   channelId: z.string().max(32).optional(),
-  connectionId: connectionId.optional(),
+  /** Null uses no connection, whatever the prompt names. */
+  connectionId: connectionId.nullable(),
 });
 
 interface TaskServices {
@@ -59,8 +61,19 @@ async function runCost({ stub, workspace, actor, config }: TaskServices) {
 }
 
 export async function taskDefaults(services: TaskServices) {
-  const [tz, cost] = await Promise.all([memberZone(services), runCost(services)]);
-  return { tz, cost };
+  const { actor, installed, workspace } = services;
+  const [tz, cost, channels] = await Promise.all([
+    memberZone(services),
+    runCost(services),
+    memberChannels(installed.token, actor.memberId).catch((error: unknown) => {
+      // The task can still go to the member directly.
+      agentLogger().warn("dashboard.member_channels.failed", {
+        workspaceId: workspace,
+        code: errorCode(error),
+      });
+    }),
+  ]);
+  return { tz, cost, memberChannels: channels?.names.map(({ id }) => id) };
 }
 
 /** Saves a task from the web under the rules a schedule drafted in Slack follows. */
@@ -69,18 +82,29 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
   const { prompt, days, time, channelId, connectionId: picked } = task;
   const rule = scheduleRule.safeParse({ kind: "weekly", days: days.toSorted(), time });
   if (!rule.success) return { notice: "Choose a day and time." };
-  const route = await stub.mcpScheduleRoute({ actor, text: prompt, connectionId: picked });
-  if (route.kind === "refused") return { notice: route.message };
-  const connection = route.kind === "connection" ? route : undefined;
+  const connection =
+    picked === null
+      ? undefined
+      : await stub.mcpScheduleRoute({ actor, text: prompt, connectionId: picked });
+  if (connection?.kind === "refused") return { notice: connection.message };
+  if (connection?.kind === "none") return { notice: "Choose a connection that still works." };
   const slack = new SlackChannels(installed.token);
   if (channelId !== undefined) {
     if (connection?.private)
       return {
         notice: `${connection.name} is connected only for you, so this task can only message you directly.`,
       };
-    const channel = await slack.info(channelId);
-    if (!channel?.is_member || channel.is_ext_shared)
-      return { notice: "Choose a public channel Carl is in." };
+    const [channel, theirs] = await Promise.all([
+      slack.info(channelId),
+      memberChannels(installed.token, actor.memberId),
+    ]);
+    // In Slack a member asks from inside the channel, so here they must be in it too.
+    if (
+      !channel?.is_member ||
+      channel.is_ext_shared ||
+      !theirs.names.some(({ id }) => id === channelId)
+    )
+      return { notice: "Choose a public channel that you and Carl are both in." };
   }
   const result = await stub.createSchedule({
     workspaceId: workspace,
