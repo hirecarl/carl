@@ -314,7 +314,7 @@ it("asks before a custom read-only-hinted tool, then runs it once after the requ
   expect(blocks).toContain("approval:approve");
   expect(blocks).toContain("approval:reject");
   expect(blocks).toContain('\\"query\\": \\"q4\\"');
-  expect(blocks).toContain("Carl wants to run *list_reports* on *metrics*");
+  expect(blocks).toContain("*List reports* in *metrics*");
   expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
   expect(model.doStreamCalls).toHaveLength(2);
   expect(row).toMatchObject({ status: "pending", card_channel: channel });
