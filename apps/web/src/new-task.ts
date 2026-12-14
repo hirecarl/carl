@@ -66,6 +66,7 @@ export async function newTaskPage(request: Request, web: Services, id: string) {
   if (!task) return { ...scope, notice: "That task isn’t available. Choose another one." };
   if (!result || result.defaults.role === "ineligible") return scope;
   const { listed, defaults, channels } = result;
+  const theirs = defaults.memberChannels && new Set(defaults.memberChannels);
   return {
     ...scope,
     task,
@@ -73,10 +74,11 @@ export async function newTaskPage(request: Request, web: Services, id: string) {
     connections: usable(task, listed.connections),
     tz: defaults.tz,
     cost: defaults.cost,
-    channels: channels && {
-      ...channels,
-      names: channels.names.filter(({ joined }) => joined),
-    },
+    channels: channels &&
+      theirs && {
+        ...channels,
+        names: channels.names.filter(({ id, joined }) => joined && theirs.has(id)),
+      },
   };
 }
 
@@ -89,7 +91,7 @@ const form = z
     prompt: z.string().trim().min(1).max(2_000),
     repeat: days,
     time: z.string().regex(/^\d{2}:\d{2}$/),
-    connection: z.union([connectionId, z.literal("").transform(() => undefined)]).optional(),
+    connection: z.union([connectionId, z.literal("").transform(() => null)]),
   })
   .and(
     z.discriminatedUnion("to", [

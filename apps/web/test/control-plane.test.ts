@@ -1897,10 +1897,12 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
       names: [
         { id: "CIN", name: "general", joined: true },
         { id: "COUT", name: "random" },
+        { id: "CNOTTHEIRS", name: "finance", joined: true },
       ],
       partial: false,
     }),
   );
+  let memberChannels: readonly string[] | undefined = ["CIN", "COUT"];
   const createSchedule = vi.fn<ConnectionsBinding["createSchedule"]>(() =>
     Promise.resolve({ created: "abcdef" }),
   );
@@ -1913,7 +1915,12 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
         directory,
         createSchedule,
         taskDefaults: () =>
-          Promise.resolve({ role: "member", tz: "Africa/Lagos", cost: microUsd(50_000) }),
+          Promise.resolve({
+            role: "member",
+            tz: "Africa/Lagos",
+            cost: microUsd(50_000),
+            memberChannels,
+          }),
         schedules: () =>
           Promise.resolve({
             role: "member",
@@ -1952,8 +1959,13 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
     tz: "Africa/Lagos",
     cost: 50_000,
     connections: [{ id: "c_aaaaaaaa", personal: false }],
-    channels: { names: [{ id: "CIN" }] },
+    channels: { names: [{ id: "CIN", name: "general", joined: true }] },
   });
+  memberChannels = undefined;
+  await expect(newTaskPage(get("/x"), services, "standup")).resolves.toMatchObject({
+    channels: undefined,
+  });
+  memberChannels = ["CIN", "COUT"];
   await expect(newTaskPage(get("/x"), services, "own")).resolves.toMatchObject({
     connections: [{ id: "c_aaaaaaaa" }, { id: "c_cccccccc" }],
   });
@@ -1993,7 +2005,7 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
   );
   await send({ to: "me", connection: "" });
   expect(createSchedule).toHaveBeenLastCalledWith(
-    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: undefined } }),
+    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: null } }),
   );
   await expect(schedulesPage(get("/schedules?added=abcdef"), services)).resolves.toMatchObject({
     added: { id: "abcdef" },

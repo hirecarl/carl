@@ -92,7 +92,7 @@ export default function Memory({ loaderData, actionData }: Route.ComponentProps)
           <Setting
             id="learning-channels"
             label="Learning channels"
-            help="Public channels Carl may learn from. Untick them all to stop learning."
+            help="Carl joins the channels you tick and learns from them. He also learns from every other public channel he’s in, and unticking one doesn’t make him leave. To stop him learning from a channel, remove him from it in Slack."
           >
             {names ? (
               <SettingsForm key={channels.join()} team={team} kind="learning">

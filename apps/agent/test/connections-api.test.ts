@@ -20,6 +20,9 @@ let slackAdmins = everyAdmin;
 let slackTeam: string | undefined;
 let archived: readonly string[] = [];
 let joined: readonly string[] = [];
+/** The public channels the calling member is in, or undefined when Slack refuses to say. */
+let theirs: readonly string[] | undefined;
+let zone = "Africa/Lagos";
 const posted: { method: string; channel: string; text: string }[] = [];
 
 beforeAll(async () => {
@@ -37,6 +40,8 @@ beforeEach(() => {
   posted.length = 0;
   archived = [];
   joined = [];
+  theirs = [];
+  zone = "Africa/Lagos";
   slackAdmins = everyAdmin;
   slackTeam = undefined;
   network.use(
@@ -60,7 +65,7 @@ beforeEach(() => {
               id,
               is_admin: slackAdmins.includes(id),
               is_restricted: id === "U_GUEST",
-              tz: "Africa/Lagos",
+              tz: zone,
               team_id: id === "U_FOREIGN" ? "T_FOREIGN" : slackTeam,
             },
           });
@@ -93,6 +98,18 @@ beforeEach(() => {
               is_archived: archived.includes(field("channel")),
               is_member: joined.includes(field("channel")),
             },
+          });
+        case "users.conversations":
+          if (!theirs) return HttpResponse.json({ ok: false, error: "ratelimited" });
+          return HttpResponse.json({
+            ok: true,
+            channels: theirs.map((id) => ({
+              id,
+              name: id.toLowerCase(),
+              is_channel: true,
+              is_private: false,
+              is_archived: false,
+            })),
           });
         case "conversations.open":
           return HttpResponse.json({ ok: true, channel: { id: "D_INSTALLER" } });
@@ -695,12 +712,20 @@ hosted("treats whoever installed Carl as an admin, as App Home does", async () =
 hosted("sets up a task from the web for a member, and only where Carl can post it", async () => {
   const { team, org } = await install("new-task");
   const caller = { workspaceId: team, memberId: "U_WEB_MEMBER", orgId: org };
-  const task = { prompt: "Write a standup message.", days: [5, 1], time: "09:00" };
+  const task = {
+    prompt: "Write a standup message.",
+    days: [5, 1],
+    time: "09:00",
+    connectionId: null,
+  };
   const create = (extra: object = {}, as: object = {}) =>
     api().createSchedule({ ...caller, ...as, task: { ...task, ...extra } });
 
+  theirs = ["CIN"];
   const defaults = await api().taskDefaults(caller);
-  expect(defaults).toMatchObject({ role: "member", tz: "Africa/Lagos" });
+  expect(defaults).toMatchObject({ role: "member", tz: "Africa/Lagos", memberChannels: ["CIN"] });
+  theirs = undefined;
+  await expect(api().taskDefaults(caller)).resolves.toMatchObject({ memberChannels: undefined });
   if (!("cost" in defaults)) throw new Error("Expected defaults");
   expect(defaults.cost).toBeGreaterThan(0);
 
@@ -725,11 +750,15 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
     threadTs: null,
   });
 
-  const wrongChannel = { notice: "Choose a public channel Carl is in." };
-  joined = ["CIN", "CPRIVATE", "COLD"];
+  const wrongChannel = { notice: "Choose a public channel that you and Carl are both in." };
+  joined = ["CIN", "CPRIVATE", "COLD", "CNOTTHEIRS"];
+  theirs = ["CIN", "COUT", "CPRIVATE", "COLD"];
   archived = ["COLD"];
-  for (const channelId of ["COUT", "CPRIVATE", "COLD"])
+  for (const channelId of ["COUT", "CPRIVATE", "COLD", "CNOTTHEIRS"])
     await expect(create({ channelId })).resolves.toEqual(wrongChannel);
+  theirs = undefined;
+  await expect(create({ channelId: "CIN" })).rejects.toThrow();
+  theirs = ["CIN"];
   await expect(create({ channelId: "CIN" })).resolves.toHaveProperty("created");
 
   for (const bad of [
@@ -774,4 +803,53 @@ hosted("keeps a task on a private connection to its owner's direct messages", as
     isAdmin: false,
   });
   expect(schedule).toMatchObject({ connectionId: id, channelId: "D_INSTALLER" });
+});
+
+hosted(
+  "adds a second task when the time zone or thread differs, and one for a double submit",
+  async () => {
+    const { team, org } = await install("same-task");
+    const caller = { workspaceId: team, memberId: "U_WEB_MEMBER", orgId: org };
+    const task = { prompt: "Write a standup.", days: [1], time: "09:00", connectionId: null };
+    const create = async () => {
+      const saved = await api().createSchedule({ ...caller, task });
+      if (!("created" in saved)) throw new Error("Expected a task");
+      return saved.created;
+    };
+    const [first, twice] = await Promise.all([create(), create()]);
+    expect(twice).toBe(first);
+
+    zone = "America/New_York";
+    const moved = await create();
+    expect(moved).not.toBe(first);
+    await expect(create()).resolves.toBe(moved);
+
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+    await runInDurableObject(workspace, (_instance, { storage }) => {
+      storage.sql.exec("UPDATE schedules SET thread_ts = '1.000001' WHERE id = ?", moved);
+    });
+    const unthreaded = await create();
+    expect([first, moved]).not.toContain(unthreaded);
+  },
+);
+
+hosted("uses no connection when the member picked none, whatever the prompt names", async () => {
+  const { team, org } = await install("no-connection");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  await startTavily(caller, true);
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const prompt = "Use Tavily to find industry news.";
+  // The same words asked in Slack do pick the connection.
+  await expect(
+    workspace.mcpScheduleRoute({ actor: { memberId: installer, orgId: org }, text: prompt }),
+  ).resolves.toMatchObject({ kind: "connection", name: "Tavily" });
+  const task = { prompt, days: [1], time: "09:00", connectionId: null };
+  await expect(api().createSchedule({ ...caller, task })).resolves.toHaveProperty("created");
+  const schedules = await workspace.listWorkspaceSchedules({
+    workspaceId: team,
+    orgId: org,
+    memberId: installer,
+    isAdmin: false,
+  });
+  expect(schedules).toMatchObject([{ prompt, connectionId: null }]);
 });
