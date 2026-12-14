@@ -1794,20 +1794,19 @@ it("loads learned facts for the selected workspace and posts confirmed Forget as
   const context = new RouterContextProvider();
   context.set(servicesContext, () => webServices({ ...env, CARL_AGENT: binding }, Date.now));
   const query = "a".repeat(200);
-  const url = `${origin}/app/memory?team=TMEMORY&q=${query}truncated`;
+  const url = `${origin}/app/memory?team=TMEMORY`;
   const headers = { Cookie: owner.cookie, Origin: origin };
   const request = new Request(url, { headers });
   const caller = { workspaceId: "TMEMORY", memberId: "UWebMemory", orgId: owner.org };
   await expect(memoryLoader({ request, context })).resolves.toMatchObject({
     team: "TMEMORY",
-    query,
     names,
     settings: { role: "member", memory: { total: 1 } },
     learned,
   });
-  expect(learnedFacts).toHaveBeenCalledExactlyOnceWith({ ...caller, query });
+  expect(learnedFacts).toHaveBeenCalledExactlyOnceWith({ ...caller, query: "" });
 
-  const fields = { kind: "forget-learned-fact", team: "TMEMORY", id: "7" };
+  const fields = { kind: "forget-learned-fact", team: "TMEMORY", id: "7", query: "" };
   const submit = (body: Record<string, string>, requestOrigin = origin) =>
     memoryAction({
       request: new Request(url, {
@@ -1825,6 +1824,19 @@ it("loads learned facts for the selected workspace and posts confirmed Forget as
   expect(forgetLearnedFact).not.toHaveBeenCalled();
   await expect(submit(confirmed)).resolves.toEqual({ notice: "Fact forgotten." });
   expect(forgetLearnedFact).toHaveBeenCalledExactlyOnceWith({ ...caller, id: 7 });
+
+  // The words someone searches for stay in the form post, never in an address analytics can see.
+  const search = { kind: "search-learned-facts", team: "TMEMORY", query };
+  learnedFacts.mockClear();
+  await expect(submit(search)).resolves.toMatchObject({ search: { query, learned } });
+  await expect(submit({ ...search, query: "x".repeat(201) })).resolves.toEqual({
+    notice: "Check the value and try again.",
+  });
+  await expect(submit({ ...confirmed, query })).resolves.toEqual({
+    notice: "Fact forgotten.",
+    search: { query, learned },
+  });
+  expect(learnedFacts.mock.calls).toEqual([[{ ...caller, query }], [{ ...caller, query }]]);
 
   const fallback = {
     settings: { role: "member", memory: { total: 1 } },

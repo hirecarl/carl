@@ -73,7 +73,9 @@ function Facts({
 }
 
 export default function Memory({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, settings, names, notice, learned, query } = loaderData;
+  const { team, settings, names, notice } = loaderData;
+  const search = actionData?.search;
+  const learned = search?.learned ?? loaderData.learned;
   const channels = settings?.learningChannels;
   return (
     <>
@@ -113,7 +115,14 @@ export default function Memory({ loaderData, actionData }: Route.ComponentProps)
           </Setting>
         </div>
       )}
-      {learned && <LearnedFactsPanel learned={learned} names={names} query={query} team={team} />}
+      {learned && (
+        <LearnedFactsPanel
+          learned={learned}
+          names={names}
+          query={search?.query ?? ""}
+          team={team}
+        />
+      )}
       <Toast result={actionData} />
     </>
   );

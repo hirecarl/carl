@@ -1,4 +1,5 @@
 import type { SlackNames } from "@carl/slack";
+import { Form } from "react-router";
 import { learnedSearchLimit } from "../src/connections-binding.js";
 import type { LearnedFacts } from "../src/connections-binding.js";
 import { Confirm, Empty, Panel, SettingsForm, TeamField, WorkspaceLink } from "./dashboard-ui.js";
@@ -23,17 +24,19 @@ export function LearnedFactsPanel({
       help={
         more
           ? `Showing the ${String(facts.length)} newest results. Search to find older facts.`
-          : "Carl picks these up from his learning channels and uses them to answer questions."
+          : "Carl picks these up from the public channels he’s in and uses them to answer questions."
       }
     >
       <div className="panel-body">
-        <form method="get" className="inline-form">
+        {/* Posted, so the words someone searches for never reach the page URL or analytics. */}
+        <Form method="post" preventScrollReset className="inline-form">
           <TeamField team={team} />
+          <input type="hidden" name="kind" value="search-learned-facts" />
           <input
             key={query}
             type="search"
             className="field"
-            name="q"
+            name="query"
             aria-label="Search learned facts"
             placeholder="Search learned facts"
             defaultValue={query}
@@ -47,7 +50,7 @@ export function LearnedFactsPanel({
               Clear
             </WorkspaceLink>
           )}
-        </form>
+        </Form>
       </div>
       {facts.length ? (
         <ul className="list">
@@ -63,6 +66,7 @@ export function LearnedFactsPanel({
                 </div>
                 <SettingsForm team={team} kind="forget-learned-fact">
                   <input type="hidden" name="id" value={id} />
+                  <input type="hidden" name="query" value={query} />
                   <Confirm label="Forget" message="Ask Carl to forget this fact?" />
                 </SettingsForm>
               </li>
