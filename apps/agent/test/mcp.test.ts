@@ -27,6 +27,8 @@ import type { WorkspaceAgent } from "../src/workspace-agent.js";
 import { fileId, slackFileUpload } from "./fixtures/slack-file-upload.js";
 
 const root = "https://carl.example.test";
+/** The address hosted Carl's edge Worker forwards `root` to. */
+const forwarded = "https://carl-agent-hosted.example.workers.dev";
 const tavilyUrl = "https://mcp.tavily.com/mcp/";
 const linearUrl = "https://mcp.linear.app/mcp";
 const accessToken = "fixture-tavily-key";
@@ -478,6 +480,8 @@ it("guards signed links against tampering, expiry, wrong workspace and replay", 
   // A local tunnel forwards HTTPS links to the Worker as plain HTTP on the same host.
   expect((await browser(url.replace("https:", "http:"))).status).toBe(200);
   expect((await browser(url.replace(root, "https://elsewhere.example.test"))).status).toBe(400);
+  // Hosted Carl's edge Worker forwards the public host to the agent's workers.dev address.
+  expect((await browser(url.replace(root, forwarded))).status).toBe(200);
   expect((await stub.mcpConnectLink(new Request(url), token)).status).toBe(200);
 
   const sealed = await cipher.seal("T_LINK", id, "bearer", accessToken);
@@ -496,6 +500,8 @@ it("serves client metadata and rejects uninstalled callbacks without creating wo
     client_name: "Carl",
     redirect_uris: [`${root}/mcp/callback/${team}`],
   });
+  const behindEdge = await browser(`${forwarded}/mcp/client/${team}`);
+  expect(await behindEdge.json()).toMatchObject({ client_id: `${root}/mcp/client/${team}` });
   const callback = await browser(
     `${root}/mcp/callback/${team}?state=${"a".repeat(21)}.c_aaaaaaaa&code=fixture`,
   );
@@ -1457,7 +1463,8 @@ it("signs in to HubSpot with its pre-registered client in the token request body
   expect((await browser(forged.href)).status).toBe(400);
   expect(authorize.searchParams.get("client_id")).toBe("fixture-hubspot-client");
   expect(authorize.searchParams.has("scope")).toBe(false);
-  expect((await browser(callback.href)).status).toBe(200);
+  // The callback completes when it arrives through the edge Worker too.
+  expect((await browser(callback.href.replace(root, forwarded))).status).toBe(200);
   expect(seen.registered).toBe(0);
   const chosen = await stub.mcpTools({ actor: member, text: "find the Acme deal in HubSpot" });
   expect(chosen.private).toBe(false);

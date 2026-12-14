@@ -9,9 +9,15 @@ import { connectLinkExpired } from "./browser.js";
 import { McpCrypto } from "./crypto.js";
 import { mcpCallbackState, mcpCallbackUrl, mcpClientMetadata, mcpClientUrl } from "./oauth.js";
 
-// A local tunnel can terminate TLS and forward plain HTTP, so compare hosts only.
+/**
+ * Whether a request came in on the agent's public host. A local tunnel can terminate TLS and
+ * forward plain HTTP, so compare hosts only. Hosted Carl sits behind an edge Worker that forwards
+ * hirecarl.com to this Worker's workers.dev address (ADR 0033), so that address counts too.
+ * Links, callbacks and webhooks still need their own signed token, state or secret.
+ */
 export function sameHost(requestUrl: string | URL, baseUrl: string) {
-  return new URL(requestUrl).host === new URL(baseUrl).host;
+  const url = new URL(requestUrl);
+  return url.host === new URL(baseUrl).host || url.hostname.endsWith(".workers.dev");
 }
 
 // Give the workspace the public URL the link or callback was issued for.
@@ -19,6 +25,7 @@ function publicRequest(request: Request, baseUrl: string) {
   const url = new URL(request.url);
   const base = new URL(baseUrl);
   url.protocol = base.protocol;
+  url.host = base.host;
   url.port = base.port;
   return new Request(url, request);
 }

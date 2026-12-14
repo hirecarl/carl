@@ -1,3 +1,4 @@
+import type { McpPreset } from "@carl/core";
 import { useEffect, useRef } from "react";
 import { useSearchParams, useSubmit } from "react-router";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
@@ -5,8 +6,8 @@ import { connectionsAction, connectionsPage } from "../../src/connections.js";
 import { servicesContext } from "../context.js";
 import type { Route } from "./+types/connections.js";
 
-/** Each service's logo. A custom server, or a service without one here, gets a lettered tile. */
-const logos: Partial<Record<string, string>> = {
+/** Each service's logo. Every preset has one; a custom server gets a lettered tile. */
+const logos: Readonly<Record<McpPreset, string>> = {
   linear: "/assets/logos/linear.svg",
   tavily: "/assets/logos/tavily.svg",
   github: "/assets/logos/github.svg",
@@ -31,6 +32,12 @@ const logos: Partial<Record<string, string>> = {
   miro: "/assets/logos/miro.svg",
   todoist: "/assets/logos/todoist.svg",
   calendly: "/assets/logos/calendly.svg",
+  "monday-com": "/assets/logos/monday-com.png",
+  attio: "/assets/logos/attio.png",
+  amplitude: "/assets/logos/amplitude.png",
+  "close-crm": "/assets/logos/close-crm.png",
+  pipedrive: "/assets/logos/pipedrive.png",
+  fireflies: "/assets/logos/fireflies.png",
 };
 
 const statusText = {
@@ -70,7 +77,7 @@ export function shouldRevalidate({
 type Data = Route.ComponentProps["loaderData"];
 type Connection = Data["connections"][number];
 
-function Logo({ preset, name }: { readonly preset: string | null; readonly name: string }) {
+function Logo({ preset, name }: { readonly preset: McpPreset | null; readonly name: string }) {
   const src = preset ? logos[preset] : undefined;
   return src ? (
     <img className="service-logo" src={src} width="36" height="36" alt="" />
