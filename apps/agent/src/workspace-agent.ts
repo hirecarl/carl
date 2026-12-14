@@ -47,6 +47,8 @@ import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
   knowledgeCommandInput,
+  learnedFactId,
+  learnedFactSearch,
   learningChannelsChange,
 } from "./knowledge-runtime.js";
 import { connectLinkExpired } from "./mcp/browser.js";
@@ -686,6 +688,23 @@ export class WorkspaceAgent extends Agent<Env> {
 
   learningChannels(workspace: WorkspaceId) {
     return this.knowledgeFor(workspace).chosen();
+  }
+
+  browseLearnedFacts(workspace: WorkspaceId, org: OrgId, user: MemberId, query: string) {
+    return this.knowledgeFor(workspace).browse(
+      orgId.parse(org),
+      memberId.parse(user),
+      learnedFactSearch.parse(query),
+    );
+  }
+
+  forgetLearnedFact(workspace: WorkspaceId, org: OrgId, user: MemberId, id: number) {
+    return this.knowledgeFor(workspace).forget(
+      orgId.parse(org),
+      undefined,
+      memberId.parse(user),
+      learnedFactId.parse(id),
+    );
   }
 
   async observeKnowledge(raw: ChannelObservation) {

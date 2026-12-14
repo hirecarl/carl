@@ -85,6 +85,19 @@ interface Notice {
   readonly notice: string;
 }
 
+export const learnedSearchLimit = 200;
+
+export interface LearnedFacts {
+  readonly facts: readonly {
+    readonly id: number;
+    readonly text: string;
+    readonly permalink: string;
+    readonly channel: string;
+    readonly observed_at: number;
+  }[];
+  readonly more: boolean;
+}
+
 /** ConnectionsApi RPCs over the CARL_AGENT service binding. */
 export interface ConnectionsBinding {
   list(caller: Caller): Promise<{
@@ -110,6 +123,8 @@ export interface ConnectionsBinding {
     request: Caller & { readonly kind: "channels" | "members" },
   ): Promise<SlackNames | undefined>;
   changeSettings(request: Caller & { readonly action: SettingsChange }): Promise<Notice>;
+  learnedFacts(request: Caller & { readonly query: string }): Promise<LearnedFacts | undefined>;
+  forgetLearnedFact(request: Caller & { readonly id: number }): Promise<Notice>;
   schedules(
     caller: Caller,
   ): Promise<

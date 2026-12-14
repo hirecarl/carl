@@ -18,9 +18,15 @@ import { deliverIdeas, generateIdeas } from "../src/ideas.js";
 import worker from "../src/index.js";
 import { queueJob, threadAgentName } from "../src/job.js";
 import { knowledgeCommand } from "../src/knowledge-commands.js";
-import { applyExtraction } from "../src/knowledge-extraction.js";
+import { applyExtraction, forgetFact } from "../src/knowledge-extraction.js";
 import { KnowledgeModel } from "../src/knowledge-model.js";
-import { candidates, channelFacts, digests, knowledgeRecall } from "../src/knowledge-query.js";
+import {
+  candidates,
+  channelFacts,
+  digests,
+  knowledgeRecall,
+  learnedFacts,
+} from "../src/knowledge-query.js";
 import { day, extraction, knowledgeAccount } from "../src/knowledge-schema.js";
 import type { Extraction } from "../src/knowledge-schema.js";
 import { syncKnowledge } from "../src/knowledge-sync.js";
@@ -379,6 +385,79 @@ it("applies structured extraction once, supersedes prior facts, and scopes recal
   await runInDurableObject(other, (_instance, state) => {
     const store = new WorkspaceKnowledge(state.storage).forAccount(knowledgeAccount(org));
     expect(knowledgeRecall(store, channel, "Atlas")).toEqual([]);
+  });
+});
+
+it("browses and searches only current facts with readable evidence in the account", async () => {
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId.parse("TLEARNED"));
+  await runInDurableObject(workspace, (_instance, state) => {
+    const db = new WorkspaceKnowledge(state.storage);
+    const store = db.forAccount("hosted:learned");
+    const now = Date.now();
+    const add = (id: string, text: string, at: number) => {
+      seed(store, at, id, text);
+      const fact = channelFacts(store, id)[0];
+      if (!fact) throw new Error("Expected a learned fact");
+      return fact.id;
+    };
+    const older = add(channel, "Beacon is on the roadmap.", now - 1_000);
+    const newer = add("CRELEASE", "Atlas releases Friday.", now);
+    const forgotten = add("CFORGET", "Atlas was postponed.", now + 1_000);
+    const invalid = add("CINVALID", "Atlas has an older deadline.", now + 2_000);
+    add("CUNREAD", "Atlas has a restricted source.", now + 3_000);
+    seed(db.forAccount("hosted:elsewhere"), now + 4_000, channel, "Atlas in another org.");
+    expect(forgetFact(store, forgotten, now)).toBe(true);
+    // Leave stale index entries to exercise both fact filters independently of FTS cleanup.
+    store.sql.exec("UPDATE knowledge_fact SET invalid_at = NULL WHERE id = ?", forgotten);
+    store.sql.exec("UPDATE knowledge_fact SET invalid_at = ? WHERE id = ?", now, invalid);
+    store.sql.exec(
+      "INSERT INTO knowledge_fts (rowid, text, account) VALUES (?, ?, ?)",
+      forgotten,
+      "Atlas was postponed.",
+      store.account,
+    );
+    store.restrict("CUNREAD", now);
+    store.sql.exec(
+      `INSERT INTO knowledge_evidence (account, fact_id, channel, ts, permalink)
+      VALUES (?, ?, 'CUNREAD', '0', 'https://carl-team.slack.com/archives/CUNREAD/p0')`,
+      store.account,
+      newer,
+    );
+
+    expect(learnedFacts(store, "").facts.map(({ id }) => id)).toEqual([newer, older]);
+    expect(learnedFacts(store, "AtL")).toEqual({
+      facts: [
+        {
+          id: newer,
+          text: "Atlas releases Friday.",
+          channel: "CRELEASE",
+          permalink: `${slackUrl}/archives/CRELEASE/p${timestamp(now).replace(".", "")}`,
+          observed_at: now,
+        },
+      ],
+      more: false,
+    });
+    expect(learnedFacts(store, '"Beacon" road').facts.map(({ id }) => id)).toEqual([older]);
+    for (const query of ["...?!", '"*)', 'Atlas" OR "Beacon', "Atlas roadmap"])
+      expect(learnedFacts(store, query)).toEqual({ facts: [], more: false });
+    const unicode = add("CUNICODE", "Café Ａｔｌａｓ opens Friday.", now);
+    expect(learnedFacts(store, "cafe Ａｔｌ").facts.map(({ id }) => id)).toEqual([unicode]);
+  });
+});
+
+it("limits learned facts and reports when more results match", async () => {
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId.parse("TLEARNEDLIMIT"));
+  await runInDurableObject(workspace, (_instance, state) => {
+    const store = new WorkspaceKnowledge(state.storage).forAccount("selfhost");
+    const now = Date.now();
+    for (let i = 0; i < 51; i++) seed(store, now + i * 1_000, channel, `Atlas note ${String(i)}.`);
+    for (const query of ["", "Atla"]) {
+      const { facts, more } = learnedFacts(store, query);
+      expect(more).toBe(true);
+      expect(facts).toHaveLength(50);
+      expect(facts[0]?.text).toBe("Atlas note 50.");
+      expect(facts.at(-1)?.text).toBe("Atlas note 1.");
+    }
   });
 });
 

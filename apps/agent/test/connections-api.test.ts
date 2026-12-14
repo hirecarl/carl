@@ -2,19 +2,22 @@ import { memberId, orgId, workspaceId } from "@carl/core";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
-import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ConnectionsApi } from "../src/connections-api.js";
 import worker from "../src/index.js";
+import { knowledgeAccount } from "../src/knowledge-schema.js";
+import { WorkspaceKnowledge } from "../src/workspace-knowledge.js";
 
 const network = setupNetwork();
 const tavilyUrl = "https://mcp.tavily.com/mcp/";
 const installer = memberId.parse("U_INSTALLER");
 const everyAdmin: readonly string[] = [installer, "U_OTHER_ADMIN", "U_GUEST"];
 let slackAdmins = everyAdmin;
+let slackTeam: string | undefined;
 let archived: readonly string[] = [];
 let joined: readonly string[] = [];
 const posted: { method: string; channel: string; text: string }[] = [];
@@ -35,6 +38,7 @@ beforeEach(() => {
   archived = [];
   joined = [];
   slackAdmins = everyAdmin;
+  slackTeam = undefined;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const body = await request.formData();
@@ -57,7 +61,7 @@ beforeEach(() => {
               is_admin: slackAdmins.includes(id),
               is_restricted: id === "U_GUEST",
               tz: "Africa/Lagos",
-              ...(id === "U_FOREIGN" && { team_id: "T_FOREIGN" }),
+              team_id: id === "U_FOREIGN" ? "T_FOREIGN" : slackTeam,
             },
           });
         }
@@ -292,6 +296,100 @@ hosted(
     await expect(api().settings(caller)).resolves.toMatchObject({ instructions: action.text });
   },
 );
+
+hosted("lets full members browse and forget learned facts in the installed org", async () => {
+  const { team, org } = await install("learned", true);
+  slackTeam = team;
+  const caller = { workspaceId: team, orgId: org, memberId: "U_MEMBER" };
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const dashboard = api();
+  const query = "Atla";
+  await expect(dashboard.learnedFacts({ ...caller, query: "" })).resolves.toEqual({
+    facts: [],
+    more: false,
+  });
+  await workspace.learningChannels(team);
+  const text = "Atlas ships Friday.";
+  const channel = "CPUBLIC";
+  const permalink = "https://team.slack.com/archives/CPUBLIC/p1000000";
+  const observed_at = Date.now();
+  const id = await runInDurableObject(workspace, (_instance, state) => {
+    const { sql, account } = new WorkspaceKnowledge(state.storage).forAccount(
+      knowledgeAccount(org),
+    );
+    sql.exec(
+      "INSERT INTO knowledge_cursor (account, channel, state) VALUES (?, ?, 2)",
+      account,
+      channel,
+    );
+    const { id } = z.object({ id: z.number() }).parse(
+      sql
+        .exec(
+          `INSERT INTO knowledge_fact (account, subject, predicate, text, normalized, valid_from, observed_at, confidence)
+      VALUES (?, 1, 'release', ?, 'atlas ships friday', ?, ?, 1) RETURNING id`,
+          account,
+          text,
+          observed_at,
+          observed_at,
+        )
+        .one(),
+    );
+    sql.exec(
+      "INSERT INTO knowledge_evidence VALUES (?, ?, ?, '1.000000', ?)",
+      account,
+      id,
+      channel,
+      permalink,
+    );
+    sql.exec(
+      "INSERT INTO knowledge_fts (rowid, text, account) VALUES (?, ?, ?)",
+      id,
+      text,
+      account,
+    );
+    return id;
+  });
+  for (const other of [
+    { ...caller, orgId: "wrong-org" },
+    ...["U_GUEST", "U_UNKNOWN", "U_FOREIGN"].map((memberId) => ({ ...caller, memberId })),
+  ]) {
+    await expect(dashboard.learnedFacts({ ...other, query })).resolves.toBeUndefined();
+    await expect(dashboard.forgetLearnedFact({ ...other, id })).resolves.toEqual({
+      notice: "Sign in with a full member account for this Slack workspace.",
+    });
+  }
+  const disabledEnv = { ...env, CARL_CHANNEL_LEARNING: "false" };
+  const off = new ConnectionsApi(createExecutionContext(), disabledEnv);
+  await expect(off.learnedFacts({ ...caller, query })).resolves.toBeUndefined();
+  await expect(off.forgetLearnedFact({ ...caller, id })).resolves.toEqual({
+    notice: "Channel learning is off for this workspace.",
+  });
+
+  await expect(dashboard.learnedFacts({ ...caller, query })).resolves.toEqual({
+    facts: [{ id, text, channel, permalink, observed_at }],
+    more: false,
+  });
+  await expect(dashboard.forgetLearnedFact({ ...caller, id })).resolves.toEqual({
+    notice: "Fact forgotten.",
+  });
+  await expect(dashboard.learnedFacts({ ...caller, query })).resolves.toEqual({
+    facts: [],
+    more: false,
+  });
+  await expect(dashboard.forgetLearnedFact({ ...caller, id })).resolves.toEqual({
+    notice: "That fact is no longer available.",
+  });
+});
+
+hosted("hides learned facts and refuses Forget without install consent", async () => {
+  const { team, org } = await install("learning-not-allowed");
+  slackTeam = team;
+  const caller = { workspaceId: team, orgId: org, memberId: "U_MEMBER" };
+  await expect(api().learnedFacts({ ...caller, query: "" })).resolves.toBeUndefined();
+  await expect(api().forgetLearnedFact({ ...caller, id: 1 })).resolves.toEqual({
+    notice: "Channel learning is off for this workspace.",
+  });
+});
 
 hosted(
   "denies each admin setting to members and keeps admin data out of their responses",

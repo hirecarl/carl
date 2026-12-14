@@ -10,8 +10,8 @@ import {
   Setting,
   SettingsForm,
   Toast,
-  askAdmin,
 } from "../dashboard-ui.js";
+import { LearnedFactsPanel } from "../learned-facts.js";
 import { NamePicker, NamesUnavailable } from "../name-picker.js";
 import type { Route } from "./+types/memory.js";
 
@@ -38,11 +38,12 @@ function Facts({
     <Panel
       id="saved-facts"
       title="Saved facts"
-      help={
+      help={[
         total > facts.length
           ? `Showing ${String(facts.length)} of ${String(total)}.`
-          : "Carl uses a fact only in the channel it came from."
-      }
+          : "Carl uses a fact only in the channel it came from.",
+        admin ? "" : "Only Slack workspace admins can delete these here.",
+      ].join(" ")}
     >
       {facts.length ? (
         <ul className="list">
@@ -72,13 +73,12 @@ function Facts({
 }
 
 export default function Memory({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, settings, names, notice } = loaderData;
+  const { team, settings, names, notice, learned, query } = loaderData;
   const channels = settings?.learningChannels;
   return (
     <>
       <PageTitle title="Memory">What Carl remembers from your Slack channels.</PageTitle>
       <Notice>{notice}</Notice>
-      {settings?.role === "member" && <p className="fine">{askAdmin}</p>}
       {settings && (
         <Facts
           memory={settings.memory}
@@ -87,6 +87,7 @@ export default function Memory({ loaderData, actionData }: Route.ComponentProps)
           team={team}
         />
       )}
+      {learned && <LearnedFactsPanel learned={learned} names={names} query={query} team={team} />}
       {channels && (
         <div className="panel">
           <Setting

@@ -9,12 +9,14 @@ import {
   fullMemberRequired,
 } from "./dashboard-session.js";
 import type { Services } from "./dashboard-session.js";
+import { learnedSearchLimit } from "./connections-binding.js";
 import type { Caller, ConnectionsBinding } from "./connections-binding.js";
 import type { MemberRole } from "@carl/core";
 
 const provider = z.enum(["anthropic", "openai", "google", "openrouter"]);
 const confirm = z.literal("yes");
 const amount = z.string().max(24);
+const factId = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive());
 const setting = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("instructions"),
@@ -27,9 +29,10 @@ const setting = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("delete-fact"),
     channelId: z.string().min(1).max(32),
-    id: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive()),
+    id: factId,
     confirm,
   }),
+  z.object({ kind: z.literal("forget-learned-fact"), id: factId, confirm }),
   z.object({
     kind: z.literal("learning"),
     channels: z.array(z.string().max(32)).max(MAX_LEARNING_CHANNELS),
@@ -70,13 +73,17 @@ export async function settingsPage(
   services: Services,
   kind?: "channels" | "members",
 ) {
+  const query = (new URL(request.url).searchParams.get("q") ?? "")
+    .slice(0, learnedSearchLimit)
+    .trim();
   const data = await loadWorkspaceData(request, services, async (binding, caller) => {
-    const [settings, names] = await Promise.all([
+    const [settings, names, learned] = await Promise.all([
       binding.settings(caller),
       // Without names the page still works, so Slack being slow or busy doesn't hide it.
       kind && agentData(() => binding.directory({ ...caller, kind })),
+      kind === "channels" ? agentData(() => binding.learnedFacts({ ...caller, query })) : undefined,
     ]);
-    return { role: settings.role, settings, names };
+    return { role: settings.role, settings, names, learned };
   });
   if (data instanceof Response) return data;
   const { result, ...scope } = data;
@@ -85,6 +92,8 @@ export async function settingsPage(
     ...scope,
     settings: settings?.role === "ineligible" ? undefined : settings,
     names: result?.names,
+    learned: result?.learned,
+    query,
   };
 }
 
@@ -131,6 +140,8 @@ async function dashboardAction(
     }
     const parsed = setting.safeParse(fields);
     if (!parsed.success) return Promise.resolve({ notice: "Check the value and try again." });
+    if (parsed.data.kind === "forget-learned-fact")
+      return binding.forgetLearnedFact({ ...caller, id: parsed.data.id });
     // Pass only validated fields, keeping secrets out of loader and action data.
     return binding.changeSettings({ ...caller, action: parsed.data });
   });

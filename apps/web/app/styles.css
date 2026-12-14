@@ -1112,6 +1112,12 @@ input:is([type="checkbox"], [type="radio"]) {
   grid-column: 1 / -1;
 }
 
+.learned-fact {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
