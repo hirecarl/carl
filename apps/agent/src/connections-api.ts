@@ -1,5 +1,12 @@
 import { NotInstalledError, connectionId, memberId, orgId, workspaceId } from "@carl/core";
-import { SlackChannels, instructionsPreview, memoryPreview } from "@carl/slack";
+import {
+  SlackChannels,
+  channelNames,
+  instructionsPreview,
+  memberNames,
+  memoryPreview,
+} from "@carl/slack";
+import type { SlackNames } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
@@ -16,7 +23,21 @@ const command = caller.extend({ action: webCommandRequest.shape.action });
 const detail = caller.extend({ id: connectionId });
 const change = caller.extend({ action: settingsChange });
 const schedule = caller.extend({ action: scheduleChange.pick({ scheduleId: true, action: true }) });
+const directory = caller.extend({ kind: z.enum(["channels", "members"]) });
 type Caller = z.input<typeof caller>;
+
+/** Opening, saving and reloading a page in the same minute asks Slack for the names once. */
+const namesCache = new Map<string, { until: number; names: Promise<SlackNames> }>();
+function cachedNames(key: string, load: () => Promise<SlackNames>) {
+  const now = Date.now();
+  for (const [old, { until }] of namesCache) if (until <= now) namesCache.delete(old);
+  const cached = namesCache.get(key);
+  if (cached) return cached.names;
+  const names = load();
+  namesCache.set(key, { until: now + 60_000, names });
+  names.catch(() => namesCache.delete(key));
+  return names;
+}
 
 const notInstalled: WebConnections = { role: "ineligible", connections: [], notSetUp: [] };
 const ineligible = { role: "ineligible" } as const;
@@ -117,6 +138,20 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     };
   }
 
+  /** Names for the IDs on the settings pages. Only admins set member limits, so only they get members. */
+  async directory(raw: z.input<typeof directory>) {
+    const { kind, ...input } = directory.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return undefined;
+    const { workspace, actor, stub } = found;
+    if (kind === "members" && !(await stub.isWorkspaceAdmin(workspace, actor.memberId)))
+      return undefined;
+    const { token } = found.installed;
+    return cachedNames(`${workspace}:${kind}`, () =>
+      kind === "channels" ? channelNames(token) : memberNames(token, workspace),
+    );
+  }
+
   async changeSettings(raw: z.input<typeof change>) {
     const input = change.safeParse(raw);
     if (!input.success) return { notice: "Check the value and try again." };
@@ -130,13 +165,16 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
       found.installed.learningAllowed
     ) {
       const slack = new SlackChannels(found.installed.token);
-      const channels = await Promise.allSettled(action.channels.map((id) => slack.info(id)));
+      // A saved channel may have been archived since. Carl skips those, so it can stay.
+      const saved = new Set(await found.stub.learningChannels(workspaceId));
+      const added = action.channels.filter((id) => !saved.has(id));
+      const channels = await Promise.allSettled(added.map((id) => slack.info(id)));
       if (
         channels.some(
           (result) => result.status !== "fulfilled" || !result.value || result.value.is_ext_shared,
         )
       ) {
-        return { notice: "Use IDs for public channels in this Slack workspace." };
+        return { notice: "Choose public channels that aren't shared with another company." };
       }
     }
     const notice = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);

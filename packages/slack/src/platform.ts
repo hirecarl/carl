@@ -41,23 +41,11 @@ import {
 import type { OwnIdentity } from "./messages.js";
 import { takeMarkdown } from "./stream-plan.js";
 import { openReplyStream } from "./reply-stream.js";
+import { outsider, slackUser } from "./slack-user.js";
 import { setSuggestedPrompts } from "./suggested-prompts.js";
 import { openView, publishView } from "./views.js";
 
-const userRole = z.object({
-  user: z.object({
-    id: z.string().optional(),
-    deleted: z.boolean().optional(),
-    is_bot: z.boolean().optional(),
-    is_primary_owner: z.boolean().optional(),
-    is_admin: z.boolean().optional(),
-    is_owner: z.boolean().optional(),
-    is_stranger: z.boolean().optional(),
-    is_restricted: z.boolean().optional(),
-    is_ultra_restricted: z.boolean().optional(),
-    team_id: z.string().optional(),
-  }),
-});
+const userRole = z.object({ user: slackUser });
 
 const messageLink = z.object({ permalink: z.url({ protocol: /^https$/ }) });
 
@@ -74,11 +62,6 @@ const memberInfo = z.object({
     is_stranger: z.boolean().optional(),
   }),
 });
-
-function outsider(user: z.infer<typeof userRole>["user"], workspace: WorkspaceId) {
-  const foreign = user.team_id !== undefined && user.team_id !== workspace;
-  return [user.is_stranger, user.is_restricted, user.is_ultra_restricted, foreign].includes(true);
-}
 
 const authIdentity = z.object({
   user_id: z.string().optional(),

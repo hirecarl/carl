@@ -15,6 +15,7 @@ const tavilyUrl = "https://mcp.tavily.com/mcp/";
 const installer = memberId.parse("U_INSTALLER");
 const everyAdmin: readonly string[] = [installer, "U_OTHER_ADMIN", "U_GUEST"];
 let slackAdmins = everyAdmin;
+let archived: readonly string[] = [];
 const posted: { method: string; channel: string; text: string }[] = [];
 
 beforeAll(async () => {
@@ -30,6 +31,7 @@ afterAll(() => {
 
 beforeEach(() => {
   posted.length = 0;
+  archived = [];
   slackAdmins = everyAdmin;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
@@ -56,6 +58,24 @@ beforeEach(() => {
             },
           });
         }
+        case "conversations.list":
+          return HttpResponse.json({
+            ok: true,
+            channels: [
+              {
+                id: "CPUBLIC",
+                name: "general",
+                is_channel: true,
+                is_private: false,
+                is_archived: false,
+              },
+            ],
+          });
+        case "users.list":
+          return HttpResponse.json({
+            ok: true,
+            members: [{ id: installer, name: "ada", real_name: "Ada" }],
+          });
         case "conversations.info":
           return HttpResponse.json({
             ok: true,
@@ -63,7 +83,7 @@ beforeEach(() => {
               id: field("channel"),
               is_channel: true,
               is_private: field("channel") === "CPRIVATE",
-              is_archived: false,
+              is_archived: archived.includes(field("channel")),
             },
           });
         case "conversations.open":
@@ -238,6 +258,7 @@ hosted(
     ]) {
       await expect(api().settings(other)).resolves.toEqual({ role: "ineligible" });
       await expect(api().schedules(other)).resolves.toEqual({ role: "ineligible" });
+      await expect(api().directory({ ...other, kind: "channels" })).resolves.toBeUndefined();
       await expect(api().list(other)).resolves.toMatchObject({
         role: "ineligible",
         connections: [],
@@ -288,13 +309,33 @@ hosted(
         ...caller,
         action: { kind: "learning", channels: ["CPRIVATE"] },
       }),
-    ).resolves.toEqual({ notice: "Use IDs for public channels in this Slack workspace." });
+    ).resolves.toEqual({
+      notice: "Choose public channels that aren't shared with another company.",
+    });
     await expect(
       api().changeSettings({
         ...caller,
         action: { kind: "learning", channels: ["CPUBLIC"] },
       }),
     ).resolves.toEqual({ notice: "Learning channels saved." });
+    // A saved channel that was archived later doesn't block the next save.
+    archived = ["CPUBLIC"];
+    await expect(
+      api().changeSettings({
+        ...caller,
+        action: { kind: "learning", channels: ["CPUBLIC"] },
+      }),
+    ).resolves.toEqual({ notice: "Learning channels saved." });
+    const asMember = { ...caller, memberId: member };
+    const channels = { names: [{ id: "CPUBLIC", name: "general" }], partial: false };
+    await expect(api().directory({ ...caller, kind: "channels" })).resolves.toEqual(channels);
+    await expect(api().directory({ ...asMember, kind: "channels" })).resolves.toEqual(channels);
+    expect(posted.filter(({ method }) => method === "conversations.list")).toHaveLength(1);
+    await expect(api().directory({ ...caller, kind: "members" })).resolves.toEqual({
+      names: [{ id: installer, name: "Ada", detail: "@ada" }],
+      partial: false,
+    });
+    await expect(api().directory({ ...asMember, kind: "members" })).resolves.toBeUndefined();
     const before = await api().settings(caller);
     expect(before).toMatchObject({ learningChannels: ["CPUBLIC"] });
     if (before.role !== "admin") throw new Error("Expected admin settings");

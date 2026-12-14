@@ -5,7 +5,7 @@ import { publicMessage } from "./channel-events.js";
 import { slackCall } from "./client.js";
 
 const cursorMetadata = z.object({ next_cursor: z.string().optional() }).optional();
-const channel = z.object({
+export const publicChannel = z.object({
   id: z.string().regex(/^C[A-Z0-9]+$/),
   is_channel: z.literal(true),
   is_private: z.literal(false),
@@ -63,7 +63,7 @@ export class SlackChannels {
       page,
     );
     return {
-      channels: result.channels.flatMap((row) => channel.safeParse(row).data ?? []),
+      channels: result.channels.flatMap((row) => publicChannel.safeParse(row).data ?? []),
       cursor: result.response_metadata?.next_cursor ?? "",
     };
   }
@@ -73,7 +73,7 @@ export class SlackChannels {
       "conversations.info",
       () => this.client.conversations.info({ channel: id }),
       z.object({ channel: z.unknown() }),
-    ).then((result) => channel.safeParse(result.channel).data);
+    ).then((result) => publicChannel.safeParse(result.channel).data);
   }
 
   join(id: string) {
