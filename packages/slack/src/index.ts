@@ -5,7 +5,7 @@ export type { ChannelObservation, PublicMessage } from "./channel-events.js";
 export { SlackChannels, retryAfterMs } from "./channels.js";
 export type { TokenProvider } from "./client.js";
 export { slackBotWorkspace, slackErrorCode } from "./client.js";
-export { channelNames, memberNames } from "./directory.js";
+export { channelNames, memberChannels, memberNames } from "./directory.js";
 export type { SlackName, SlackNames } from "./directory.js";
 export { escapeSlack } from "./escape.js";
 export { parseSlackEvent } from "./events.js";

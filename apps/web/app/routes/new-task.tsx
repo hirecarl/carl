@@ -119,7 +119,7 @@ function Destination({
             }}
           />
           Message me directly
-          <span className="fine">Only you see it.</span>
+          <span className="fine">Only you see the results.</span>
         </label>
         <label className="choice">
           <input
@@ -143,13 +143,17 @@ function Destination({
           <>
             <NamePicker field="channel" label="Choose a channel" prefix="#" directory={channels} />
             <p className="fine">
-              Only public channels Carl is in are listed. To add one, type “/invite @Carl” in that
-              channel, then reload this page in a minute.
+              Only public channels that you and Carl are both in are listed. To add one, type
+              “/invite @Carl” in that channel, then reload this page in a minute.
             </p>
           </>
         ) : (
           <NamesUnavailable />
         ))}
+      <p className="fine">
+        {toChannel ? "People in that channel, workspace admins" : "Workspace admins"} and owners can
+        see part of this task’s text in Carl’s list of schedules.
+      </p>
     </fieldset>
   );
 }
