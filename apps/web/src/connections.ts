@@ -1,13 +1,16 @@
-import { connectionId, memberId, mcpPreset, mcpPresets, workspaceId } from "@carl/core";
-import type { McpPreset, MemberId, MemberRole } from "@carl/core";
-import { account } from "@carl/db";
-import { and, eq } from "drizzle-orm";
+import { connectionId, mcpPreset, mcpPresets, workspaceId } from "@carl/core";
+import type { McpPreset, MemberRole } from "@carl/core";
 import { redirect } from "react-router";
 import { z } from "zod";
 import type { Action } from "./connections-binding.js";
-import type { WebEnv } from "./services.js";
-
-type Services = ReturnType<WebEnv["Variables"]["services"]>;
+import {
+  agentData,
+  dashboardCaller,
+  dashboardPost,
+  dashboardUnavailable,
+  fullMemberRequired,
+} from "./dashboard-session.js";
+import type { Services } from "./dashboard-session.js";
 
 const outcome = z.object({
   team: workspaceId.optional(),
@@ -17,11 +20,16 @@ const outcome = z.object({
 const form = z.discriminatedUnion("intent", [
   z.object({
     intent: z.literal("connect"),
-    team: workspaceId,
     target: z.union([mcpPreset, z.url({ protocol: /^https$/ }).max(2_048)]),
     private: z.literal("on").optional(),
   }),
-  z.object({ intent: z.enum(["reconnect", "disconnect"]), team: workspaceId, id: connectionId }),
+  z.object({ intent: z.enum(["reconnect", "enable", "disable"]), id: connectionId }),
+  z.object({ intent: z.literal("disconnect"), id: connectionId, confirm: z.literal("yes") }),
+  z.object({
+    intent: z.enum(["allow", "deny"]),
+    id: connectionId,
+    tool: z.string().min(1).max(128),
+  }),
 ]);
 
 /** Carl's replies are written for Slack. On the web they are plain text. */
@@ -31,27 +39,6 @@ function plainText(slack: string) {
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&");
-}
-
-/** The member's Slack user ID, from their "Sign in with Slack" account. */
-async function slackMember({ db }: Services, userId: string): Promise<MemberId | undefined> {
-  const row = await db
-    .select({ accountId: account.accountId })
-    .from(account)
-    .where(and(eq(account.userId, userId), eq(account.providerId, "slack")))
-    .get();
-  return memberId.safeParse(row?.accountId).data;
-}
-
-/** The signed-in member, their organization's Slack workspaces and the chosen one. */
-async function signedIn(request: Request, services: Services, team?: string) {
-  const session = await services.auth.session(request.headers);
-  if (!session) return redirect("/");
-  if (!session.org) return redirect("/app?error=not-allowed");
-  const workspaces = await (await services.installations()).listForOrg(session.org.id);
-  const chosen = workspaces.find(({ teamId }) => teamId === team) ?? workspaces[0];
-  const member = await slackMember(services, session.userId);
-  return { org: session.org.id, workspaces, chosen, member };
 }
 
 const presetCatalog = mcpPreset.options.map((preset) => ({
@@ -76,40 +63,42 @@ function presetsFor(role: MemberRole, notSetUp: readonly McpPreset[]) {
 }
 
 export async function connectionsPage(request: Request, services: Services) {
-  const query = outcome.safeParse(Object.fromEntries(new URL(request.url).searchParams));
-  const { team, connected, failed } = query.success ? query.data : {};
-  const context = await signedIn(request, services, team);
+  const params = new URL(request.url).searchParams;
+  const { connected, failed } = outcome.safeParse(Object.fromEntries(params)).data ?? {};
+  const context = await dashboardCaller(request, services);
   if (context instanceof Response) return context;
-  const { org, workspaces, chosen, member } = context;
-  const base = {
-    workspaces: workspaces.map(({ teamId, teamName }) => ({
-      teamId,
-      teamName: teamName ?? teamId,
-    })),
-    team: chosen?.teamId,
-  };
-  const none: { readonly connected?: string; readonly failed?: string } = {};
-  const allSetUp: readonly McpPreset[] = [];
+  const { caller, team } = context;
   const binding = services.connections;
-  if (!binding || !chosen || !member) {
+  const listed = binding && caller && (await agentData(() => binding.list(caller)));
+  if (!listed)
     return {
-      ...base,
-      ...none,
-      available: Boolean(binding),
-      presets: presetsFor("ineligible", allSetUp),
+      team,
+      query: "",
+      available: !team,
+      presets: [],
       role: "ineligible" as const,
       connections: [],
-      notSetUp: allSetUp,
+      notSetUp: Array<McpPreset>(),
+      connected: undefined,
+      failed: undefined,
     };
-  }
-  const listed = await binding.list({ workspaceId: chosen.teamId, memberId: member, orgId: org });
+  const query = (params.get("q") ?? "").trim().slice(0, 100);
+  const matches = (...values: string[]) =>
+    values.some((value) => value.toLowerCase().includes(query.toLowerCase()));
   const named = (id?: string) => listed.connections.find((row) => row.id === id)?.name;
   return {
-    ...base,
+    team,
+    query,
     available: true,
-    presets: presetsFor(listed.role, listed.notSetUp),
+    presets: presetsFor(listed.role, listed.notSetUp).filter(({ name, capabilities }) =>
+      matches(name, capabilities),
+    ),
     role: listed.role,
-    connections: listed.connections,
+    connections: listed.connections
+      .filter(({ name, host, preset }) =>
+        matches(name, host, preset ? mcpPresets[preset].capabilities : ""),
+      )
+      .toSorted((a, b) => Number(b.status === "active") - Number(a.status === "active")),
     notSetUp: listed.notSetUp,
     connected: listed.connections.some((row) => row.id === connected && row.status === "active")
       ? named(connected)
@@ -118,33 +107,51 @@ export async function connectionsPage(request: Request, services: Services) {
   };
 }
 
-/** Connect, reconnect or disconnect: same-origin forms from signed-in Slack members. */
+/** The service a connection's host belongs to, for its logo. */
+function presetAt(host?: string) {
+  return mcpPreset.options.find((preset) => new URL(mcpPresets[preset].url).host === host);
+}
+
+export async function connectionPage(request: Request, services: Services, id: string) {
+  const context = await dashboardCaller(request, services);
+  if (context instanceof Response) return context;
+  const { team, caller } = context;
+  const none = { team, role: "ineligible" as const, connection: undefined, preset: undefined };
+  if (!caller) return { ...none, notice: team ? fullMemberRequired : "Add Carl to Slack first." };
+  if (!connectionId.safeParse(id).success) return { ...none, notice: "Connection not found." };
+  const binding = services.connections;
+  const result = binding && (await agentData(() => binding.detail({ ...caller, id })));
+  if (!result) return { ...none, notice: dashboardUnavailable };
+  return {
+    team,
+    ...result,
+    preset: presetAt(result.connection?.host),
+    notice: result.role === "ineligible" ? fullMemberRequired : undefined,
+  };
+}
+
 export async function connectionsAction(request: Request, services: Services) {
-  if (request.headers.get("Origin") !== services.config.BETTER_AUTH_URL) {
+  if (!dashboardPost(request, services)) {
     return new Response("Invalid request origin", { status: 403 });
   }
-  const fields = form.safeParse(Object.fromEntries(await request.formData()));
-  if (!fields.success)
-    return { notice: "Choose a service, or enter a public HTTPS MCP server URL." };
-  const context = await signedIn(request, services, fields.data.team);
-  if (context instanceof Response) return context;
-  const { org, chosen, member } = context;
-  const binding = services.connections;
-  if (!binding) return { notice: "Connections aren't available right now. Use Slack instead." };
-  if (chosen?.teamId !== fields.data.team || !member) {
-    return { notice: "Sign in with the Slack account you use in that workspace." };
-  }
+  const input = await agentData(async () => Object.fromEntries(await request.formData()));
+  const fields = form.and(z.object({ team: workspaceId })).safeParse(input);
+  if (!fields.success) return { notice: "Check the connection details and try again." };
   const data = fields.data;
+  const context = await dashboardCaller(request, services, data.team);
+  if (context instanceof Response) return context;
+  const { caller } = context;
+  const binding = services.connections;
+  if (!binding) return { notice: dashboardUnavailable };
+  if (!caller) return { notice: fullMemberRequired };
   const action: Action =
     data.intent === "connect"
       ? { kind: "connect", target: data.target, private: data.private === "on" }
-      : { kind: data.intent, id: data.id };
-  const result = await binding.run({
-    workspaceId: chosen.teamId,
-    memberId: member,
-    orgId: org,
-    action,
-  });
+      : "tool" in data
+        ? { kind: data.intent, id: data.id, tool: data.tool }
+        : { kind: data.intent, id: data.id };
+  const result = await agentData(() => binding.run({ ...caller, action }));
+  if (!result) return { notice: dashboardUnavailable };
   if (result.kind === "redirect") return redirect(result.url, 303);
   return { notice: plainText(result.text) };
 }

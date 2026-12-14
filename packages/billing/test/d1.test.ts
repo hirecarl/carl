@@ -17,6 +17,7 @@ import Stripe from "stripe";
 import { expect, it } from "vitest";
 import {
   D1LedgerRepository,
+  dailyOrgSpend,
   HostedBillingGate,
   handleStripeWebhook,
   orgActivity,
@@ -651,4 +652,36 @@ it("lets only the capped number of parallel coding jobs through on the workspace
   );
   expect(starts.filter(({ status }) => status === "fulfilled")).toHaveLength(2);
   expect(starts.filter(({ status }) => status === "rejected")).toHaveLength(4);
+});
+
+it("totals only settled Carl charges for thirty UTC dates within the organization", async () => {
+  const account = await seed("daily-spend");
+  const other = await seed("daily-spend-other");
+  const start = Date.UTC(2026, 10, 15);
+  const now = Date.UTC(2026, 11, 14, 19, 30);
+  const end = Date.UTC(2026, 11, 15);
+  const rows = [
+    [account, "settle", 50, start - 1],
+    [account, "settle", 100, start],
+    [account, "settle", 200, start + 1],
+    [account, "reserve", 5_000, start],
+    [account, "topup", 10_000, now],
+    [account, "settle", 0, Date.UTC(2026, 10, 16)],
+    [account, "settle", 400, end - 1],
+    [account, "settle", 800, end],
+    [other, "settle", 1_600, start],
+  ];
+  await env.DB.batch(
+    rows.map(([org, kind, amount, at], id) =>
+      env.DB.prepare(
+        "INSERT INTO ledger_entries (id, org_id, kind, amount_micro_usd, idempotency_key, created_at) VALUES (?1, ?2, ?3, ?4, ?1, ?5)",
+      ).bind(`daily-${String(id)}`, org, kind, amount, at),
+    ),
+  );
+  const daily = await dailyOrgSpend(createDb(env.DB), account, now);
+  expect(daily).toHaveLength(30);
+  expect(daily.at(0)).toEqual({ date: "2026-11-15", amount: 300 });
+  expect(daily.at(1)).toEqual({ date: "2026-11-16", amount: 0 });
+  expect(daily.at(-1)).toEqual({ date: "2026-12-14", amount: 400 });
+  expect(daily.filter(({ amount }) => amount > 0)).toHaveLength(2);
 });

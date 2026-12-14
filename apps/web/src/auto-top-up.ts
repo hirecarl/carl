@@ -51,7 +51,7 @@ async function notifyAdmins(env: Bindings, orgId: OrgId, notice: AutoTopUpNotice
       env.DB,
       await importTokenKey(config.SLACK_TOKEN_ENCRYPTION_KEY),
     );
-    const text = autoTopUpNoticeText(notice, `${config.BETTER_AUTH_URL}/app#auto-top-up`);
+    const text = autoTopUpNoticeText(notice, `${config.BETTER_AUTH_URL}/app/billing#auto-top-up`);
     for (const { teamId } of await store.listForOrg(orgId)) {
       try {
         const installer = await store.installer(teamId);

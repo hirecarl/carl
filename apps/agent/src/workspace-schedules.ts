@@ -309,7 +309,7 @@ export class WorkspaceSchedules {
 
   list({ orgId, channelId, memberId, isAdmin }: ScheduleList) {
     return this.sql`SELECT * FROM schedules WHERE org_id IS ${orgId ?? null}
-      AND status <> 'deleted' AND (${Number(isAdmin)} = 1 OR creator = ${memberId} OR channel_id = ${channelId})
+      AND status <> 'deleted' AND (${Number(isAdmin)} = 1 OR creator = ${memberId} OR channel_id = ${channelId ?? null})
       ORDER BY created_at DESC, id`.map(decode);
   }
 
@@ -563,12 +563,15 @@ export class WorkspaceSchedules {
   history({ scheduleId, ...scope }: ScheduleRunsRequest) {
     const schedule = this.list(scope).find(({ id }) => id === scheduleId);
     if (!schedule) return;
-    const runs = this.sql`SELECT occurrence, trigger, outcome, cost_micro_usd AS cost, permalink
+    return { tz: schedule.tz, runs: this.recentRuns(scheduleId) };
+  }
+
+  recentRuns(scheduleId: string) {
+    return this.sql`SELECT occurrence, trigger, outcome, cost_micro_usd AS cost, permalink
       FROM schedule_history WHERE schedule_id = ${scheduleId}
       ORDER BY finished_at DESC, rowid DESC LIMIT ${showHistory}`.map((row) =>
       scheduleHistoryRow.parse(row),
     );
-    return { tz: schedule.tz, runs };
   }
 
   /** Replaces a schedule's notes. A deleted schedule keeps what it had. */

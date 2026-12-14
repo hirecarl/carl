@@ -18,13 +18,13 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0010](0010-memory.md) | Explicit memory facts, no conversation logs | Partly superseded by 0029 |
 | [0011](0011-cost-visibility.md) | Cost control through spend limits per member and usage reports, never on messages | Accepted |
 | [0012](0012-approvals-and-security.md) | Tool policy (Off, Ask, Auto) and prompt-injection posture | Amended by 0023 |
-| [0013](0013-settings-in-app-home.md) | Settings live in Slack App Home; no web dashboard | Partly superseded by 0019 |
+| [0013](0013-settings-in-app-home.md) | Settings live in Slack App Home; no web dashboard | Partly superseded by 0019 and 0039 |
 | [0014](0014-hosted-and-self-host.md) | One codebase for hosted and self-hosted | Superseded by 0016 |
 | [0015](0015-monorepo-shared-packages.md) | Monorepo with shared packages (pnpm + Turborepo) | Proposed |
 | [0016](0016-carl-mode-composition-roots.md) | `CARL_MODE` picks implementations at composition roots; bundled Deploy template | Proposed |
 | [0017](0017-hosted-shared-multi-tenant.md) | Hosted runs as one shared multi-tenant deployment | Proposed |
 | [0018](0018-paid-before-use.md) | Paid before use: prepaid balance, reservations, integer ledger | Proposed |
-| [0019](0019-web-control-plane-and-auth.md) | Hosted-only web control plane with Better Auth and React Router | Proposed |
+| [0019](0019-web-control-plane-and-auth.md) | Hosted-only web control plane with Better Auth and React Router | Partly superseded by 0039 |
 | [0020](0020-proven-libraries.md) | Use proven libraries instead of writing our own | Proposed |
 | [0021](0021-engineering-rules-and-quality-gates.md) | Engineering rules, enforced by tooling | Proposed |
 | [0022](0022-hosted-slack-installs-and-tenancy.md) | Hosted Slack installs, encrypted bot tokens, tenant resolution and platform keys | Proposed |
@@ -44,3 +44,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0036](0036-hosted-plan.md) | The hosted plan: $39 a month per workspace | Proposed |
 | [0037](0037-plan-gate-and-own-key.md) | The plan gate and the workspace's own AI key | Proposed |
 | [0038](0038-task-receipts.md) | Private task receipts | Proposed |
+| [0039](0039-web-dashboard.md) | Hosted web dashboard for workspace settings | Proposed |

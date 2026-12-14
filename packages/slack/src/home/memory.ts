@@ -13,10 +13,13 @@ function memoryFactValue(channelId: string, id: number) {
   return `${channelId}:${String(id)}`;
 }
 
+export function memoryPreview(text: string) {
+  return text.length > shortText ? `${text.slice(0, shortText - 1)}…` : text;
+}
+
 function factLine(channelId: string, id: number, text: string) {
-  const short = text.length > shortText ? `${text.slice(0, shortText - 1)}…` : text;
   const where = channel.test(channelId) ? `<#${channelId}>` : escapeSlack(channelId);
-  return `*${String(id)}.* ${where} · ${escapeSlack(short)}`;
+  return `*${String(id)}.* ${where} · ${escapeSlack(memoryPreview(text))}`;
 }
 
 /** `maxBlocks` is the room left in the view; facts are dropped first to fit. */

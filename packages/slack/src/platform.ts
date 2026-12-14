@@ -46,6 +46,10 @@ import { openView, publishView } from "./views.js";
 
 const userRole = z.object({
   user: z.object({
+    id: z.string().optional(),
+    deleted: z.boolean().optional(),
+    is_bot: z.boolean().optional(),
+    is_primary_owner: z.boolean().optional(),
     is_admin: z.boolean().optional(),
     is_owner: z.boolean().optional(),
     is_stranger: z.boolean().optional(),
@@ -313,8 +317,14 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
         () => client.users.info({ user: member }),
         userRole,
       );
-      if (outsider(user, workspace)) return "ineligible";
-      return user.is_admin || user.is_owner ? "admin" : "member";
+      if (
+        outsider(user, workspace) ||
+        user.deleted ||
+        user.is_bot ||
+        (user.id !== undefined && user.id !== member)
+      )
+        return "ineligible";
+      return user.is_admin || user.is_owner || user.is_primary_owner ? "admin" : "member";
     } catch (error) {
       this.logger.warn("slack.role.failed", {
         workspaceId: workspace,

@@ -302,7 +302,7 @@ hostedIt("replies with the billing link and skips the model at zero balance", as
   await mention(team, "Ev_hosted_empty");
   expect(modelCalls).toBe(0);
   expect(requests.find(({ method }) => method === "chat.postMessage")?.body.get("text")).toBe(
-    "This workspace is out of credits. Add credits at https://carl.example.test/app",
+    "This workspace is out of credits. Add credits at https://carl.example.test/app/billing",
   );
   expect(await ledger.entries(org, {})).toEqual(before);
   expect(await ledger.balance(org)).toBe(0);
@@ -478,7 +478,7 @@ hostedIt("lets admins set auto top-up from App Home with the web's rules", async
     chargedThisMonth: 0,
     stoppedReason: null,
     card: undefined,
-    dashboardUrl: "https://carl.example.test/app#auto-top-up",
+    dashboardUrl: "https://carl.example.test/app/billing#auto-top-up",
   });
 
   const open = await interact(team, {
@@ -1342,7 +1342,7 @@ it("restarts the sandbox container when a command needs the other network mode",
 });
 
 const planMessageText =
-  "Carl needs an active plan before it can take new tasks. Start the plan at https://carl.example.test/app";
+  "Carl needs an active plan before it can take new tasks. Start the plan at https://carl.example.test/app/billing";
 
 hostedIt.each([
   ["has no plan yet", undefined],
@@ -1787,7 +1787,7 @@ hostedIt(
       expect(nudges()).toHaveLength(1);
     });
     expect(textOf(nudges().at(0)?.body ?? new FormData())).toContain(
-      "Start the plan at https://carl.example.test/app",
+      "Start the plan at https://carl.example.test/app/billing",
     );
     expect(nudges()[0]?.body.get("channel")).toBeDefined();
 

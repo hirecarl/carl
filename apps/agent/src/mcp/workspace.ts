@@ -88,11 +88,12 @@ interface CommandReply {
  */
 const webOrigin = "web";
 
-const webCommandRequest = z.object({
+export const webCommandRequest = z.object({
   actor: mcpActor,
   action: connectionCommand.refine(
-    ({ kind }) => kind === "connect" || kind === "reconnect" || kind === "disconnect",
-    "The web app can only connect, reconnect or disconnect.",
+    ({ kind }) =>
+      ["connect", "reconnect", "disconnect", "enable", "disable", "allow", "deny"].includes(kind),
+    "That connection command is unavailable on the web.",
   ),
 });
 export type WebCommandRequest = z.input<typeof webCommandRequest>;
@@ -278,7 +279,7 @@ export class WorkspaceMcp {
     if (!(await this.orgMatches(actor.orgId)))
       return { role: "ineligible", connections: [], notSetUp };
     const role = await this.role(actor);
-    if (role === "ineligible") return { role, connections: [], notSetUp };
+    if (role === "ineligible") return { role, connections: [], notSetUp: [] };
     const connections = this.visible(actor).map((row) => ({
       id: row.id,
       name: row.name,
@@ -290,7 +291,28 @@ export class WorkspaceMcp {
     return { role, connections, notSetUp };
   }
 
-  /** Connect, reconnect or disconnect from the web app, with the same rules as in Slack. */
+  async webDetail(raw: McpActor, rawId: string) {
+    const actor = mcpActor.parse(raw);
+    const id = connectionId.parse(rawId);
+    if (!(await this.orgMatches(actor.orgId))) return { role: "ineligible" as const };
+    const role = await this.role(actor);
+    if (role === "ineligible") return { role };
+    const row = this.visible(actor).find((candidate) => candidate.id === id);
+    if (!row) return { role };
+    return {
+      role,
+      connection: {
+        id,
+        name: row.name,
+        host: new URL(row.url).host,
+        status: row.status,
+        private: row.visibility === "private",
+        tools: this.toolsFor(row).map(({ name, policy }) => ({ name, policy })),
+      },
+    };
+  }
+
+  /** Manage a visible connection from the web, with the same rules as in Slack. */
   async webCommand(raw: WebCommandRequest): Promise<WebCommandResult> {
     const parsed = webCommandRequest.safeParse(raw);
     if (!parsed.success) return { kind: "message", text: "That change isn't available here." };
@@ -434,6 +456,7 @@ export class WorkspaceMcp {
   }: z.output<typeof commandRequest>): Promise<CommandReply> {
     if (!(await this.orgMatches(actor.orgId))) return { text: missing };
     const role = await this.role(actor);
+    if (channelId === webOrigin && role === "ineligible") return { text: accessDenied };
     const admin = role === "admin";
     const ref = { channelId, threadTs };
     if (action.kind === "connections") {
@@ -452,6 +475,8 @@ export class WorkspaceMcp {
       const row = this.store.get(action.id);
       if (!row || !this.belongs(row, actor.orgId)) return { text: missing };
       const owner = role !== "ineligible" && this.owns(row, actor);
+      if (channelId === webOrigin && row.visibility === "private" && !owner)
+        return { text: missing };
       if (action.kind === "reconnect") {
         if (row.visibility === "private" ? !owner : !admin)
           return {

@@ -1,10 +1,11 @@
 import { memberId, orgId, workspaceId } from "@carl/core";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
 import { setupNetwork } from "@msw/cloudflare";
+import { getAgentByName } from "agents";
 import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ConnectionsApi } from "../src/connections-api.js";
 import worker from "../src/index.js";
@@ -12,6 +13,8 @@ import worker from "../src/index.js";
 const network = setupNetwork();
 const tavilyUrl = "https://mcp.tavily.com/mcp/";
 const installer = memberId.parse("U_INSTALLER");
+const everyAdmin: readonly string[] = [installer, "U_OTHER_ADMIN", "U_GUEST"];
+let slackAdmins = everyAdmin;
 const posted: { method: string; channel: string; text: string }[] = [];
 
 beforeAll(async () => {
@@ -27,6 +30,7 @@ afterAll(() => {
 
 beforeEach(() => {
   posted.length = 0;
+  slackAdmins = everyAdmin;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const body = await request.formData();
@@ -39,8 +43,29 @@ beforeEach(() => {
       switch (params.method) {
         case "auth.test":
           return HttpResponse.json({ ok: true, user_id: "U_CARL", bot_id: "B_CARL" });
-        case "users.info":
-          return HttpResponse.json({ ok: true, user: { is_admin: field("user") === installer } });
+        case "users.info": {
+          const id = field("user");
+          if (id === "U_UNKNOWN") return HttpResponse.json({ ok: false, error: "user_not_found" });
+          return HttpResponse.json({
+            ok: true,
+            user: {
+              id,
+              is_admin: slackAdmins.includes(id),
+              is_restricted: id === "U_GUEST",
+              ...(id === "U_FOREIGN" && { team_id: "T_FOREIGN" }),
+            },
+          });
+        }
+        case "conversations.info":
+          return HttpResponse.json({
+            ok: true,
+            channel: {
+              id: field("channel"),
+              is_channel: true,
+              is_private: field("channel") === "CPRIVATE",
+              is_archived: false,
+            },
+          });
         case "conversations.open":
           return HttpResponse.json({ ok: true, channel: { id: "D_INSTALLER" } });
         default:
@@ -64,7 +89,16 @@ beforeEach(() => {
           serverInfo: { name: "fixture", version: "1.0" },
         });
       if (method === "tools/list")
-        return reply({ tools: [{ name: "tavily_search", inputSchema: { type: "object" } }] });
+        return reply({
+          tools: [
+            { name: "tavily_search", inputSchema: { type: "object" } },
+            {
+              name: "destructive_tool",
+              inputSchema: { type: "object" },
+              annotations: { destructiveHint: true },
+            },
+          ],
+        });
       if (method === "notifications/initialized") return new HttpResponse(null, { status: 202 });
       return HttpResponse.json({
         jsonrpc: "2.0",
@@ -76,7 +110,7 @@ beforeEach(() => {
   );
 });
 
-async function install(name: string) {
+async function install(name: string, knowledgeConsent = false) {
   const team = workspaceId.parse(`T_WEB_${name}`);
   const org = orgId.parse(`web-${name}`);
   if (!env.DB) throw new Error("Expected D1");
@@ -92,6 +126,7 @@ async function install(name: string) {
       botUserId: memberId.parse("U_CARL"),
       botToken: "xoxb-fixture-web",
       installerUserId: installer,
+      knowledgeConsent,
     },
     0,
   );
@@ -126,6 +161,24 @@ hosted("serves only the workspace's own organization", async () => {
   ).resolves.toEqual({ role: "ineligible", connections: [], notSetUp: [] });
 });
 
+async function startTavily(caller: Parameters<ConnectionsApi["list"]>[0], personal = false) {
+  const started = await api().run({
+    ...caller,
+    action: { kind: "connect", target: "tavily", private: personal },
+  });
+  if (started.kind !== "redirect") throw new Error("Expected a setup link");
+  const token = new URL(started.url).pathname.split("/").at(-1) ?? "";
+  return worker.fetch(
+    new Request(started.url, {
+      method: "POST",
+      headers: { origin: "null", "sec-fetch-site": "same-origin" },
+      body: new URLSearchParams({ token, key: "fixture-tavily-key" }),
+    }),
+    env,
+    createExecutionContext(),
+  );
+}
+
 hosted(
   "connects from the web, DMs the summary and returns the browser to the web app",
   async () => {
@@ -137,21 +190,7 @@ hosted(
       // No vendor OAuth apps are set in tests, so the presets that need one can't connect.
       notSetUp: ["hubspot", "asana", "gmail", "google-calendar", "google-drive"],
     });
-    const started = await api().run({
-      ...caller,
-      action: { kind: "connect", target: "tavily", private: false },
-    });
-    if (started.kind !== "redirect") throw new Error("Expected a setup link");
-    const token = new URL(started.url).pathname.split("/").at(-1) ?? "";
-    const done = await worker.fetch(
-      new Request(started.url, {
-        method: "POST",
-        headers: { origin: "null", "sec-fetch-site": "same-origin" },
-        body: new URLSearchParams({ token, key: "fixture-tavily-key" }),
-      }),
-      env,
-      createExecutionContext(),
-    );
+    const done = await startTavily(caller);
     const { connections } = await api().list(caller);
     const id = connections[0]?.id ?? "";
     expect(connections[0]).toMatchObject({ name: "Tavily", status: "active" });
@@ -183,3 +222,329 @@ hosted(
     });
   },
 );
+
+hosted(
+  "requires a full Slack member in the installed organization for dashboard RPCs",
+  async () => {
+    const { team, org } = await install("membership");
+    const caller = { workspaceId: team, memberId: installer, orgId: org };
+    const action = { kind: "instructions", text: "Private workspace guidance." } as const;
+    await expect(api().changeSettings({ ...caller, action })).resolves.toEqual({
+      notice: "Workspace instructions saved.",
+    });
+    for (const other of [
+      { ...caller, orgId: "wrong-org" },
+      ...["U_GUEST", "U_UNKNOWN", "U_FOREIGN"].map((memberId) => ({ ...caller, memberId })),
+    ]) {
+      await expect(api().settings(other)).resolves.toEqual({ role: "ineligible" });
+      await expect(api().schedules(other)).resolves.toEqual({ role: "ineligible" });
+      await expect(api().list(other)).resolves.toMatchObject({
+        role: "ineligible",
+        connections: [],
+      });
+      await expect(api().detail({ ...other, id: "c_aaaaaaaa" })).resolves.toEqual({
+        role: "ineligible",
+      });
+      await expect(
+        api().run({ ...other, action: { kind: "connect", target: "tavily", private: false } }),
+      ).resolves.toMatchObject({ kind: "message" });
+      await expect(
+        api().changeSchedule({ ...other, action: { scheduleId: "aaaaaa", action: "delete" } }),
+      ).resolves.toEqual({
+        notice: "Sign in with a full member account for this Slack workspace.",
+      });
+      await expect(
+        api().changeSettings({ ...other, action: { ...action, text: "Forged change" } }),
+      ).resolves.toEqual({
+        notice: "Sign in with a full member account for this Slack workspace.",
+      });
+    }
+    await expect(
+      api().changeSettings({ ...caller, action: { ...action, text: "x".repeat(20_000) } }),
+    ).resolves.toEqual({
+      notice: "Check the value and try again.",
+    });
+    await expect(api().settings(caller)).resolves.toMatchObject({ instructions: action.text });
+  },
+);
+
+hosted(
+  "denies each admin setting to members and keeps admin data out of their responses",
+  async () => {
+    const { team, org } = await install("settings", true);
+    const caller = { workspaceId: team, memberId: installer, orgId: org };
+    const member = memberId.parse("U_MEMBER");
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+    const channelId = "CFACTS";
+    const fact = await workspace.changeChannelMemory(
+      { workspaceId: team, orgId: org, channelId },
+      { kind: "save", eventId: "Ev_web_fact", text: "Release on Friday." },
+      { memberId: member, messageTs: "1.000001" },
+    );
+    if (fact.kind !== "saved") throw new Error("Expected a saved fact");
+    await api().changeSettings({ ...caller, action: { kind: "default-limit", amount: "25" } });
+    await expect(
+      api().changeSettings({
+        ...caller,
+        action: { kind: "learning", channels: ["CPRIVATE"] },
+      }),
+    ).resolves.toEqual({ notice: "Use IDs for public channels in this Slack workspace." });
+    await expect(
+      api().changeSettings({
+        ...caller,
+        action: { kind: "learning", channels: ["CPUBLIC"] },
+      }),
+    ).resolves.toEqual({ notice: "Learning channels saved." });
+    const before = await api().settings(caller);
+    expect(before).toMatchObject({ learningChannels: ["CPUBLIC"] });
+    if (before.role !== "admin") throw new Error("Expected admin settings");
+    const options = "options" in before.model ? before.model.options : [];
+    const chosen = options[0] ?? before.model.current;
+    const forged = { ...caller, memberId: member, isAdmin: true, setBy: installer };
+    const attempts = [
+      { kind: "instructions", text: "Forged instructions." },
+      { kind: "model", value: `${chosen.provider}:${chosen.id}` },
+      { kind: "mode", mode: "own" },
+      { kind: "save-key", provider: "openai", key: "sk-fixture-member-key-forge" },
+      { kind: "remove-key", provider: "openai" },
+      { kind: "delete-fact", channelId, id: fact.id },
+      { kind: "learning", channels: ["CTEST"] },
+      { kind: "default-limit", amount: "none" },
+      { kind: "member-limit", member, amount: "1" },
+    ] satisfies Parameters<ConnectionsApi["changeSettings"]>[0]["action"][];
+    for (const action of attempts) {
+      await expect(api().changeSettings({ ...forged, action })).resolves.toEqual({
+        notice: "Ask a Slack workspace admin to change this setting.",
+      });
+    }
+    expect(await api().settings(caller)).toEqual(before);
+    const view = await api().settings(forged);
+    expect(view).toMatchObject({
+      role: "member",
+      memory: { facts: [{ id: fact.id, channelId, text: "Release on Friday." }] },
+      spend: { member: { limit: 25_000_000 } },
+    });
+    expect(view).not.toHaveProperty("model.options");
+    expect(view).not.toHaveProperty("modelKeys");
+    expect(view).not.toHaveProperty("learningChannels");
+    expect(view).not.toHaveProperty("spend.workspace");
+
+    await expect(
+      api().changeSettings({
+        ...caller,
+        action: { kind: "model", value: `${chosen.provider}:${chosen.id}` },
+      }),
+    ).resolves.toEqual({ notice: "Default model saved." });
+    await api().changeSettings({
+      ...caller,
+      action: { kind: "member-limit", member, amount: "12.50" },
+    });
+    await api().changeSettings({
+      ...caller,
+      action: { kind: "delete-fact", channelId, id: fact.id },
+    });
+    await expect(
+      workspace.homeState({ workspaceId: team, memberId: member }),
+    ).resolves.toMatchObject({
+      spend: { member: { limit: 12_500_000 } },
+      memory: { total: 0, facts: [] },
+    });
+  },
+);
+
+hosted("checks provider keys, keeps them secret, and requires a key in own-key mode", async () => {
+  const { team, org } = await install("keys");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const key = "sk-fixture-dashboard-secret-never-echo";
+  const save = () =>
+    api().changeSettings({ ...caller, action: { kind: "save-key", provider: "openai", key } });
+  const own = () => api().changeSettings({ ...caller, action: { kind: "mode", mode: "own" } });
+  const remove = () =>
+    api().changeSettings({ ...caller, action: { kind: "remove-key", provider: "openai" } });
+  await expect(own()).resolves.toEqual({
+    notice: "Save a provider key before switching to your own key.",
+  });
+
+  const checked = vi.fn<() => void>();
+  let status = 401;
+  network.use(
+    http.get("https://api.openai.com/v1/models", ({ request }) => {
+      expect(request.headers.get("Authorization")).toBe(`Bearer ${key}`);
+      checked();
+      return new HttpResponse(key, { status });
+    }),
+  );
+  const log = vi.spyOn(console, "log");
+  try {
+    const rejected = await save();
+    expect(rejected.notice).toContain("That key didn't work.");
+    expect(JSON.stringify(rejected)).not.toContain(key);
+    status = 200;
+    const saved = await save();
+    expect(saved).toEqual({ notice: "Provider key saved." });
+    expect(checked).toHaveBeenCalledTimes(2);
+    await expect(own()).resolves.toEqual({ notice: "AI mode saved." });
+    await expect(remove()).resolves.toEqual({
+      notice: "Switch to Carl credits or save another key before removing the last key.",
+    });
+    const state = await api().settings(caller);
+    expect(state).toMatchObject({
+      aiMode: { mode: "own" },
+    });
+    expect("modelKeys" in state ? state.modelKeys?.providers : []).toContainEqual({
+      provider: "openai",
+      status: "stored",
+    });
+    expect(JSON.stringify(state)).not.toContain(key);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(key);
+    await api().changeSettings({ ...caller, action: { kind: "mode", mode: "credits" } });
+    await expect(remove()).resolves.toEqual({ notice: "Provider key removed." });
+    await save();
+    const [modeChanged, keyRemoved] = await Promise.all([own(), remove()]);
+    expect(modeChanged.notice === "AI mode saved.").not.toBe(
+      keyRemoved.notice === "Provider key removed.",
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+
+hosted(
+  "keeps private schedule details scoped and refuses forged changes to another member's schedule",
+  async () => {
+    const { team, org } = await install("schedules");
+    const member = memberId.parse("U_WEB_MEMBER");
+    const scope = { workspaceId: team, orgId: org };
+    const owner = { ...scope, memberId: member, channelId: "D_PRIVATE", threadTs: "1.000001" };
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+    const prompt = `${"Review the weekly report. ".repeat(6)}Private prompt details.`;
+    await workspace.saveScheduleDraft(owner, {
+      prompt,
+      rule: { kind: "weekly", days: [1, 2, 3, 4, 5], time: "09:00" },
+      tz: "Europe/London",
+      threadTs: owner.threadTs,
+      connectionId: null,
+    });
+    const saved = await workspace.confirmScheduleDraft(owner);
+    if (saved.kind !== "saved") throw new Error("Expected a schedule");
+    const scheduleId = saved.schedule.id;
+    const permalink = "https://slack.example.test/private-run";
+    await workspace.recordScheduleTest({
+      ...scope,
+      scheduleId,
+      occurrence: Date.now(),
+      outcome: "done",
+      cost: 42,
+      permalink,
+    });
+    await expect(api().schedules(owner)).resolves.toMatchObject({
+      schedules: [{ id: scheduleId, prompt, tz: "Europe/London", runs: [{ cost: 42, permalink }] }],
+    });
+    const other = { ...scope, memberId: "U_OTHER", isAdmin: true };
+    await expect(api().schedules(other)).resolves.toEqual({ role: "member", schedules: [] });
+    await expect(
+      api().changeSchedule({ ...other, action: { scheduleId, action: "delete" } }),
+    ).resolves.toEqual({
+      notice: "Only the creator or a Slack workspace admin can change this schedule.",
+    });
+    const admin = { ...scope, memberId: installer };
+    const result = await api().schedules(admin);
+    expect(result).toMatchObject({
+      role: "admin",
+      schedules: [{ id: scheduleId, status: "active", runs: [{ permalink: null }] }],
+    });
+    expect(JSON.stringify(result)).not.toContain("Private prompt details.");
+    expect(JSON.stringify(result)).not.toContain(owner.channelId);
+    await expect(
+      api().changeSchedule({ ...owner, action: { scheduleId, action: "pause" } }),
+    ).resolves.toMatchObject({
+      notice: "Schedule paused. Resume it before running it.",
+    });
+    await expect(
+      api().changeSchedule({ ...admin, action: { scheduleId, action: "resume" } }),
+    ).resolves.toEqual({ notice: "Schedule resumed." });
+    await expect(
+      api().changeSchedule({ ...admin, action: { scheduleId, action: "delete" } }),
+    ).resolves.toEqual({ notice: "Schedule deleted." });
+    await expect(api().schedules(owner)).resolves.toEqual({ role: "member", schedules: [] });
+  },
+);
+
+hosted(
+  "uses MCP policy rules and hides a private connection's tools from other admins",
+  async () => {
+    const { team, org } = await install("policies");
+    const caller = { workspaceId: team, memberId: installer, orgId: org };
+    await startTavily(caller, true);
+    const { connections } = await api().list(caller);
+    const id = connections[0]?.id;
+    if (!id) throw new Error("Expected a connection");
+    const tool = "tavily_search";
+    const run = async (
+      action: Parameters<ConnectionsApi["run"]>[0]["action"],
+      memberId: string = installer,
+    ) => {
+      const result = await api().run({ ...caller, memberId, action });
+      if (result.kind !== "message") throw new Error("Expected a management result");
+      return result.text;
+    };
+    const tools = async (owner: Parameters<ConnectionsApi["detail"]>[0]) => {
+      const result = await api().detail(owner);
+      return "connection" in result ? result.connection.tools : [];
+    };
+    const otherAdmin = "U_OTHER_ADMIN";
+    await expect(api().detail({ ...caller, memberId: otherAdmin, id })).resolves.toEqual({
+      role: "admin",
+    });
+    await expect(run({ kind: "allow", id, tool }, otherAdmin)).resolves.toContain("couldn't find");
+    expect(await tools({ ...caller, id })).toContainEqual({ name: tool, policy: "auto" });
+    await expect(run({ kind: "allow", id, tool: "destructive_tool" })).resolves.toContain(
+      "refuses tools marked destructive",
+    );
+    await run({ kind: "deny", id, tool });
+    expect(await tools({ ...caller, id })).toContainEqual({ name: tool, policy: "off" });
+    await run({ kind: "disable", id });
+    await expect(api().detail({ ...caller, id })).resolves.toMatchObject({
+      connection: { status: "disabled" },
+    });
+
+    const shared = await install("policies-shared");
+    const sharedCaller = { workspaceId: shared.team, memberId: installer, orgId: shared.org };
+    await startTavily(sharedCaller);
+    const sharedId = (await api().list(sharedCaller)).connections[0]?.id;
+    if (!sharedId) throw new Error("Expected a workspace connection");
+    const member = { ...sharedCaller, memberId: "U_WEB_MEMBER" };
+    for (const action of [
+      { kind: "allow", id: sharedId, tool },
+      { kind: "deny", id: sharedId, tool },
+      ...(["disable", "enable", "disconnect", "reconnect"] as const).map((kind) => ({
+        kind,
+        id: sharedId,
+      })),
+    ] satisfies Parameters<ConnectionsApi["run"]>[0]["action"][]) {
+      await expect(api().run({ ...member, action })).resolves.toMatchObject({
+        text: "Only a Slack workspace admin or owner can do that.",
+      });
+    }
+    await expect(api().detail({ ...member, id: sharedId })).resolves.toMatchObject({
+      connection: { status: "active" },
+    });
+    expect(await tools({ ...member, id: sharedId })).toContainEqual({ name: tool, policy: "auto" });
+  },
+);
+
+hosted("treats whoever installed Carl as an admin, as App Home does", async () => {
+  slackAdmins = [];
+  const { team, org } = await install("installer-admin");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const action = { kind: "instructions", text: "Saved by the installer." } as const;
+  await expect(api().changeSettings({ ...caller, action })).resolves.toEqual({
+    notice: "Workspace instructions saved.",
+  });
+  await expect(api().settings(caller)).resolves.toMatchObject({
+    role: "admin",
+    instructions: "Saved by the installer.",
+  });
+  // Schedule commands in Slack go by the Slack role alone, so the web does too.
+  await expect(api().schedules(caller)).resolves.toMatchObject({ role: "member" });
+});

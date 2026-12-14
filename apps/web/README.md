@@ -73,11 +73,13 @@ Mention Carl in Slack with a GitHub repository or issue URL. Carl opens the pull
 The committed Wrangler configs hold placeholders. Hosted deploys read the account, Worker name, D1 database and extra vars from `.hosted/hosted.json`, which is gitignored. Copy [`.hosted.example.json`](../../.hosted.example.json) to start one. From the repository root:
 
 ```sh
-pnpm deploy:hosted web
 pnpm deploy:hosted agent
+pnpm deploy:hosted web
 ```
 
-Set `web.agentService` to the deployed agent Worker's name to turn on the Connections page at `/app/connections`: the web Worker then calls the agent's `ConnectionsApi` entrypoint over a service binding. Without it, the page tells people to connect from Slack.
+Set `web.agentService` to the deployed agent Worker's name to enable workspace settings in the dashboard. Deploy the agent before the web Worker so `ConnectionsApi` exposes the dashboard methods. The dashboard points people to Slack when the binding is missing or unavailable. Billing and usage still work.
+
+Open `/app` for setup and workspace activity. Manage the plan, credits, and auto top-up at `/app/billing`. Workspace settings use the same data and Slack permissions as Carl's App Home.
 
 Each command writes `wrangler.hosted.jsonc` next to the app's config, applies pending D1 migrations, then uploads and deploys a new version. Add `--dry-run` to check the bindings without deploying. Set secrets with `wrangler secret put` against the hosted Worker name.
 

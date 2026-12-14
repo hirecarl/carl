@@ -19,6 +19,8 @@ import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 import { analyticsSources } from "./analytics.js";
 import { parseBillingCountry } from "./billing-country.js";
+import { authForm } from "./auth-form.js";
+import { billingLocation, legacyBillingLocation } from "./billing-location.js";
 import { proxyFeedback } from "./feedback.js";
 import { githubRoutes } from "./github.js";
 import { logRequestError } from "./log.js";
@@ -69,7 +71,7 @@ async function billingForm(context: Context<WebEnv>, invalid: string) {
   const session = await auth.session(context.req.raw.headers);
   if (!session) return context.redirect("/", 303);
   const { org } = session;
-  if (!org) return context.redirect("/app?error=not-allowed", 303);
+  if (!org) return context.redirect("/app/billing?error=not-allowed", 303);
   if (context.req.header("Origin") !== config.BETTER_AUTH_URL) {
     return context.text("Invalid request origin", 403);
   }
@@ -80,10 +82,11 @@ async function billingForm(context: Context<WebEnv>, invalid: string) {
 }
 
 /** Like `billingForm`, for changes only organization owners and admins may make. */
-async function adminForm(context: Context<WebEnv>, invalid: string) {
+async function adminForm(context: Context<WebEnv>, invalid: string, anchor: string) {
   const form = await billingForm(context, invalid);
   if (form instanceof Response) return form;
-  if (!form.session.org.canInstall) return context.redirect("/app?error=not-allowed", 303);
+  if (!form.session.org.canInstall)
+    return context.redirect(billingLocation(form.fields, { error: "not-allowed" }, anchor), 303);
   return form;
 }
 
@@ -93,6 +96,7 @@ async function stripeBilling(
   session: { readonly email: string; readonly org: { readonly id: OrgId } },
   now: () => number,
   billingCountry: string,
+  form: FormData,
   account: "credits" | "plan" = "credits",
 ) {
   const { db, stripe, planStripe, config } = context.var.services();
@@ -114,8 +118,12 @@ async function stripeBilling(
         {
           orgId,
           customerId,
-          successUrl: `${origin}/app?${param}=success`,
-          cancelUrl: `${origin}/app?${param}=cancelled`,
+          successUrl:
+            origin +
+            billingLocation(form, { [param]: "success" }, param === "plan" ? "plan" : "credits"),
+          cancelUrl:
+            origin +
+            billingLocation(form, { [param]: "cancelled" }, param === "plan" ? "plan" : "credits"),
           ipCountry,
           billingCountry,
           ...fields,
@@ -191,16 +199,25 @@ export function createWebApp(deps: Dependencies) {
   // The plan's own Stripe account, when it has one.
   app.post("/webhooks/stripe-plan", (context) => deps.planWebhook(context.req.raw, context.env));
 
+  app.get("/app", (context, next) => {
+    const location = legacyBillingLocation(new URL(context.req.url));
+    return location ? context.redirect(location) : next();
+  });
+  app.post("/app/sign-out", (context) =>
+    authForm(context.req.raw, context.var.services(), "signOut"),
+  );
+
   app.post("/billing/checkout", async (context) => {
     const form = await billingForm(context, "Invalid checkout form");
     if (form instanceof Response) return form;
     const { session, fields } = form;
     const pack = requestedAmount(fields);
-    if (pack === undefined) return context.redirect("/app?error=amount", 303);
+    if (pack === undefined)
+      return context.redirect(billingLocation(fields, { error: "amount" }, "credits"), 303);
 
     const billingCountry = parseBillingCountry(fields);
     if (!billingCountry) return context.text("Invalid billing country", 400);
-    const { checkout } = await stripeBilling(context, session, deps.now, billingCountry);
+    const { checkout } = await stripeBilling(context, session, deps.now, billingCountry, fields);
     const result = await createCreditCheckout(
       ...checkout("checkout", {
         pack,
@@ -208,34 +225,45 @@ export function createWebApp(deps: Dependencies) {
         onAuditError: logRequestError,
       }),
     );
-    if (result.kind === "blocked") return context.redirect("/app?error=region", 303);
+    if (result.kind === "blocked")
+      return context.redirect(billingLocation(fields, { error: "region" }, "credits"), 303);
     return toCheckout(context, session.org.id, result.url);
   });
 
   // The $39 plan: a subscription Checkout. Only owners and admins commit the workspace to it.
   app.post("/billing/plan/checkout", async (context) => {
-    const form = await adminForm(context, "Invalid plan form");
+    const form = await adminForm(context, "Invalid plan form", "plan");
     if (form instanceof Response) return form;
     const { session, fields } = form;
     const priceId = context.var.services().config.STRIPE_PLAN_PRICE_ID;
-    if (!priceId) return context.redirect("/app?error=plan-unavailable", 303);
+    if (!priceId)
+      return context.redirect(billingLocation(fields, { error: "plan-unavailable" }, "plan"), 303);
     const billingCountry = parseBillingCountry(fields);
     if (!billingCountry) return context.text("Invalid billing country", 400);
-    const { checkout } = await stripeBilling(context, session, deps.now, billingCountry, "plan");
+    const { checkout } = await stripeBilling(
+      context,
+      session,
+      deps.now,
+      billingCountry,
+      fields,
+      "plan",
+    );
     const result = await createPlanCheckout(...checkout("plan", { priceId }));
-    if (result.kind === "blocked") return context.redirect("/app?error=region", 303);
-    if (result.kind === "already_active") return context.redirect("/app?error=plan-active", 303);
+    if (result.kind === "blocked")
+      return context.redirect(billingLocation(fields, { error: "region" }, "plan"), 303);
+    if (result.kind === "already_active")
+      return context.redirect(billingLocation(fields, { error: "plan-active" }, "plan"), 303);
     return toCheckout(context, session.org.id, result.url);
   });
 
   // Stripe's hosted page to update the card or cancel. A cancelled plan works to period end.
   app.post("/billing/plan/portal", async (context) => {
-    const form = await adminForm(context, "Invalid plan form");
+    const form = await adminForm(context, "Invalid plan form", "plan");
     if (form instanceof Response) return form;
     const { db, planStripe, config } = context.var.services();
     // Only an org that has had a plan has anything to manage, and its customer exists.
     if ((await planStatus(db, form.session.org.id)).state === "none") {
-      return context.redirect("/app", 303);
+      return context.redirect(billingLocation(form.fields, undefined, "plan"), 303);
     }
     const client = planStripe();
     const customerId = await ensureStripeCustomer(
@@ -248,7 +276,7 @@ export function createWebApp(deps: Dependencies) {
     const url = await createPlanPortal(
       client,
       customerId,
-      `${config.BETTER_AUTH_URL}/app`,
+      config.BETTER_AUTH_URL + billingLocation(form.fields, undefined, "plan"),
       config.STRIPE_PLAN_PORTAL_CONFIG_ID,
     );
     return context.redirect(url, 303);
@@ -256,10 +284,9 @@ export function createWebApp(deps: Dependencies) {
 
   // Enabling is consent to unattended charges, so only organization owners and admins may.
   app.post("/billing/auto-top-up", async (context) => {
-    const form = await billingForm(context, "Invalid auto top-up form");
+    const form = await adminForm(context, "Invalid auto top-up form", "auto-top-up");
     if (form instanceof Response) return form;
     const { session, fields } = form;
-    if (!session.org.canInstall) return context.redirect("/app?error=not-allowed", 303);
     const text = (name: string) => {
       const value = fields.get(name);
       return typeof value === "string" ? value : undefined;
@@ -278,11 +305,19 @@ export function createWebApp(deps: Dependencies) {
       { by: session.userId, ipCountry },
       deps.now(),
     );
-    if (result.kind === "no_card") return context.redirect("/app?error=auto-top-up-card", 303);
+    if (result.kind === "no_card")
+      return context.redirect(
+        billingLocation(fields, { error: "auto-top-up-card" }, "auto-top-up"),
+        303,
+      );
     if (result.kind === "blocked_region") {
-      return context.redirect("/app?error=region", 303);
+      return context.redirect(billingLocation(fields, { error: "region" }, "auto-top-up"), 303);
     }
-    if (result.kind === "invalid") return context.redirect("/app?error=auto-top-up-invalid", 303);
+    if (result.kind === "invalid")
+      return context.redirect(
+        billingLocation(fields, { error: "auto-top-up-invalid" }, "auto-top-up"),
+        303,
+      );
     if (result.view.enabled) {
       // A balance already below the new threshold is topped up now, not at the next sweep.
       const topUp = charger().consider(orgId).catch(logRequestError);
@@ -292,21 +327,23 @@ export function createWebApp(deps: Dependencies) {
         await topUp;
       }
     }
-    return context.redirect("/app?autotopup=saved", 303);
+    return context.redirect(billingLocation(fields, { autotopup: "saved" }, "auto-top-up"), 303);
   });
 
   // Forgets the saved card so nothing can be charged without a new Checkout.
   app.post("/billing/card/remove", async (context) => {
-    const form = await billingForm(context, "Invalid card form");
+    const form = await adminForm(context, "Invalid card form", "auto-top-up");
     if (form instanceof Response) return form;
-    const { session } = form;
-    if (!session.org.canInstall) return context.redirect("/app?error=not-allowed", 303);
+    const { session, fields } = form;
     const { autoTopUps, stripe } = context.var.services();
     // Detach in Stripe first: if that fails the saved card stays and the user can retry.
     const saved = await autoTopUps.card(session.org.id);
     if (saved) await detachCard(stripe(), saved.paymentMethodId);
     await autoTopUps.removeCard(session.org.id, deps.now());
-    return context.redirect("/app?autotopup=card-removed", 303);
+    return context.redirect(
+      billingLocation(fields, { autotopup: "card-removed" }, "auto-top-up"),
+      303,
+    );
   });
 
   app.route("/slack", slackRoutes(deps.now));

@@ -1,28 +1,85 @@
-import type { McpPreset, MemberId, OrgId, WorkspaceId } from "@carl/core";
+import type { McpPreset, MemberId, MemberRole, OrgId, ToolPolicy, WorkspaceId } from "@carl/core";
+import type { HomeState, KeyProvider } from "@carl/slack";
 
-/** What the agent Worker's `ConnectionsApi` entrypoint answers, over the CARL_AGENT binding. */
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
-interface Caller {
+export interface Caller {
   readonly workspaceId: WorkspaceId;
   readonly memberId: MemberId;
   readonly orgId: OrgId;
 }
+interface Connection {
+  readonly id: string;
+  readonly name: string;
+  readonly host: string;
+  readonly status: Status;
+  readonly private: boolean;
+}
 export type Action =
   | { readonly kind: "connect"; readonly target: string; readonly private: boolean }
-  | { readonly kind: "reconnect" | "disconnect"; readonly id: string };
+  | { readonly kind: "reconnect" | "disconnect" | "enable" | "disable"; readonly id: string }
+  | { readonly kind: "allow" | "deny"; readonly id: string; readonly tool: string };
+
+type SettingsChange =
+  | { readonly kind: "instructions"; readonly text: string }
+  | { readonly kind: "model"; readonly value: string }
+  | { readonly kind: "mode"; readonly mode: "credits" | "own" }
+  | { readonly kind: "save-key"; readonly provider: KeyProvider; readonly key: string }
+  | { readonly kind: "remove-key"; readonly provider: KeyProvider }
+  | { readonly kind: "delete-fact"; readonly channelId: string; readonly id: number }
+  | { readonly kind: "learning"; readonly channels: readonly string[] }
+  | { readonly kind: "default-limit"; readonly amount: string }
+  | { readonly kind: "member-limit"; readonly member: MemberId; readonly amount: string };
+
+interface DashboardSettings {
+  readonly role: "admin" | "member";
+  readonly model: Pick<HomeState["model"], "current" | "source"> &
+    Partial<Pick<HomeState["model"], "options">>;
+  readonly aiMode:
+    | (Pick<NonNullable<HomeState["aiMode"]>, "mode"> & { readonly sandboxDailyCap?: number })
+    | undefined;
+  readonly instructions: HomeState["instructions"];
+  readonly spend: Pick<HomeState["spend"], "member"> &
+    Partial<Pick<HomeState["spend"], "workspace">>;
+  readonly memory: HomeState["memory"];
+  readonly receipts: HomeState["receipts"];
+  readonly modelKeys?: HomeState["modelKeys"];
+  readonly learningChannels?: readonly string[];
+}
+
+interface ScheduleRun {
+  readonly occurrence: number;
+  readonly trigger: "timer" | "manual" | "webhook" | "test";
+  readonly outcome: "done" | "waiting" | "failed" | "limited";
+  readonly cost: number;
+  readonly permalink: string | null;
+}
+
+export interface DashboardSchedule {
+  readonly id: string;
+  readonly prompt: string;
+  readonly schedule: string;
+  readonly tz: string;
+  readonly status: "active" | "paused" | "done" | "deleted";
+  readonly nextFireAt: number | null;
+  readonly runs: readonly ScheduleRun[];
+}
+
+interface Notice {
+  readonly notice: string;
+}
+
+/** ConnectionsApi RPCs over the CARL_AGENT service binding. */
 export interface ConnectionsBinding {
   list(caller: Caller): Promise<{
-    readonly role: "admin" | "member" | "ineligible";
-    readonly connections: readonly {
-      readonly id: string;
-      readonly name: string;
-      readonly preset: McpPreset | null;
-      readonly host: string;
-      readonly status: Status;
-      readonly private: boolean;
-    }[];
-    /** Presets this deployment can't sign in to, because their vendor's OAuth app isn't set. */
+    readonly role: MemberRole;
+    readonly connections: readonly (Connection & { readonly preset: McpPreset | null })[];
     readonly notSetUp: readonly McpPreset[];
+  }>;
+  detail(caller: Caller & { readonly id: string }): Promise<{
+    readonly role: MemberRole;
+    readonly connection?: Connection & {
+      readonly tools: readonly { readonly name: string; readonly policy: ToolPolicy }[];
+    };
   }>;
   run(
     request: Caller & { readonly action: Action },
@@ -30,4 +87,20 @@ export interface ConnectionsBinding {
     | { readonly kind: "redirect"; readonly url: string }
     | { readonly kind: "message"; readonly text: string }
   >;
+  settings(caller: Caller): Promise<DashboardSettings | { readonly role: "ineligible" }>;
+  changeSettings(request: Caller & { readonly action: SettingsChange }): Promise<Notice>;
+  schedules(
+    caller: Caller,
+  ): Promise<
+    | { readonly role: "ineligible" }
+    | { readonly role: "admin" | "member"; readonly schedules: readonly DashboardSchedule[] }
+  >;
+  changeSchedule(
+    request: Caller & {
+      readonly action: {
+        readonly scheduleId: string;
+        readonly action: "run" | "pause" | "resume" | "delete";
+      };
+    },
+  ): Promise<Notice>;
 }

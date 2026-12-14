@@ -17,7 +17,7 @@ const timestamp = z.string().min(1);
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
 const scheduleScope = z.object({ workspaceId, orgId: orgId.optional() });
 export const scheduleList = scheduleScope.extend({
-  channelId: channel,
+  channelId: channel.optional(),
   memberId,
   isAdmin: z.boolean(),
 });

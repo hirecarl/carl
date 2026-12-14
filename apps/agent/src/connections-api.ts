@@ -1,48 +1,169 @@
-import { NotInstalledError, memberId, orgId, workspaceId } from "@carl/core";
+import { NotInstalledError, connectionId, memberId, orgId, workspaceId } from "@carl/core";
+import { SlackChannels, instructionsPreview, memoryPreview } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
-import type { WebCommandRequest, WebCommandResult, WebConnections } from "./mcp/workspace.js";
-import { agentConfig } from "./wiring/config.js";
+import { changeSettings, settingsChange } from "./dashboard-settings.js";
+import { webCommandRequest } from "./mcp/workspace.js";
+import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
+import { scheduleChange } from "./schedule-records.js";
+import { agentConfig, agentLogger } from "./wiring/config.js";
 import { modeServices } from "./wiring/mode.js";
+import { slackPlatform } from "./wiring/slack.js";
 
 const caller = z.object({ workspaceId, memberId, orgId });
+const command = caller.extend({ action: webCommandRequest.shape.action });
+const detail = caller.extend({ id: connectionId });
+const change = caller.extend({ action: settingsChange });
+const schedule = caller.extend({ action: scheduleChange.pick({ scheduleId: true, action: true }) });
 type Caller = z.input<typeof caller>;
 
 const notInstalled: WebConnections = { role: "ineligible", connections: [], notSetUp: [] };
+const ineligible = { role: "ineligible" } as const;
+const askAdmin = "Ask a Slack workspace admin to change this setting.";
+const membersOnly = "Sign in with a full member account for this Slack workspace.";
+const scheduleResult = {
+  missing: "Schedule not found.",
+  forbidden: "Only the creator or a Slack workspace admin can change this schedule.",
+  paused: "Schedule paused. Resume it before running it.",
+  queued: "Run queued.",
+  pending: "Run saved. Carl will retry sending it to the queue.",
+  "already queued": "A run is already queued for this minute.",
+  active: "Schedule resumed.",
+  done: "This schedule has no future runs.",
+  deleted: "Schedule deleted.",
+};
 
-/**
- * Hosted only: the web app's Connections page, over a service binding. The web app has already
- * signed the member in with Slack; Carl checks the workspace belongs to their organization and,
- * in the workspace, that the member may see or change connections, as it does in Slack.
- */
+/** Hosted dashboard RPC over the existing CARL_AGENT service binding. */
 export class ConnectionsApi extends WorkerEntrypoint<Env> {
-  /** The workspace, when it is installed for this organization in hosted mode. */
-  private async workspace(raw: Caller) {
+  async #workspace(raw: Caller) {
     const { workspaceId: workspace, memberId: member, orgId: org } = caller.parse(raw);
     const config = agentConfig(this.env);
-    if (config.CARL_MODE !== "hosted" || !config.mcp) return undefined;
+    if (config.CARL_MODE !== "hosted") return undefined;
     try {
       const installed = await modeServices(this.env, config).credentials(workspace);
       if (installed.orgId !== org) return undefined;
+      const logger = agentLogger(config.LOG_LEVEL);
+      const slack = slackPlatform(this.env, config, logger);
+      const stub = await getAgentByName(this.env.WORKSPACE_AGENT, workspace);
+      return {
+        stub,
+        workspace,
+        actor: { memberId: member, orgId: org },
+        config,
+        installed,
+        logger,
+        slack,
+      };
     } catch (error) {
       if (error instanceof NotInstalledError) return undefined;
       throw error;
     }
-    const stub = await getAgentByName(this.env.WORKSPACE_AGENT, workspace);
-    return { stub, actor: { memberId: member, orgId: org } };
+  }
+
+  async #member(raw: Caller) {
+    const found = await this.#workspace(raw);
+    if (!found) return undefined;
+    const role = await found.slack.memberRole(found.workspace, found.actor.memberId);
+    if (role === "ineligible") return undefined;
+    return { ...found, role, isSlackAdmin: role === "admin" };
   }
 
   async list(raw: Caller): Promise<WebConnections> {
-    const found = await this.workspace(raw);
+    const found = await this.#workspace(raw);
     return found ? found.stub.mcpWebConnections(found.actor) : notInstalled;
   }
 
-  async run(
-    raw: Caller & { readonly action: WebCommandRequest["action"] },
-  ): Promise<WebCommandResult> {
-    const found = await this.workspace(raw);
+  async detail(raw: z.input<typeof detail>) {
+    const input = detail.parse(raw);
+    const found = await this.#workspace(input);
+    return (await found?.stub.mcpWebDetail(found.actor, input.id)) ?? ineligible;
+  }
+
+  async run(raw: z.input<typeof command>): Promise<WebCommandResult> {
+    const input = command.safeParse(raw);
+    if (!input.success) return { kind: "message", text: "That connection change is unavailable." };
+    const found = await this.#workspace(input.data);
     if (!found) return { kind: "message", text: "Carl isn't installed in that Slack workspace." };
-    return found.stub.mcpWebCommand({ actor: found.actor, action: raw.action });
+    return found.stub.mcpWebCommand({ actor: found.actor, action: input.data.action });
+  }
+
+  async settings(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const state = await found.stub.homeState(input);
+    // App Home's rule: Slack admins and owners, and whoever installed Carl.
+    const { isAdmin } = state;
+    const { model, aiMode, instructions, spend, memory, receipts } = state;
+    const learning = found.config.CARL_CHANNEL_LEARNING && found.installed.learningAllowed;
+    return {
+      role: isAdmin ? ("admin" as const) : ("member" as const),
+      model: isAdmin ? model : { current: model.current, source: model.source },
+      aiMode: !isAdmin && aiMode ? { mode: aiMode.mode } : aiMode,
+      instructions: isAdmin ? instructions : instructionsPreview(instructions),
+      spend: isAdmin ? spend : { member: spend.member },
+      memory: isAdmin
+        ? memory
+        : {
+            ...memory,
+            facts: memory.facts.map((fact) => ({ ...fact, text: memoryPreview(fact.text) })),
+          },
+      receipts,
+      ...(isAdmin && {
+        modelKeys: state.modelKeys,
+        ...(learning && { learningChannels: await found.stub.learningChannels(input.workspaceId) }),
+      }),
+    };
+  }
+
+  async changeSettings(raw: z.input<typeof change>) {
+    const input = change.safeParse(raw);
+    if (!input.success) return { notice: "Check the value and try again." };
+    const { workspaceId, memberId, action } = input.data;
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    if (!(await found.stub.isWorkspaceAdmin(workspaceId, memberId))) return { notice: askAdmin };
+    if (
+      action.kind === "learning" &&
+      found.config.CARL_CHANNEL_LEARNING &&
+      found.installed.learningAllowed
+    ) {
+      const slack = new SlackChannels(found.installed.token);
+      const channels = await Promise.allSettled(action.channels.map((id) => slack.info(id)));
+      if (
+        channels.some(
+          (result) => result.status !== "fulfilled" || !result.value || result.value.is_ext_shared,
+        )
+      ) {
+        return { notice: "Use IDs for public channels in this Slack workspace." };
+      }
+    }
+    const notice = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
+    return { notice };
+  }
+
+  async schedules(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    return {
+      role: found.role,
+      schedules: await found.stub.dashboardSchedules({ ...input, isAdmin: found.isSlackAdmin }),
+    };
+  }
+
+  async changeSchedule(raw: z.input<typeof schedule>) {
+    const input = schedule.safeParse(raw);
+    if (!input.success) return { notice: "Choose a valid scheduled task and action." };
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    const { action, ...scope } = input.data;
+    const result = await found.stub.changeSchedule({
+      ...scope,
+      ...action,
+      isAdmin: found.isSlackAdmin,
+    });
+    return { notice: scheduleResult[result] };
   }
 }
