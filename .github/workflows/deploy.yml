@@ -65,5 +65,7 @@ jobs:
             [[ "$code" == 200 || "$code" == 302 ]] || exit 1
           done
           # Connection links, OAuth callbacks and webhooks all need the agent to accept this host.
-          curl -fsS https://hirecarl.com/mcp/client/T0DEPLOYCHECK |
+          # A new version takes a few seconds to reach every location, so retry for up to a minute.
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors \
+            https://hirecarl.com/mcp/client/T0DEPLOYCHECK |
             jq -e '.client_id == "https://hirecarl.com/mcp/client/T0DEPLOYCHECK"'
