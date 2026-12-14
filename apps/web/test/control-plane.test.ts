@@ -13,7 +13,10 @@ import { setupNetwork } from "@msw/cloudflare";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
+import { RouterContextProvider } from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { servicesContext } from "../app/context.js";
+import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
 import { wireWeb } from "../src/index.js";
@@ -1635,6 +1638,8 @@ function dashboardBinding(): ConnectionsBinding {
     schedules: () => Promise.resolve({ role: "ineligible" }),
     taskDefaults: () => Promise.resolve({ role: "ineligible" }),
     createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
+    learnedFacts: () => Promise.resolve(undefined),
+    forgetLearnedFact: () => Promise.resolve({ notice: "Unavailable" }),
     changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
   };
 }
@@ -1745,6 +1750,93 @@ it("posts settings to the binding with the session's Slack identity, then reads 
   } finally {
     log.mockRestore();
   }
+});
+
+it("loads learned facts for the selected workspace and posts confirmed Forget as the signed-in member", async () => {
+  const owner = await signIn("WebMemory");
+  mockSlackInstall("TMEMORY", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const settings: ConnectionsBinding["settings"] = () =>
+    Promise.resolve({
+      role: "member",
+      instructions: "",
+      model: { current: { provider: "anthropic", id: "test-model" }, source: "default" },
+      aiMode: undefined,
+      spend: { member: { spent: microUsd(0), limit: undefined, remaining: undefined } },
+      memory: { facts: [], total: 1 },
+      receipts: [],
+    });
+  const names = { names: [{ id: "CONE", name: "general" }], partial: false };
+  const learned = {
+    facts: [
+      {
+        id: 7,
+        text: "Atlas is live.",
+        channel: "CONE",
+        permalink: "https://team.slack.com/archives/CONE/p1",
+        observed_at: 1,
+      },
+    ],
+    more: false,
+  };
+  const learnedFacts = vi.fn<ConnectionsBinding["learnedFacts"]>().mockResolvedValue(learned);
+  const forgetLearnedFact = vi
+    .fn<ConnectionsBinding["forgetLearnedFact"]>()
+    .mockResolvedValue({ notice: "Fact forgotten." });
+  const binding = {
+    ...dashboardBinding(),
+    settings,
+    directory: () => Promise.resolve(names),
+    learnedFacts,
+    forgetLearnedFact,
+  };
+  const context = new RouterContextProvider();
+  context.set(servicesContext, () => webServices({ ...env, CARL_AGENT: binding }, Date.now));
+  const query = "a".repeat(200);
+  const url = `${origin}/app/memory?team=TMEMORY&q=${query}truncated`;
+  const headers = { Cookie: owner.cookie, Origin: origin };
+  const request = new Request(url, { headers });
+  const caller = { workspaceId: "TMEMORY", memberId: "UWebMemory", orgId: owner.org };
+  await expect(memoryLoader({ request, context })).resolves.toMatchObject({
+    team: "TMEMORY",
+    query,
+    names,
+    settings: { role: "member", memory: { total: 1 } },
+    learned,
+  });
+  expect(learnedFacts).toHaveBeenCalledExactlyOnceWith({ ...caller, query });
+
+  const fields = { kind: "forget-learned-fact", team: "TMEMORY", id: "7" };
+  const submit = (body: Record<string, string>, requestOrigin = origin) =>
+    memoryAction({
+      request: new Request(url, {
+        method: "POST",
+        headers: { ...headers, Origin: requestOrigin },
+        body: new URLSearchParams(body),
+      }),
+      context,
+    });
+  const confirmed = { ...fields, confirm: "yes", memberId: "UFORGED", orgId: "forged" };
+  await expect(submit(confirmed, "https://foreign.test")).resolves.toMatchObject({ status: 403 });
+  await submit(fields);
+  await submit({ ...confirmed, team: "TFORGED" });
+  await submit({ ...confirmed, id: "0" });
+  expect(forgetLearnedFact).not.toHaveBeenCalled();
+  await expect(submit(confirmed)).resolves.toEqual({ notice: "Fact forgotten." });
+  expect(forgetLearnedFact).toHaveBeenCalledExactlyOnceWith({ ...caller, id: 7 });
+
+  const fallback = {
+    settings: { role: "member", memory: { total: 1 } },
+    names,
+    learned: undefined,
+  };
+  learnedFacts.mockRejectedValueOnce(new Error("Agent unavailable"));
+  await expect(memoryLoader({ request, context })).resolves.toMatchObject(fallback);
+  forgetLearnedFact.mockRejectedValueOnce(new Error("Agent unavailable"));
+  await expect(submit(confirmed)).resolves.toEqual({
+    notice: "This page isn't available right now. Use Carl in Slack.",
+  });
 });
 
 it("keeps billing available and shows Slack fallback when the agent is missing or fails", async () => {
