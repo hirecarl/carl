@@ -31,3 +31,6 @@ Carl reads untrusted content (web pages, issues, emails, Slack messages) and hol
 - A GitHub link starts a coding task only when Carl is mentioned (or messaged directly) and the text has a coding verb such as fix, implement, investigate, review or open a PR. Unmentioned follow-ups never start a sandbox.
 - On the chat path, Slack guests, Slack Connect strangers and members of another workspace are refused before any model call or charge. If Slack's profile lookup fails, Carl still answers. A hosted default member limit is a pricing decision and is not set here.
 
+## Addendum: readable approval messages (2026-12)
+
+- The message lists every argument in plain words. The exact JSON sits below it, folded, and starts open if the plain version had to shorten anything. Argument values are untrusted, so they are shown as literal text and can't imitate another argument.
