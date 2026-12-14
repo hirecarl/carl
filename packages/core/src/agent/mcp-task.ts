@@ -340,6 +340,7 @@ export async function runMcpTask(
         memberId,
         answer,
         "I sent you the answer in a direct message.",
+        "markdown",
       );
     } else {
       const reply = await chat.openReplyStream(ref, memberId);

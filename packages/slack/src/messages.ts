@@ -3,6 +3,7 @@ import type { ChatMessage, InboundMessage, ThreadRef } from "@carl/core";
 import type { SlackAPIClient } from "slack-web-api-client";
 import { z } from "zod";
 import { slackCall } from "./client.js";
+import { takeMarkdown } from "./stream-plan.js";
 
 const historyLimit = 50;
 const channelHistoryLimit = 12;
@@ -239,6 +240,34 @@ export async function postMessage(
       }),
     messageTimestamp,
   );
+}
+
+/**
+ * Posts text the model wrote, which is standard Markdown: `**bold**` in `text` would show its
+ * asterisks. Slack takes 12,000 characters at a time, so a longer answer becomes several messages.
+ * source: https://docs.slack.dev/reference/methods/chat.postMessage
+ */
+export async function postMarkdown(
+  client: SlackAPIClient,
+  ref: { channelId: string; threadTs?: string },
+  markdown: string,
+) {
+  for (let left = markdown; left;) {
+    const { part, rest } = takeMarkdown(left);
+    await slackCall(
+      "chat.postMessage",
+      () =>
+        client.call("chat.postMessage", {
+          channel: ref.channelId,
+          ...(ref.threadTs && { thread_ts: ref.threadTs }),
+          markdown_text: part,
+          unfurl_links: false,
+          unfurl_media: false,
+        }),
+      messageTimestamp,
+    );
+    left = rest;
+  }
 }
 
 export async function updateMessage(

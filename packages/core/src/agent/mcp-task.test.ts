@@ -262,6 +262,7 @@ it("posts a private answer with bare source URLs", async () => {
     task.memberId,
     "See https://example.org/issues/1.",
     "I sent you the answer in a direct message.",
+    "markdown",
   );
   expect(deps.chat.openReplyStream).not.toHaveBeenCalled();
 });
@@ -400,6 +401,7 @@ it("replies privately once a private connection's tool is called", async () => {
     member,
     "Private answer",
     expect.any(String),
+    "markdown",
   );
 });
 
@@ -458,6 +460,7 @@ it("defers billing only for the interrupted step and keeps the stopped reply pri
     member,
     "Stopped.",
     expect.any(String),
+    "markdown",
   );
   expect(deps.chat.setStatus).toHaveBeenLastCalledWith(task.ref, "");
 });
@@ -490,7 +493,7 @@ it.each([false, true])(
     const post = privateReply ? deps.chat.postPrivateMessage : reply.finish;
     expect(post).toHaveBeenCalledWith(
       ...(privateReply
-        ? [task.ref, member, csvAnswer, "I sent you the answer in a direct message."]
+        ? [task.ref, member, csvAnswer, "I sent you the answer in a direct message.", "markdown"]
         : [csvAnswer]),
     );
     expect(post).toHaveBeenCalledBefore(deps.chat.uploadFile);
