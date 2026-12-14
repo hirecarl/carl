@@ -457,3 +457,24 @@ it("sends a direct message through a newly opened DM", async () => {
   ]);
   expect(requests[1]?.body.get("text")).toBe("Spend alert");
 });
+
+it("posts a private answer as Markdown, and Carl's own messages in Slack's format", async () => {
+  const { platform, requests } = setup();
+  const dm = { ...ref, channelId: "D_member" };
+  await platform.postPrivateMessage(dm, recipient, "You have **7 calendars**.", "", "markdown");
+  await platform.postPrivateMessage(dm, recipient, "*Connected*", "");
+  expect(requests.map(({ method }) => method)).toEqual(["chat.postMessage", "chat.postMessage"]);
+  expect(requests[0]?.body.get("markdown_text")).toBe("You have **7 calendars**.");
+  // Slack refuses `markdown_text` together with `text`.
+  expect(requests[0]?.body.has("text")).toBe(false);
+  expect(requests[0]?.body.get("thread_ts")).toBe(ref.threadTs);
+  expect(requests[1]?.body.get("text")).toBe("*Connected*");
+  expect(requests[1]?.body.has("markdown_text")).toBe(false);
+});
+
+it("splits a private answer longer than Slack's Markdown limit", async () => {
+  const { platform, requests } = setup();
+  const dm = { ...ref, channelId: "D_member" };
+  await platform.postPrivateMessage(dm, recipient, "a".repeat(12_001), "", "markdown");
+  expect(requests.map(({ body }) => body.get("markdown_text")?.length)).toEqual([12_000, 1]);
+});

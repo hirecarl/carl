@@ -15,7 +15,11 @@ import { EncryptedMcpOAuthProvider, keyRejected } from "./oauth.js";
 import { toolAnnotations } from "./store.js";
 import type { McpConnection, McpStore, McpToolRow } from "./store.js";
 
-const schemaLimit = 8 * 1024;
+/**
+ * A tool with a larger input schema is Off. Schemas are only stored, searched and used to validate
+ * calls; the model sees a short summary. Google Calendar's `create_event` is about 9.5 KiB.
+ */
+const schemaLimit = 32 * 1024;
 const requestTimeout = 20_000;
 const encoder = new TextEncoder();
 

@@ -34,10 +34,12 @@ import {
   fetchViewedChannel,
   messageTimestamp,
   onlyTrigger,
+  postMarkdown,
   postMessage,
   updateMessage,
 } from "./messages.js";
 import type { OwnIdentity } from "./messages.js";
+import { takeMarkdown } from "./stream-plan.js";
 import { openReplyStream } from "./reply-stream.js";
 import { setSuggestedPrompts } from "./suggested-prompts.js";
 import { openView, publishView } from "./views.js";
@@ -325,12 +327,14 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
   async postPrivateMessage(
     ref: ThreadRef,
     member: MemberId,
-    markdown: string,
+    text: string,
     acknowledgment?: string,
+    format?: "markdown",
   ): Promise<void> {
     const client = await this.client(ref.workspaceId);
+    const post = format === "markdown" ? postMarkdown : postMessage;
     if (ref.channelId.startsWith("D")) {
-      await postMessage(client, ref, markdown);
+      await post(client, ref, text);
       return;
     }
     let channelId: string;
@@ -343,11 +347,15 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       });
       if (acknowledgment === undefined) throw error;
       await slackCall("chat.postEphemeral", () =>
-        client.chat.postEphemeral({ channel: ref.channelId, user: member, text: markdown }),
+        client.call("chat.postEphemeral", {
+          channel: ref.channelId,
+          user: member,
+          ...(format === "markdown" ? { markdown_text: takeMarkdown(text).part } : { text }),
+        }),
       );
       return;
     }
-    await postMessage(client, { channelId }, markdown);
+    await post(client, { channelId }, text);
     if (acknowledgment) await postMessage(client, ref, acknowledgment);
   }
 

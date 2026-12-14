@@ -40,8 +40,10 @@ export interface ChatPlatform {
   postPrivateMessage?(
     ref: ThreadRef,
     member: MemberId,
-    markdown: string,
+    text: string,
     acknowledgment: string,
+    /** Set for text the model wrote, which is standard Markdown rather than Slack's own format. */
+    format?: "markdown",
   ): Promise<void>;
   uploadFile?(ref: ThreadRef, file: ChatFile, privateTo?: MemberId): Promise<void>;
   postMessage(ref: ThreadRef, markdown: string): Promise<string>;
@@ -62,10 +64,11 @@ export async function replyPrivately(
   chat: ChatPlatform,
   ref: ThreadRef,
   member: MemberId,
-  markdown: string,
+  text: string,
   acknowledgment = "I sent you a direct message.",
+  format?: "markdown",
 ) {
   if (!chat.postPrivateMessage)
     throw new ValidationError("Private replies are unavailable on this chat platform.");
-  await chat.postPrivateMessage(ref, member, markdown, acknowledgment);
+  await chat.postPrivateMessage(ref, member, text, acknowledgment, ...(format ? [format] : []));
 }

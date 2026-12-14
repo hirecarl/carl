@@ -1374,6 +1374,8 @@ it("signs in to Gmail with the pre-registered Google client and keeps it private
       { name: "search_threads", description: "Search", inputSchema: readArgs },
       { name: "create_draft", inputSchema: { type: "object" } },
       { name: "trash_thread", inputSchema: readArgs, annotations: { readOnlyHint: true } },
+      // As large as Google Calendar's create_event.
+      { name: "update_draft", inputSchema: { ...readArgs, description: "x".repeat(10_000) } },
     ],
   });
   const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
@@ -1416,6 +1418,7 @@ it("signs in to Gmail with the pre-registered Google client and keeps it private
     ["search_threads", "auto"],
     ["create_draft", "ask"],
     ["trash_thread", "ask"],
+    ["update_draft", "ask"],
   ]);
   expect((await stub.mcpTools({ actor: member, text: "search Gmail" })).catalog).toEqual([]);
   const raw = await runInDurableObject(stub, async (_agent, state) =>
