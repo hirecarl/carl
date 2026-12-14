@@ -146,7 +146,12 @@ const selection = z.object({
 });
 export type Selection = z.input<typeof selection>;
 
-const scheduleRouteRequest = z.object({ actor: mcpActor, text: z.string().max(100_000) });
+const scheduleRouteRequest = z.object({
+  actor: mcpActor,
+  text: z.string().max(100_000),
+  /** The connection picked on the web. Without it, the text names one. */
+  connectionId: connectionId.optional(),
+});
 export type ScheduleRouteRequest = z.input<typeof scheduleRouteRequest>;
 export type RouteResult =
   | { kind: "none" }
@@ -421,9 +426,12 @@ export class WorkspaceMcp {
   }
 
   async scheduleRoute(raw: ScheduleRouteRequest): Promise<RouteResult> {
-    const { actor, text } = scheduleRouteRequest.parse(raw);
+    const { actor, text, connectionId: picked } = scheduleRouteRequest.parse(raw);
     if (!(await this.orgMatches(actor.orgId))) return { kind: "none" };
-    const [named, other] = selectConnections(text, this.visible(actor));
+    const choices: readonly { readonly id: string }[] = picked
+      ? [{ id: picked }]
+      : selectConnections(text, this.visible(actor));
+    const [named, other] = choices;
     if (!named) return { kind: "none" };
     if (other)
       return {

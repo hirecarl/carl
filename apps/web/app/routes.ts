@@ -23,6 +23,8 @@ export default [
     route("app/connections", "routes/connections.tsx"),
     route("app/connections/:id", "routes/connection.tsx"),
     route("app/schedules", "routes/schedules.tsx"),
+    route("app/schedules/new", "routes/ready-made.tsx"),
+    route("app/schedules/new/:id", "routes/new-task.tsx"),
     route("app/memory", "routes/memory.tsx"),
     route("app/instructions", "routes/instructions.tsx"),
     route("app/model", "routes/model.tsx"),

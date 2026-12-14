@@ -20,7 +20,7 @@ const channel = { is_channel: true, is_private: false, is_archived: false };
 it("lists public channels from every page by name, without shared, private or archived ones", async () => {
   stubSlack((cursor) =>
     cursor
-      ? { channels: [{ ...channel, id: "C2", name: "design" }] }
+      ? { channels: [{ ...channel, id: "C2", name: "design", is_member: true }] }
       : {
           channels: [
             { ...channel, id: "C1", name: "support" },
@@ -33,7 +33,7 @@ it("lists public channels from every page by name, without shared, private or ar
   );
   await expect(channelNames("xoxb-fixture")).resolves.toEqual({
     names: [
-      { id: "C2", name: "design" },
+      { id: "C2", name: "design", joined: true },
       { id: "C1", name: "support" },
     ],
     partial: false,

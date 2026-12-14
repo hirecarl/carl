@@ -14,6 +14,8 @@ export interface SlackName {
   readonly name: string;
   /** Tells apart two people with the same name. */
   readonly detail?: string;
+  /** A channel Carl is in, so he can post there. */
+  readonly joined?: true;
 }
 
 export interface SlackNames {
@@ -66,7 +68,15 @@ export function channelNames(token: string) {
     return {
       names: result.channels.flatMap((row) => {
         const { data } = namedChannel.safeParse(row);
-        return data && !data.is_ext_shared ? [{ id: data.id, name: data.name }] : [];
+        return data && !data.is_ext_shared
+          ? [
+              {
+                id: data.id,
+                name: data.name,
+                ...(data.is_member && { joined: true as const }),
+              },
+            ]
+          : [];
       }),
       next: result.response_metadata?.next_cursor,
     };

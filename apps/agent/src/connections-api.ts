@@ -11,6 +11,7 @@ import { getAgentByName } from "agents";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
 import { changeSettings, settingsChange } from "./dashboard-settings.js";
+import { createTask, newTask, taskDefaults } from "./dashboard-tasks.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
 import { scheduleChange } from "./schedule-records.js";
@@ -23,6 +24,7 @@ const command = caller.extend({ action: webCommandRequest.shape.action });
 const detail = caller.extend({ id: connectionId });
 const change = caller.extend({ action: settingsChange });
 const schedule = caller.extend({ action: scheduleChange.pick({ scheduleId: true, action: true }) });
+const create = caller.extend({ task: newTask });
 const directory = caller.extend({ kind: z.enum(["channels", "members"]) });
 type Caller = z.input<typeof caller>;
 
@@ -189,6 +191,19 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
       role: found.role,
       schedules: await found.stub.dashboardSchedules({ ...input, isAdmin: found.isSlackAdmin }),
     };
+  }
+
+  /** What the new-task form needs before the member fills it in. */
+  async taskDefaults(raw: Caller) {
+    const found = await this.#member(raw);
+    return found ? { role: found.role, ...(await taskDefaults(found)) } : ineligible;
+  }
+
+  async createSchedule(raw: z.input<typeof create>) {
+    const input = create.safeParse(raw);
+    if (!input.success) return { notice: "Check the task and try again." };
+    const found = await this.#member(input.data);
+    return found ? createTask(found, input.data.task) : { notice: membersOnly };
   }
 
   async changeSchedule(raw: z.input<typeof schedule>) {

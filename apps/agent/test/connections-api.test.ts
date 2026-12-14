@@ -16,6 +16,7 @@ const installer = memberId.parse("U_INSTALLER");
 const everyAdmin: readonly string[] = [installer, "U_OTHER_ADMIN", "U_GUEST"];
 let slackAdmins = everyAdmin;
 let archived: readonly string[] = [];
+let joined: readonly string[] = [];
 const posted: { method: string; channel: string; text: string }[] = [];
 
 beforeAll(async () => {
@@ -32,6 +33,7 @@ afterAll(() => {
 beforeEach(() => {
   posted.length = 0;
   archived = [];
+  joined = [];
   slackAdmins = everyAdmin;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
@@ -54,6 +56,7 @@ beforeEach(() => {
               id,
               is_admin: slackAdmins.includes(id),
               is_restricted: id === "U_GUEST",
+              tz: "Africa/Lagos",
               ...(id === "U_FOREIGN" && { team_id: "T_FOREIGN" }),
             },
           });
@@ -84,6 +87,7 @@ beforeEach(() => {
               is_channel: true,
               is_private: field("channel") === "CPRIVATE",
               is_archived: archived.includes(field("channel")),
+              is_member: joined.includes(field("channel")),
             },
           });
         case "conversations.open":
@@ -588,4 +592,88 @@ hosted("treats whoever installed Carl as an admin, as App Home does", async () =
   });
   // Schedule commands in Slack go by the Slack role alone, so the web does too.
   await expect(api().schedules(caller)).resolves.toMatchObject({ role: "member" });
+});
+
+hosted("sets up a task from the web for a member, and only where Carl can post it", async () => {
+  const { team, org } = await install("new-task");
+  const caller = { workspaceId: team, memberId: "U_WEB_MEMBER", orgId: org };
+  const task = { prompt: "Write a standup message.", days: [5, 1], time: "09:00" };
+  const create = (extra: object = {}, as: object = {}) =>
+    api().createSchedule({ ...caller, ...as, task: { ...task, ...extra } });
+
+  const defaults = await api().taskDefaults(caller);
+  expect(defaults).toMatchObject({ role: "member", tz: "Africa/Lagos" });
+  if (!("cost" in defaults)) throw new Error("Expected defaults");
+  expect(defaults.cost).toBeGreaterThan(0);
+
+  const first = await create();
+  if (!("created" in first)) throw new Error("Expected a task");
+  await expect(create()).resolves.toEqual(first);
+  await expect(api().schedules(caller)).resolves.toMatchObject({
+    schedules: [
+      {
+        id: first.created,
+        prompt: task.prompt,
+        schedule: "Every Monday and Friday at 09:00",
+        tz: "Africa/Lagos",
+        status: "active",
+      },
+    ],
+  });
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const lookup = { workspaceId: team, scheduleId: first.created };
+  await expect(workspace.scheduleDestination(lookup)).resolves.toEqual({
+    channelId: "D_INSTALLER",
+    threadTs: null,
+  });
+
+  const wrongChannel = { notice: "Choose a public channel Carl is in." };
+  joined = ["CIN", "CPRIVATE", "COLD"];
+  archived = ["COLD"];
+  for (const channelId of ["COUT", "CPRIVATE", "COLD"])
+    await expect(create({ channelId })).resolves.toEqual(wrongChannel);
+  await expect(create({ channelId: "CIN" })).resolves.toHaveProperty("created");
+
+  for (const bad of [
+    { time: "25:00" },
+    { days: [] },
+    { prompt: " " },
+    { prompt: "x".repeat(2_001) },
+  ])
+    await expect(create(bad)).resolves.toHaveProperty("notice");
+  const refused = { notice: "Sign in with a full member account for this Slack workspace." };
+  for (const memberId of ["U_GUEST", "U_FOREIGN"])
+    await expect(create({}, { memberId })).resolves.toEqual(refused);
+  await expect(create({}, { orgId: "someone-else" })).resolves.toEqual(refused);
+  await expect(api().taskDefaults({ ...caller, memberId: "U_GUEST" })).resolves.toEqual({
+    role: "ineligible",
+  });
+});
+
+hosted("keeps a task on a private connection to its owner's direct messages", async () => {
+  const { team, org } = await install("private-task");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  await startTavily(caller, true);
+  const id = (await api().list(caller)).connections[0]?.id;
+  if (!id) throw new Error("Expected a connection");
+  joined = ["CIN"];
+  const task = { prompt: "Find industry news.", days: [1], time: "09:00", connectionId: id };
+  await expect(
+    api().createSchedule({ ...caller, task: { ...task, channelId: "CIN" } }),
+  ).resolves.toEqual({
+    notice: "Tavily is connected only for you, so this task can only message you directly.",
+  });
+  await expect(
+    api().createSchedule({ ...caller, memberId: "U_OTHER_ADMIN", task }),
+  ).resolves.toHaveProperty("notice");
+  const saved = await api().createSchedule({ ...caller, task });
+  if (!("created" in saved)) throw new Error("Expected a task");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const [schedule] = await workspace.listWorkspaceSchedules({
+    workspaceId: team,
+    orgId: org,
+    memberId: installer,
+    isAdmin: false,
+  });
+  expect(schedule).toMatchObject({ connectionId: id, channelId: "D_INSTALLER" });
 });
