@@ -17,9 +17,10 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
 import { wireWeb } from "../src/index.js";
-import { connectionsAction, connectionsPage } from "../src/connections.js";
+import { connectionPage, connectionsAction, connectionsPage } from "../src/connections.js";
 import type { ConnectionsBinding } from "../src/connections-binding.js";
-import { appPage, usagePage } from "../src/page-data.js";
+import { schedulesPage, settingsAction, settingsPage } from "../src/dashboard-settings.js";
+import { appPage, overviewPage, usagePage } from "../src/page-data.js";
 import { webServices } from "../src/services.js";
 
 const origin = "https://example.test";
@@ -34,7 +35,6 @@ const app = wireWeb((request, services) => {
     if (pathname === "/" && new URL(request.url).searchParams.has("index")) {
       return authForm(request, services(), "signIn");
     }
-    if (pathname === "/app") return authForm(request, services(), "signOut");
   }
   return new Response(null, { status: 404 });
 });
@@ -277,7 +277,7 @@ it("provisions a single owner organization with zero credits and seals the Slack
     "192.0.2.4",
   );
 
-  const signOut = await send("/app", {
+  const signOut = await send("/app/sign-out", {
     method: "POST",
     headers: { Origin: origin, Cookie: again.cookie },
   });
@@ -310,7 +310,7 @@ it("requires a session, a known pack and the site's Origin for checkout", async 
   expect(guest.headers.get("Location")).toBe("/");
   const { cookie } = await signIn("Buyer");
   expect((await startCheckout(cookie, "20000000")).headers.get("Location")).toBe(
-    "/app?error=amount",
+    "/app/billing?error=amount#credits",
   );
   expect((await startCheckout(cookie, "25000000", "https://other.example.test")).status).toBe(403);
 });
@@ -361,8 +361,8 @@ it("creates one customer and credits a paid Checkout session once", async () => 
         "metadata[org_id]": org,
         "metadata[product]": "carl",
         "metadata[ip_country]": "US",
-        success_url: `${origin}/app?checkout=success`,
-        cancel_url: `${origin}/app?checkout=cancelled`,
+        success_url: `${origin}/app/billing?checkout=success#credits`,
+        cancel_url: `${origin}/app/billing?checkout=cancelled#credits`,
       });
       const clientReference = fields.get("client_reference_id");
       const currency = fields.get("line_items[0][price_data][currency]");
@@ -440,11 +440,11 @@ it("refuses checkout from a UAE IP or UAE billing address before creating a sess
 
   const fromIp = await startCheckout(cookie, "10000000", origin, "ae");
   expect(fromIp.status).toBe(303);
-  expect(fromIp.headers.get("Location")).toBe("/app?error=region");
+  expect(fromIp.headers.get("Location")).toBe("/app/billing?error=region#credits");
 
   address = { country: "AE" };
   const fromBilling = await startCheckout(cookie, "10000000", origin, "GB");
-  expect(fromBilling.headers.get("Location")).toBe("/app?error=region");
+  expect(fromBilling.headers.get("Location")).toBe("/app/billing?error=region#credits");
   expect(sessionsCreated).toEqual([]);
 
   // A UAE card used from another country with a non-UAE billing address is allowed.
@@ -492,7 +492,7 @@ it("accepts any whole-dollar custom amount in range and keeps the UAE block", as
 
   for (const bad of ["4", "9", "501", "12.5", "-5", "abc", "", "0", "007", "1e2"]) {
     expect((await startCustomCheckout(cookie, bad)).headers.get("Location")).toBe(
-      "/app?error=amount",
+      "/app/billing?error=amount#credits",
     );
   }
   const both = await send("/billing/checkout", {
@@ -500,7 +500,7 @@ it("accepts any whole-dollar custom amount in range and keeps the UAE block", as
     headers: { Origin: origin, Cookie: cookie, "cf-ipcountry": "US" },
     body: new URLSearchParams({ amount: "37", pack: "10000000" }),
   });
-  expect(both.headers.get("Location")).toBe("/app?error=amount");
+  expect(both.headers.get("Location")).toBe("/app/billing?error=amount#credits");
   expect(amounts).toEqual([]);
 
   for (const ok of ["10", "37", "500"]) {
@@ -512,11 +512,11 @@ it("accepts any whole-dollar custom amount in range and keeps the UAE block", as
   expect(amounts).toEqual(["1000", "3700", "50000"]);
 
   expect((await startCustomCheckout(cookie, "37", "AE")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#credits",
   );
   address = { country: "AE" };
   expect((await startCustomCheckout(cookie, "37", "GB")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#credits",
   );
   expect(amounts).toHaveLength(3);
   const blocked = await env.DB.prepare(
@@ -1015,11 +1015,15 @@ it("lets owners turn on auto top-up with a saved card outside the UAE, then tops
   const location = async (response: Response | Promise<Response>) =>
     (await response).headers.get("Location");
   expect(await location(saveAutoTopUp("", autoTopUpOn))).toBe("/");
-  expect(await location(saveAutoTopUp(cookie, autoTopUpOn))).toBe("/app?error=auto-top-up-card");
+  expect(await location(saveAutoTopUp(cookie, autoTopUpOn))).toBe(
+    "/app/billing?error=auto-top-up-card#auto-top-up",
+  );
   await saveCard(org);
-  expect(await location(saveAutoTopUp(cookie, autoTopUpOn, "AE"))).toBe("/app?error=region");
+  expect(await location(saveAutoTopUp(cookie, autoTopUpOn, "AE"))).toBe(
+    "/app/billing?error=region#auto-top-up",
+  );
   expect(await location(saveAutoTopUp(cookie, { ...autoTopUpOn, amount: "3" }))).toBe(
-    "/app?error=auto-top-up-invalid",
+    "/app/billing?error=auto-top-up-invalid#auto-top-up",
   );
   const foreign = send("/billing/auto-top-up", {
     method: "POST",
@@ -1046,7 +1050,7 @@ it("lets owners turn on auto top-up with a saved card outside the UAE, then tops
   );
   const context = createExecutionContext();
   expect(await location(saveAutoTopUp(cookie, autoTopUpOn, "US", context))).toBe(
-    "/app?autotopup=saved",
+    "/app/billing?autotopup=saved#auto-top-up",
   );
   await waitOnExecutionContext(context);
   expect(intents).toEqual([
@@ -1114,8 +1118,8 @@ it("lets owners turn on auto top-up with a saved card outside the UAE, then tops
       return HttpResponse.json({ id: params.id, object: "payment_method" });
     }),
   );
-  expect(await location(removeCard())).toBe("/app?autotopup=card-removed");
-  expect(await location(removeCard())).toBe("/app?autotopup=card-removed");
+  expect(await location(removeCard())).toBe("/app/billing?autotopup=card-removed#auto-top-up");
+  expect(await location(removeCard())).toBe("/app/billing?autotopup=card-removed#auto-top-up");
   expect(detached).toEqual([`pm_${org}`]);
   expect(
     await env.DB.prepare(
@@ -1129,9 +1133,9 @@ it("lets owners turn on auto top-up with a saved card outside the UAE, then tops
     .bind(org)
     .run();
   expect(await location(saveAutoTopUp(cookie, { ...autoTopUpOn, enabled: "" }))).toBe(
-    "/app?error=not-allowed",
+    "/app/billing?error=not-allowed#auto-top-up",
   );
-  expect(await location(removeCard())).toBe("/app?error=not-allowed");
+  expect(await location(removeCard())).toBe("/app/billing?error=not-allowed#auto-top-up");
 });
 
 it("tells the installer in Slack when the cron's auto top-up is declined", async () => {
@@ -1179,7 +1183,7 @@ it("tells the installer in Slack when the cron's auto top-up is declined", async
   app.scheduled({} as ScheduledController, env, context);
   await waitOnExecutionContext(context);
   expect(notices).toEqual([
-    `Carl could not add credits automatically: your saved card was declined. Auto top-up is now off, and Carl stops when the balance runs out. <${origin}/app#auto-top-up|Add credits and turn auto top-up back on>.`,
+    `Carl could not add credits automatically: your saved card was declined. Auto top-up is now off, and Carl stops when the balance runs out. <${origin}/app/billing#auto-top-up|Add credits and turn auto top-up back on>.`,
   ]);
   const settings = await env.DB.prepare(
     "SELECT enabled, stopped_reason FROM auto_top_ups WHERE org_id = ?",
@@ -1216,7 +1220,7 @@ it("tells the installer in Slack when the cron's auto top-up is declined", async
   const delivery = await signStripeWebhook(`${origin}${webhookPath}`, payload, "whsec_fixture");
   expect((await app.fetch(delivery, env)).status).toBe(200);
   expect(notices.at(-1)).toBe(
-    `Carl added $25 to your credits. <${origin}/app#auto-top-up|See auto top-up>.`,
+    `Carl added $25 to your credits. <${origin}/app/billing#auto-top-up|See auto top-up>.`,
   );
 });
 
@@ -1251,13 +1255,13 @@ it("reads the visitor country from the edge only when it proves itself, and allo
   // The edge says AE while Cloudflare's own header says GB: the edge wins and the UAE is refused.
   expect(
     await location({ "x-visitor-country": "AE", "x-edge-secret": secret, "cf-ipcountry": "GB" }),
-  ).toBe("/app?error=region");
+  ).toBe("/app/billing?error=region#credits");
   expect(await location({ "x-visitor-country": "GB", "x-edge-secret": secret })).toBe(
     "https://checkout.stripe.com/c/pay/cs_edge",
   );
   // A forged header without the secret is ignored in both directions.
   expect(await location({ "x-visitor-country": "GB", "cf-ipcountry": "AE" })).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#credits",
   );
   expect(
     await location({
@@ -1292,12 +1296,12 @@ it("does not create a Stripe customer for a blocked country", async () => {
     }),
   );
   expect((await startCheckout(cookie, "10000000", origin, "AE")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#credits",
   );
   expect(customers).toEqual([]);
   expect(
     (await startCheckout(cookie, "10000000", origin, "GB", "AE")).headers.get("Location"),
-  ).toBe("/app?error=region");
+  ).toBe("/app/billing?error=region#credits");
   expect((await startCheckout(cookie, "10000000", origin, "GB", "")).status).toBe(400);
   expect(customers).toHaveLength(0);
 });
@@ -1306,10 +1310,10 @@ it("refuses turning on auto top-up from a UAE country but not an unknown one", a
   const { cookie, org } = await signIn("AutoUnknown");
   await saveCard(org);
   expect((await saveAutoTopUp(cookie, autoTopUpOn, "AE")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#auto-top-up",
   );
   expect((await saveAutoTopUp(cookie, autoTopUpOn, "XX")).headers.get("Location")).toBe(
-    "/app?autotopup=saved",
+    "/app/billing?autotopup=saved#auto-top-up",
   );
 });
 
@@ -1338,7 +1342,9 @@ it("keeps the saved card when Stripe cannot detach it, so removal can be retried
   expect((await remove()).status).toBe(500);
   expect(await cards()).toEqual({ n: 1 });
   failing = false;
-  expect((await remove()).headers.get("Location")).toBe("/app?autotopup=card-removed");
+  expect((await remove()).headers.get("Location")).toBe(
+    "/app/billing?autotopup=card-removed#auto-top-up",
+  );
   expect(await cards()).toEqual({ n: 0 });
 });
 
@@ -1381,7 +1387,7 @@ it("sells the plan through subscription Checkout, grants on the paid invoice and
       const fields = await request.formData();
       expect(fields.get("mode")).toBe("subscription");
       expect(fields.get("subscription_data[metadata][product]")).toBe("carl");
-      expect(fields.get("success_url")).toBe(`${origin}/app?plan=success`);
+      expect(fields.get("success_url")).toBe(`${origin}/app/billing?plan=success#plan`);
       prices.push(fields.get("line_items[0][price]") as string | null);
       return HttpResponse.json({
         id: "cs_plan_web",
@@ -1400,7 +1406,7 @@ it("sells the plan through subscription Checkout, grants on the paid invoice and
     http.post("https://api.stripe.com/v1/billing_portal/sessions", async ({ request }) => {
       const fields = await request.formData();
       expect(fields.get("customer")).toBe("cus_plan_web");
-      expect(fields.get("return_url")).toBe(`${origin}/app`);
+      expect(fields.get("return_url")).toBe(`${origin}/app/billing#plan`);
       // Only the configuration that allows cancelling at period end is used.
       expect(fields.get("configuration")).toBe("bpc_fixture_cancel_only");
       return HttpResponse.json({ url: "https://billing.stripe.com/p/session/web" });
@@ -1411,15 +1417,15 @@ it("sells the plan through subscription Checkout, grants on the paid invoice and
     403,
   );
   expect((await postForm("/billing/plan/checkout", cookie, "AE")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#plan",
   );
   expect(
     (await postForm("/billing/plan/checkout", cookie, "GB", origin, "AE")).headers.get("Location"),
-  ).toBe("/app?error=region");
+  ).toBe("/app/billing?error=region#plan");
   expect((await postForm("/billing/plan/checkout", cookie, "GB", origin, "")).status).toBe(400);
   address = { country: "AE" };
   expect((await postForm("/billing/plan/checkout", cookie, "GB")).headers.get("Location")).toBe(
-    "/app?error=region",
+    "/app/billing?error=region#plan",
   );
   address = null;
   const started = await postForm("/billing/plan/checkout", cookie);
@@ -1472,7 +1478,7 @@ it("sells the plan through subscription Checkout, grants on the paid invoice and
   expect(await new D1LedgerRepository(env.DB).balance(org)).toBe(39_000_000);
 
   expect((await postForm("/billing/plan/checkout", cookie)).headers.get("Location")).toBe(
-    "/app?error=plan-active",
+    "/app/billing?error=plan-active#plan",
   );
   const portal = await postForm("/billing/plan/portal", cookie);
   expect(portal.headers.get("Location")).toBe("https://billing.stripe.com/p/session/web");
@@ -1481,7 +1487,9 @@ it("sells the plan through subscription Checkout, grants on the paid invoice and
 it("keeps the plan routes owner-only and off when no price is configured", async () => {
   const { cookie } = await signIn("PlanOff");
   // No plan yet: the portal sends the visitor back without creating a Stripe customer.
-  expect((await postForm("/billing/plan/portal", cookie)).headers.get("Location")).toBe("/app");
+  expect((await postForm("/billing/plan/portal", cookie)).headers.get("Location")).toBe(
+    "/app/billing#plan",
+  );
   const anonymous = await postForm("/billing/plan/checkout", "");
   expect(anonymous.headers.get("Location")).toBe("/");
   const off = { ...env, STRIPE_PLAN_PRICE_ID: "" };
@@ -1497,7 +1505,7 @@ it("keeps the plan routes owner-only and off when no price is configured", async
     }),
     off,
   );
-  expect(response.headers.get("Location")).toBe("/app?error=plan-unavailable");
+  expect(response.headers.get("Location")).toBe("/app/billing?error=plan-unavailable#plan");
 });
 
 it("lists and starts connections for the signed-in Slack member through the agent", async () => {
@@ -1530,7 +1538,8 @@ it("lists and starts connections for the signed-in Slack member through the agen
       kind: "message",
       text: "Only a Slack workspace admin can use `connect`.",
     });
-  const services = () => webServices({ ...env, CARL_AGENT: { list, run } }, Date.now);
+  const services = () =>
+    webServices({ ...env, CARL_AGENT: { ...dashboardBinding(), list, run } }, Date.now);
   const page = (cookie: string, query = "") =>
     connectionsPage(
       new Request(`${origin}/app/connections${query}`, { headers: { Cookie: cookie } }),
@@ -1600,15 +1609,148 @@ it("lists and starts connections for the signed-in Slack member through the agen
     action: { kind: "connect", target: "linear", private: true },
   });
   await expect(submit({ ...connect, private: "" })).resolves.toEqual({
-    notice: "Choose a service, or enter a public HTTPS MCP server URL.",
+    notice: "Check the connection details and try again.",
   });
   await expect(
-    submit({ intent: "disconnect", team: "TCONNECT", id: "c_aaaaaaaa" }),
+    submit({ intent: "disconnect", team: "TCONNECT", id: "c_aaaaaaaa", confirm: "yes" }),
   ).resolves.toEqual({
     notice: "Only a Slack workspace admin can use connect.",
   });
   await expect(submit({ ...connect, target: "http://plain.example/mcp" })).resolves.toMatchObject({
-    notice: expect.stringContaining("HTTPS") as unknown,
+    notice: "Check the connection details and try again.",
   });
   expect(run).toHaveBeenCalledTimes(2);
+});
+
+function dashboardBinding(): ConnectionsBinding {
+  return {
+    list: () => Promise.resolve({ role: "ineligible", connections: [], notSetUp: [] }),
+    run: () => Promise.resolve({ kind: "message", text: "Unavailable" }),
+    detail: () => Promise.resolve({ role: "ineligible" }),
+    settings: () => Promise.resolve({ role: "ineligible" }),
+    changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
+    schedules: () => Promise.resolve({ role: "ineligible" }),
+    changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
+  };
+}
+
+it("redirects old billing returns with the entire query and leaves install results on Overview", async () => {
+  const returned = await send("/app?checkout=success&team=TEXAMPLE");
+  expect(returned.status).toBe(302);
+  expect(returned.headers.get("Location")).toBe("/app/billing?checkout=success&team=TEXAMPLE");
+  expect((await send("/app?installed=1&team=TEXAMPLE")).headers.get("Location")).toBeNull();
+  expect((await send("/app?github=linked")).headers.get("Location")).toBeNull();
+});
+
+it("posts settings to the binding with the session's Slack identity, then reads the saved state", async () => {
+  const owner = await signIn("WebSettings");
+  mockSlackInstall("TSETTINGS", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  let instructions = "";
+  const settings = vi.fn<ConnectionsBinding["settings"]>(() =>
+    Promise.resolve({
+      role: "admin",
+      instructions,
+      model: { current: { provider: "anthropic", id: "test-model" }, source: "default" },
+      aiMode: undefined,
+      spend: { member: { spent: microUsd(0), limit: undefined, remaining: undefined } },
+      memory: { facts: [], total: 0 },
+      receipts: [],
+    }),
+  );
+  const changeSettings = vi.fn<ConnectionsBinding["changeSettings"]>(({ action }) => {
+    if (action.kind === "instructions") instructions = action.text;
+    return Promise.resolve({ notice: "Workspace instructions saved." });
+  });
+  const services = webServices(
+    {
+      ...env,
+      CARL_AGENT: { ...dashboardBinding(), settings, changeSettings },
+    },
+    Date.now,
+  );
+  const url = `${origin}/app/instructions?team=TSETTINGS`;
+  const headers = { Cookie: owner.cookie, Origin: origin };
+  const submit = (body: Record<string, string>, requestOrigin = origin) =>
+    settingsAction(
+      new Request(url, {
+        method: "POST",
+        headers: { ...headers, Origin: requestOrigin },
+        body: new URLSearchParams(body),
+      }),
+      services,
+    );
+  const fields = { team: "TSETTINGS", kind: "instructions", text: "Use plain language." };
+  expect(await submit(fields, "https://foreign.test")).toMatchObject({ status: 403 });
+  await submit({ ...fields, team: "TFORGED" });
+  await submit({ team: fields.team, kind: "remove-key", provider: "openai" });
+  expect(changeSettings).not.toHaveBeenCalled();
+  await expect(submit({ ...fields, memberId: "UFORGED", orgId: "forged" })).resolves.toEqual({
+    notice: "Workspace instructions saved.",
+  });
+  const caller = { workspaceId: "TSETTINGS", memberId: "UWebSettings", orgId: owner.org };
+  expect(changeSettings).toHaveBeenCalledTimes(1);
+  expect(changeSettings).toHaveBeenCalledWith({
+    ...caller,
+    action: { kind: "instructions", text: fields.text },
+  });
+  await expect(settingsPage(new Request(url, { headers }), services)).resolves.toMatchObject({
+    team: "TSETTINGS",
+    settings: { instructions: fields.text },
+  });
+  expect(settings).toHaveBeenCalledTimes(1);
+  expect(settings).toHaveBeenCalledWith(caller);
+
+  const secret = "sk-fixture-web-key-that-must-not-echo";
+  changeSettings.mockRejectedValueOnce(new Error(secret));
+  const log = vi.spyOn(console, "error");
+  try {
+    const result = await submit({
+      team: fields.team,
+      kind: "save-key",
+      provider: "openai",
+      key: secret,
+    });
+    expect(result).toEqual({ notice: "This page isn't available right now. Use Carl in Slack." });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("keeps billing available and shows Slack fallback when the agent is missing or fails", async () => {
+  const owner = await signIn("WebFallback");
+  mockSlackInstall("TFALLBACK", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const failing = {
+    ...dashboardBinding(),
+    list: vi.fn<ConnectionsBinding["list"]>().mockRejectedValue(new Error("Unavailable")),
+    detail: vi.fn<ConnectionsBinding["detail"]>().mockRejectedValue(new Error("Unavailable")),
+    settings: vi.fn<ConnectionsBinding["settings"]>().mockRejectedValue(new Error("Unavailable")),
+    schedules: vi.fn<ConnectionsBinding["schedules"]>().mockRejectedValue(new Error("Unavailable")),
+  };
+  for (const bindings of [env, { ...env, CARL_AGENT: failing }]) {
+    const services = webServices(bindings, Date.now);
+    const request = (path: string) =>
+      new Request(`${origin}/app${path}?team=TFALLBACK`, {
+        headers: { Cookie: owner.cookie },
+      });
+    const fallback = { notice: "This page isn't available right now. Use Carl in Slack." };
+    await expect(settingsPage(request("/model"), services)).resolves.toMatchObject(fallback);
+    await expect(schedulesPage(request("/schedules"), services)).resolves.toMatchObject(fallback);
+    await expect(connectionsPage(request("/connections"), services)).resolves.toMatchObject({
+      available: false,
+    });
+    await expect(
+      connectionPage(request("/connections/c_aaaaaaaa"), services, "c_aaaaaaaa"),
+    ).resolves.toMatchObject(fallback);
+    await expect(overviewPage(request(""), services)).resolves.toMatchObject({
+      overview: fallback,
+    });
+    await expect(appPage(request("/billing"), services)).resolves.toMatchObject({
+      active: { balance: 0 },
+    });
+  }
 });

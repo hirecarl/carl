@@ -180,6 +180,6 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
       ),
     autoTopUps: AutoTopUps.forD1(database),
     access,
-    ...(config.CARL_WEB_URL ? { topUpUrl: new URL("/app", config.CARL_WEB_URL).href } : {}),
+    ...(config.CARL_WEB_URL ? { topUpUrl: new URL("/app/billing", config.CARL_WEB_URL).href } : {}),
   };
 }

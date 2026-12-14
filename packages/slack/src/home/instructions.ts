@@ -12,18 +12,21 @@ const plain = (text: string) => ({ type: "plain_text" as const, text });
 const about =
   "Carl follows these in every reply, for everyone in this workspace. Use them for tone, format, language and how your team works.";
 
+export function instructionsPreview(instructions: string | undefined) {
+  const text = instructions?.trim();
+  return text && text.length > preview ? `${text.slice(0, preview - 1)}…` : text;
+}
+
 export function instructionsSection(
   instructions: string | undefined,
   isAdmin: boolean,
 ): HomeSection {
-  const text = instructions?.trim();
-  const shown =
-    text && text.length > preview ? `${text.slice(0, preview - 1)}…` : (text ?? undefined);
+  const shown = instructionsPreview(instructions);
   const body = shown ? `>${escapeSlack(shown).replaceAll("\n", "\n>")}` : "_No instructions yet._";
   const edit = isAdmin
     ? ({
         type: "button",
-        text: plain(text ? "Edit" : "Add"),
+        text: plain(shown ? "Edit" : "Add"),
         action_id: HOME_ACTIONS.openInstructions,
       } as const)
     : undefined;

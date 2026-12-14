@@ -1,7 +1,14 @@
 import { formatUsd } from "@carl/core";
 import { receiptLines } from "@carl/slack";
+import { ChevronRight } from "lucide-react";
 import { usagePage } from "../../src/page-data.js";
-import { servicesContext } from "../context.js";
+import { nowContext, servicesContext } from "../context.js";
+import { Badge, Empty, PageTitle, Panel, WorkspaceLink } from "../dashboard-ui.js";
+import { dayAndTime, fullDay } from "../dates.js";
+import { ReceiptLines } from "../receipt-lines.js";
+import { UsageChart } from "../usage-chart.js";
+import { useRouteLoaderData } from "react-router";
+import type { loader as layout } from "./app-layout.js";
 import type { Route } from "./+types/usage.js";
 
 const kinds = {
@@ -12,92 +19,103 @@ const kinds = {
 };
 
 export function loader({ request, context }: Route.LoaderArgs) {
-  return usagePage(request, context.get(servicesContext)());
+  return usagePage(request, context.get(servicesContext)(), context.get(nowContext));
 }
 
 export default function Usage({ loaderData }: Route.ComponentProps) {
-  const { items, older, newer } = loaderData;
+  const { items, older, newer, ...history } = loaderData;
+  const team = useRouteLoaderData<typeof layout>("routes/app-layout")?.team;
   return (
     <>
-      <title>Usage history | Carl</title>
-      <div className="card-head">
-        <h1 id="usage-title">Usage history</h1>
-        <a className="linkbtn" href="/app">
-          Back to credits
-        </a>
-      </div>
-      <section className="card" aria-labelledby="usage-title">
-        {items.length ? (
-          <div className="table-scroll" role="region" aria-labelledby="usage-title" tabIndex={0}>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Date (UTC)</th>
-                  <th scope="col">What</th>
-                  <th scope="col">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => {
-                  const date = new Date(item.at).toISOString();
-                  const receipt = item.type === "task" ? receiptLines(item.receipt) : undefined;
-                  const plain = item.type === "task" ? undefined : item;
-                  return (
-                    <tr key={`${item.type}-${item.id}`}>
-                      <td className="when">
-                        <time dateTime={date}>{date.slice(0, 16).replace("T", " ")}</time>
-                      </td>
-                      <td>
-                        {receipt ? (
-                          <>
-                            <span className="kind task">Task</span>
-                            <dl className="receipt">
-                              {receipt.lines.map(({ label, value }) => (
-                                <div key={label}>
-                                  <dt>{label}</dt>
-                                  <dd>{value}</dd>
-                                </div>
-                              ))}
-                            </dl>
-                          </>
-                        ) : (
-                          plain && <span className={`kind ${plain.type}`}>{kinds[plain.type]}</span>
-                        )}
-                      </td>
-                      <td className="amount">
-                        {receipt ? (
-                          <>
-                            <span className="sr-only">{receipt.total.label}: </span>
-                            {receipt.total.value}
-                          </>
-                        ) : (
-                          plain && formatUsd(plain.amount)
-                        )}
-                      </td>
+      <PageTitle title="Usage">What Carl charged your organization, task by task.</PageTitle>
+      <Panel
+        id="daily"
+        title="Last 30 days"
+        help="Settled charges by UTC date. With your own key, your provider bills you separately."
+      >
+        <div className="panel-body">
+          <UsageChart {...history} />
+          <details>
+            <summary className="fine">Show every day</summary>
+            <div className="daily-table" role="region" aria-label="Daily charges" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col" className="num">
+                      Charge
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.daily.toReversed().map(({ date, amount }) => (
+                    <tr key={date}>
+                      <td>{fullDay(date)}</td>
+                      <td className="num">{formatUsd(amount)}</td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </Panel>
+      <Panel id="history" title="History">
+        {items.length ? (
+          <ul className="list">
+            {items.map((item) => {
+              const receipt = item.type === "task" ? receiptLines(item.receipt) : undefined;
+              const when = (
+                <time className="fine" dateTime={new Date(item.at).toISOString()}>
+                  {dayAndTime(item.at)} UTC
+                </time>
+              );
+              return (
+                <li key={`${item.type}-${item.id}`}>
+                  {receipt ? (
+                    <details className="fold">
+                      <summary>
+                        <ChevronRight size={16} aria-hidden="true" />
+                        Task {when}
+                        <strong className="item-end">{receipt.total.value}</strong>
+                      </summary>
+                      <div className="fold-body">
+                        <ReceiptLines lines={receipt.lines} />
+                      </div>
+                    </details>
+                  ) : (
+                    item.type !== "task" && (
+                      <div className="item credit">
+                        <Badge tone={item.type === "topup" || item.type === "grant" ? "ok" : ""}>
+                          {kinds[item.type]}
+                        </Badge>
+                        {when}
+                        <strong className="item-end">{formatUsd(item.amount)}</strong>
+                      </div>
+                    )
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         ) : (
-          <p className="empty">No transactions yet.</p>
+          <Empty>Run a task in Slack or add credits to see activity here.</Empty>
         )}
         {(newer ?? older) && (
-          <div className="row">
+          <div className="pager">
             {newer && (
-              <a className="btn ghost" href={newer}>
+              <WorkspaceLink to={`/app/usage${newer}`} team={team} className="btn small">
                 Newer
-              </a>
+              </WorkspaceLink>
             )}
             {older && (
-              <a className="btn ghost" href={older}>
+              <WorkspaceLink to={`/app/usage${older}`} team={team} className="btn small">
                 Older
-              </a>
+              </WorkspaceLink>
             )}
           </div>
         )}
-      </section>
+      </Panel>
     </>
   );
 }

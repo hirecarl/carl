@@ -1,6 +1,6 @@
 # 0019: A hosted-only web control plane, with Better Auth and React Router
 
-- Status: Proposed
+- Status: Proposed; partly superseded by [0039](0039-web-dashboard.md) (hosted settings in the dashboard)
 - Date: 2026-12-02
 - Deciders: Maintainers
 - Supersedes: [0013](0013-settings-in-app-home.md) in part (the "no web dashboard" rule)

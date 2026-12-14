@@ -12,15 +12,14 @@ import {
   readKeyModalMetadata,
   switchToOwnKeyModal,
 } from "@carl/slack";
-import type { KeyProvider } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { z } from "zod";
 import { publishHome } from "../home-tab.js";
 import { learningChannelIds } from "../knowledge-runtime.js";
 import { limitAmountHelp, readLimitAmount } from "../limit-amount.js";
-import { checkModelKey } from "../model-key-check.js";
+import { saveCheckedModelKey } from "../model-key-save.js";
 import { slackPlatform } from "../wiring/slack.js";
-import { keyProvider, modelKeyInput, workspaceInstructionsInput } from "../workspace-settings.js";
+import { keyProvider, workspaceInstructionsInput } from "../workspace-settings.js";
 import { inputValue, interactionKey, readField } from "./payloads.js";
 import type { BlockActions, Interaction, ViewSubmission } from "./payloads.js";
 import { acknowledged, inputErrors, updateModal } from "./types.js";
@@ -28,12 +27,6 @@ import type { InteractionContext, InteractionRoute } from "./types.js";
 
 const adminsOnly = "Only workspace admins and owners can change Carl's settings.";
 const aiMode = z.enum(["credits", "own"]);
-const keySite: Record<KeyProvider, string> = {
-  anthropic: "Anthropic console",
-  openai: "OpenAI platform",
-  google: "Google AI Studio",
-  openrouter: "OpenRouter",
-};
 const factValue = z
   .string()
   .regex(/^[A-Z0-9]{1,32}:\d{1,12}$/)
@@ -145,36 +138,19 @@ async function handleAction(actor: Actor, payload: BlockActions) {
 
 async function saveKey(actor: Actor, view: ViewSubmission["view"]) {
   const { provider, switchToOwn } = readKeyModalMetadata(view.private_metadata);
-  const input = modelKeyInput.safeParse({
-    provider: provider ?? inputValue(view, HOME_INPUTS.provider),
-    key: inputValue(view, HOME_INPUTS.key) ?? "",
-  });
-  if (!input.success) {
-    // Zod messages describe the rule, never the submitted key.
-    const message = input.error.issues[0]?.message ?? "Enter a valid key.";
-    return inputErrors({ [HOME_INPUTS.key]: message });
-  }
-  // A typo shows here, before the key is saved, rather than on the first task.
-  const check = await checkModelKey(input.data.provider, input.data.key);
-  if (check === "rejected") {
-    return inputErrors({
-      [HOME_INPUTS.key]: `That key didn't work. Check it in the ${keySite[input.data.provider]} and paste it again.`,
-    });
-  }
-  if (check === "unchecked") {
-    actor.context.logger.warn("model_key.check_skipped", {
-      workspaceId: actor.workspaceId,
-      provider: input.data.provider,
-    });
-  }
   const { workspaceId, member } = actor;
   const workspace = await workspaceOf(actor);
-  const saved = await workspace.saveModelKey({ workspaceId, setBy: member, input: input.data });
-  if (!saved) {
-    return inputErrors({
-      [HOME_INPUTS.key]: "Set MCP_TOKEN_ENCRYPTION_KEY to store model keys from Slack.",
-    });
-  }
+  const error = await saveCheckedModelKey(
+    {
+      provider: provider ?? inputValue(view, HOME_INPUTS.provider),
+      key: inputValue(view, HOME_INPUTS.key) ?? "",
+    },
+    workspaceId,
+    actor.context.logger,
+    (input) => workspace.saveModelKey({ workspaceId, setBy: member, input }),
+    "Set MCP_TOKEN_ENCRYPTION_KEY to store model keys from Slack.",
+  );
+  if (error) return inputErrors({ [HOME_INPUTS.key]: error });
   if (switchToOwn) {
     await workspace.setAiMode({ workspaceId, setBy: member, mode: "own" });
   } else if ((await workspace.aiMode(workspaceId)) === "credits") {

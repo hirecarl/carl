@@ -1,0 +1,124 @@
+import { WORKSPACE_INSTRUCTIONS_LIMIT, memberId, workspaceId } from "@carl/core";
+import { z } from "zod";
+import {
+  agentData,
+  dashboardCaller,
+  dashboardPost,
+  dashboardUnavailable,
+  fullMemberRequired,
+} from "./dashboard-session.js";
+import type { Services } from "./dashboard-session.js";
+import type { Caller, ConnectionsBinding } from "./connections-binding.js";
+import type { MemberRole } from "@carl/core";
+
+const provider = z.enum(["anthropic", "openai", "google", "openrouter"]);
+const confirm = z.literal("yes");
+const amount = z.string().max(24);
+const setting = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("instructions"),
+    text: z.string().trim().max(WORKSPACE_INSTRUCTIONS_LIMIT),
+  }),
+  z.object({ kind: z.literal("model"), value: z.string().min(1).max(250) }),
+  z.object({ kind: z.literal("mode"), mode: z.enum(["credits", "own"]) }),
+  z.object({ kind: z.literal("save-key"), provider, key: z.string().max(512) }),
+  z.object({ kind: z.literal("remove-key"), provider, confirm }),
+  z.object({
+    kind: z.literal("delete-fact"),
+    channelId: z.string().min(1).max(32),
+    id: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive()),
+    confirm,
+  }),
+  z.object({
+    kind: z.literal("learning"),
+    channels: z
+      .string()
+      .max(4_096)
+      .transform((value) => value.split(/[\s,]+/).filter(Boolean)),
+  }),
+  z.object({ kind: z.literal("default-limit"), amount }),
+  z.object({ kind: z.literal("member-limit"), member: memberId, amount }),
+]);
+
+const schedule = z
+  .discriminatedUnion("action", [
+    z.object({ action: z.enum(["run", "pause", "resume"]) }),
+    z.object({ action: z.literal("delete"), confirm }),
+  ])
+  .and(z.object({ scheduleId: z.string().regex(/^[a-z2-7]{6}$/) }));
+
+function workspaceNotice(team?: string) {
+  return team ? fullMemberRequired : "Add Carl to Slack to manage a workspace here.";
+}
+
+async function loadWorkspaceData<T extends { readonly role: MemberRole }>(
+  request: Request,
+  services: Services,
+  load: (binding: ConnectionsBinding, caller: Caller) => Promise<T>,
+) {
+  const scope = await dashboardCaller(request, services);
+  if (scope instanceof Response) return scope;
+  const { team, caller } = scope;
+  const binding = services.connections;
+  if (!caller) return { team, notice: workspaceNotice(team) };
+  const result = binding && (await agentData(() => load(binding, caller)));
+  if (!result) return { team, notice: dashboardUnavailable };
+  if (result.role === "ineligible") return { team, notice: fullMemberRequired };
+  return { team, result };
+}
+
+export async function settingsPage(request: Request, services: Services) {
+  const data = await loadWorkspaceData(request, services, (binding, caller) =>
+    binding.settings(caller),
+  );
+  if (data instanceof Response) return data;
+  const { result, ...scope } = data;
+  return { ...scope, settings: result?.role === "ineligible" ? undefined : result };
+}
+
+export async function schedulesPage(request: Request, services: Services) {
+  const data = await loadWorkspaceData(request, services, (binding, caller) =>
+    binding.schedules(caller),
+  );
+  if (data instanceof Response) return data;
+  const { result, ...scope } = data;
+  return { ...scope, schedules: result?.role === "ineligible" ? undefined : result?.schedules };
+}
+
+async function dashboardAction(
+  request: Request,
+  services: Services,
+  page: "settings" | "schedules",
+) {
+  if (!dashboardPost(request, services))
+    return new Response("Invalid request origin", { status: 403 });
+  const fields = await agentData(async () => Object.fromEntries(await request.formData()));
+  const team = workspaceId.safeParse(fields?.team);
+  if (!team.success) return { notice: "Choose a Slack workspace." };
+  const binding = services.connections;
+  if (!binding) return { notice: dashboardUnavailable };
+  const scope = await dashboardCaller(request, services, team.data);
+  if (scope instanceof Response) return scope;
+  if (!scope.caller) return { notice: fullMemberRequired };
+  const caller = scope.caller;
+  const result = await agentData(() => {
+    if (page === "schedules") {
+      const parsed = schedule.safeParse(fields);
+      if (!parsed.success)
+        return Promise.resolve({ notice: "Check the scheduled task action and try again." });
+      const { scheduleId, action } = parsed.data;
+      return binding.changeSchedule({ ...caller, action: { scheduleId, action } });
+    }
+    const parsed = setting.safeParse(fields);
+    if (!parsed.success) return Promise.resolve({ notice: "Check the value and try again." });
+    // Pass only validated fields, keeping secrets out of loader and action data.
+    return binding.changeSettings({ ...caller, action: parsed.data });
+  });
+  return result ?? { notice: dashboardUnavailable };
+}
+
+export const settingsAction = (request: Request, services: Services) =>
+  dashboardAction(request, services, "settings");
+
+export const schedulesAction = (request: Request, services: Services) =>
+  dashboardAction(request, services, "schedules");

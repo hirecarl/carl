@@ -1,0 +1,62 @@
+import { memberId, workspaceId } from "@carl/core";
+import { account } from "@carl/db";
+import { and, eq } from "drizzle-orm";
+import { redirect } from "react-router";
+import { logRequestError } from "./log.js";
+import type { WebEnv } from "./services.js";
+
+export type Services = ReturnType<WebEnv["Variables"]["services"]>;
+
+export async function dashboardSession(request: Request, services: Services, team?: string) {
+  const session = await services.auth.session(request.headers);
+  if (!session) return redirect("/");
+  const workspaces = session.org
+    ? await (await services.installations()).listForOrg(session.org.id)
+    : [];
+  const selected = team ?? new URL(request.url).searchParams.get("team");
+  const chosen = workspaces.find(({ teamId }) => teamId === selected) ?? workspaces[0];
+  return { session, workspaces, chosen };
+}
+
+/** Resolve the Slack identity from the login, never from submitted form fields. */
+export async function dashboardCaller(request: Request, services: Services, team?: string) {
+  const scope = await dashboardSession(request, services, team);
+  if (scope instanceof Response) return scope;
+  const { session, chosen } = scope;
+  if (!session.org || !chosen || (team !== undefined && team !== chosen.teamId)) {
+    return { session, team: chosen?.teamId };
+  }
+  const row = await services.db
+    .select({ accountId: account.accountId })
+    .from(account)
+    .where(and(eq(account.userId, session.userId), eq(account.providerId, "slack")))
+    .get();
+  const member = memberId.safeParse(row?.accountId);
+  const parsed = workspaceId.parse(chosen.teamId);
+  return {
+    session,
+    team: parsed,
+    caller: member.success
+      ? { workspaceId: parsed, memberId: member.data, orgId: session.org.id }
+      : undefined,
+  };
+}
+
+export const dashboardUnavailable = "This page isn't available right now. Use Carl in Slack.";
+export const fullMemberRequired = "Sign in with a full member account for this Slack workspace.";
+
+export function dashboardPost(request: Request, services: Services) {
+  return (
+    request.method === "POST" && request.headers.get("Origin") === services.config.BETTER_AUTH_URL
+  );
+}
+
+export async function agentData<T>(run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    // RPC exceptions can contain submitted values, so the log gets a code and the browser nothing.
+    logRequestError(error);
+    return undefined;
+  }
+}

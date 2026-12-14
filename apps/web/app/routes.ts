@@ -21,5 +21,12 @@ export default [
     route("app", "routes/dashboard.tsx"),
     route("app/usage", "routes/usage.tsx"),
     route("app/connections", "routes/connections.tsx"),
+    route("app/connections/:id", "routes/connection.tsx"),
+    route("app/schedules", "routes/schedules.tsx"),
+    route("app/memory", "routes/memory.tsx"),
+    route("app/instructions", "routes/instructions.tsx"),
+    route("app/model", "routes/model.tsx"),
+    route("app/limits", "routes/limits.tsx"),
+    route("app/billing", "routes/billing.tsx"),
   ]),
 ] satisfies RouteConfig;

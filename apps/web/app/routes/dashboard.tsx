@@ -1,77 +1,50 @@
-import {
-  CREDIT_PACKS,
-  MAXIMUM_TOP_UP,
-  MINIMUM_TOP_UP,
-  PLAN_INCLUDED_CREDITS,
-  PLAN_PRICE,
-} from "@carl/config";
+import { PLAN_INCLUDED_CREDITS, PLAN_PRICE } from "@carl/config";
 import { formatUsd, microUsd } from "@carl/core";
-import type { MicroUsd } from "@carl/core";
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
-import type { ShouldRevalidateFunctionArgs } from "react-router";
-import { authForm } from "../../src/auth-form.js";
-import { billingCountries } from "../../src/billing-country.js";
+import {
+  CalendarClock,
+  ChevronRight,
+  Circle,
+  CircleCheck,
+  CreditCard,
+  Gauge,
+  Plug,
+} from "lucide-react";
+import { useEffect } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { balanceUsd } from "../../src/money-format.js";
-import { appPage } from "../../src/page-data.js";
+import { overviewPage } from "../../src/page-data.js";
+import { receiptLines } from "@carl/slack";
+import { Empty, Meter, Notice, PageTitle, Panel, WorkspaceLink } from "../dashboard-ui.js";
+import { dayAndTime, fullDay, shortDay } from "../dates.js";
+import { ReceiptLines } from "../receipt-lines.js";
+import { UsageChart } from "../usage-chart.js";
+import { dashboardLink } from "../dashboard-link.js";
 import { servicesContext } from "../context.js";
 import type { Route } from "./+types/dashboard.js";
 
 const wholeDollars = (amount: number) => formatUsd(microUsd(amount)).replace(/\.00$/, "");
 
-/** A balance to the cent, rounded down; the exact amount shows on hover. */
-function Balance({ amount }: { amount: MicroUsd }) {
-  return <span title={formatUsd(amount)}>{balanceUsd(amount)}</span>;
-}
-
-const errors = {
-  "not-allowed": "You do not have permission for this action.",
-  region: "Carl credits are not available in your region.",
-  "plan-unavailable": "The plan cannot be started yet. Try again soon.",
-  "plan-active": "This organization already has an active plan.",
-  "slack-state": "This Slack connection request expired or is invalid. Try again.",
-  "slack-denied": "Slack connection cancelled.",
-  "slack-oauth": "Could not connect to Slack. Try again.",
-  "slack-conflict": "This Slack workspace is already connected to another organization.",
-  "github-state": "This GitHub connection request expired or is invalid. Try again.",
-  "github-denied": "GitHub connection cancelled.",
-  "github-oauth": "Could not connect to GitHub. Try again.",
-  "github-conflict": "This GitHub installation is already connected to another organization.",
-  "github-none": "No matching installation is accessible to your GitHub account.",
-  "github-not-admin": "Ask a GitHub organization owner to link this installation.",
-  amount: `Enter a whole dollar amount from ${wholeDollars(MINIMUM_TOP_UP)} to ${wholeDollars(MAXIMUM_TOP_UP)}.`,
-  "auto-top-up-card": "Buy a credit pack once to save a card, then turn on auto top-up.",
-  "auto-top-up-invalid":
-    "Use whole dollars. Each top-up must be at least the threshold, and the monthly limit at least one top-up.",
-};
-
-const stopReasons = {
-  declined: "Auto top-up turned off because your card was declined.",
-  needs_authentication: "Auto top-up turned off because your bank asked to confirm the payment.",
-  card_unavailable: "Auto top-up turned off because your saved card can no longer be charged.",
-  blocked_region: "Auto top-up turned off: Carl credits are not available in your billing region.",
-  unconfirmed: "Auto top-up turned off because Stripe never confirmed the last charge.",
-  payment_reversed: "Auto top-up turned off because a payment was refunded or disputed.",
-};
-
-const renewalDate = (milliseconds: number) =>
-  new Date(milliseconds).toLocaleDateString("en-US", {
-    timeZone: "UTC",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-
-const cardName = (brand: string | null) =>
-  brand ? brand.charAt(0).toUpperCase() + brand.slice(1) : "card";
+const errors = new Map(
+  Object.entries({
+    "not-allowed": "You do not have permission for this action.",
+    "slack-state": "This Slack connection request expired or is invalid. Try again.",
+    "slack-denied": "Slack connection cancelled.",
+    "slack-oauth": "Could not connect to Slack. Try again.",
+    "slack-conflict": "This Slack workspace is already connected to another organization.",
+    "github-state": "This GitHub connection request expired or is invalid. Try again.",
+    "github-denied": "GitHub connection cancelled.",
+    "github-oauth": "Could not connect to GitHub. Try again.",
+    "github-conflict": "This GitHub installation is already connected to another organization.",
+    "github-none": "No matching installation is accessible to your GitHub account.",
+    "github-not-admin": "Ask a GitHub organization owner to link this installation.",
+  }),
+);
 
 export function loader({ request, context }: Route.LoaderArgs) {
-  return appPage(request, context.get(servicesContext)());
+  return overviewPage(request, context.get(servicesContext)());
 }
 
-export function action({ request, context }: Route.ActionArgs) {
-  return authForm(request, context.get(servicesContext)(), "signOut");
-}
+type ActiveOrg = NonNullable<Route.ComponentProps["loaderData"]["active"]>;
 
 function SetupChecklist({
   workspaces,
@@ -80,9 +53,11 @@ function SetupChecklist({
   planAvailable,
   github,
   ownKey,
-}: NonNullable<Route.ComponentProps["loaderData"]["active"]>) {
+  team,
+}: ActiveOrg & { readonly team: string | undefined }) {
   const hasSlack = workspaces.length > 0;
   const hasPlan = plan.state === "active";
+  if (hasSlack && hasPlan) return null;
   const steps = [
     {
       title: "Add Carl to Slack",
@@ -95,7 +70,10 @@ function SetupChecklist({
     {
       title: "Start your plan",
       done: hasPlan,
-      href: hasSlack && canInstall && planAvailable && !hasPlan ? "#plan" : undefined,
+      href:
+        hasSlack && canInstall && planAvailable && !hasPlan
+          ? dashboardLink("/app/billing#plan", team)
+          : undefined,
       action: "Start the plan",
       // On its own key a workspace gets no monthly credits, so none are promised here.
       detail: ownKey
@@ -114,443 +92,273 @@ function SetupChecklist({
   ];
   const next = steps.find((step) => !step.done && step.href);
   return (
-    <section className="card" aria-labelledby="setup-title">
-      <h2 id="setup-title">Set up Carl</h2>
-      <ol className="setup-steps">
-        {steps.map((step) => (
-          <li key={step.title} aria-current={step === next ? "step" : undefined}>
-            <div className="card-head">
+    <Panel id="setup" title="Set up Carl">
+      <ol className="panel-body setup-steps">
+        {steps.map((step) => {
+          const look = step === next ? "btn accent" : "btn";
+          const Mark = step.done ? CircleCheck : Circle;
+          return (
+            <li
+              key={step.title}
+              className="step"
+              data-done={step.done}
+              aria-current={step === next ? "step" : undefined}
+            >
+              <Mark size={22} aria-hidden="true" />
               <div>
-                <h3>{step.title}</h3>
+                <h3>
+                  {step.title}
+                  {step.done && <span className="sr-only"> (done)</span>}
+                </h3>
                 {step.detail && <p className="fine">{step.detail}</p>}
               </div>
-              {step.done ? (
-                <span className="step-done">
-                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                    <path
-                      d="M3.5 8.5l3 3 6-7"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span className="sr-only">Done</span>
-                </span>
-              ) : (
-                <span className="fine">{step === next ? "Next" : "To do"}</span>
-              )}
-            </div>
-            {step.href && step.slackConsent && (
-              <form method="post" action={step.href}>
-                <button
-                  className={`btn ${step === next ? "accent" : "ghost"}`}
-                  name="channel_learning"
-                  value="allow"
-                  type="submit"
-                >
-                  {step.action}
-                </button>
-              </form>
-            )}
-            {step.href && !step.slackConsent && (
-              <a className={`btn ${step === next ? "accent" : "ghost"}`} href={step.href}>
-                {step.action}
-              </a>
-            )}
-          </li>
-        ))}
+              {step.href &&
+                (step.slackConsent ? (
+                  <form method="post" action={step.href}>
+                    <button className={look} name="channel_learning" value="allow" type="submit">
+                      {step.action}
+                    </button>
+                  </form>
+                ) : (
+                  <a className={look} href={step.href}>
+                    {step.action}
+                  </a>
+                ))}
+            </li>
+          );
+        })}
       </ol>
-    </section>
+    </Panel>
   );
 }
 
-type ActiveOrg = NonNullable<Route.ComponentProps["loaderData"]["active"]>;
-
-/** After Slack: the services Carl can work in, one click each, as in Slack's `@Carl connect`. */
-function ConnectTools({ workspaces }: Pick<ActiveOrg, "workspaces">) {
-  if (!workspaces.length) return null;
-  return (
-    <section className="card" aria-labelledby="tools-title">
-      <div className="card-head">
-        <h2 id="tools-title">Connect your tools</h2>
-        <a className="btn ghost" href="/app/connections">
-          Browse connections
-        </a>
-      </div>
-      <p className="fine">
-        Connect Linear, web search or any MCP server. Carl reads from them when your team asks, and
-        asks before changing anything.
-      </p>
-    </section>
-  );
-}
-
-function Plan({
-  plan,
-  planAvailable,
-  canInstall,
-  ownKey,
-  paying,
-}: Pick<ActiveOrg, "plan" | "planAvailable" | "canInstall" | "ownKey"> & {
-  /** Back from a paid Checkout whose webhook has not arrived: no second Start button. */
-  readonly paying: boolean;
+function Installed({
+  rows,
+}: {
+  readonly rows: readonly { readonly id: string; readonly name: string; readonly at: number }[];
 }) {
-  const { state, status, periodEnd, cancelsAtPeriodEnd } = plan;
-  const date = periodEnd === null ? undefined : renewalDate(periodEnd);
-  let summary = ownKey
-    ? `${wholeDollars(PLAN_PRICE)} a month per workspace.`
-    : `${wholeDollars(PLAN_PRICE)} a month per workspace. ${wholeDollars(PLAN_INCLUDED_CREDITS)} of credits are included each month.`;
-  if (state === "active") {
-    summary = cancelsAtPeriodEnd
-      ? `Cancelled. Carl keeps working until ${date ?? "the end of the month"}.`
-      : `Renews on ${date ?? "the next billing date"}.`;
-  } else if (state === "inactive") {
-    summary =
-      status === "blocked_region"
-        ? "The plan is not available in your billing region."
-        : "The plan has ended, so Carl is paused. Your purchased credits are kept.";
-  }
   return (
-    <section id="plan" className="card" aria-labelledby="plan-title">
-      <div className="card-head">
-        <h2 id="plan-title" className="eyebrow">
-          Plan
-        </h2>
-        <span className={`plan-status ${state}`}>
-          {state === "active"
-            ? cancelsAtPeriodEnd
-              ? "Ending"
-              : "Active"
-            : state === "inactive"
-              ? "Paused"
-              : "Not started"}
-        </span>
-      </div>
-      <p className="plan-summary">{summary}</p>
-      {status === "past_due" && (
-        <p className="alert danger" role="status">
-          The last payment failed. Stripe is retrying it, and Carl keeps working meanwhile.
-        </p>
-      )}
-      {canInstall && state !== "active" && planAvailable && !paying && (
-        <form method="post" action="/billing/plan/checkout">
-          <BillingCountry />
-          <button className="btn accent" type="submit">
-            {state === "none" ? "Start the plan" : "Start the plan again"}
-          </button>
-        </form>
-      )}
-      {canInstall && state !== "none" && (
-        <form method="post" action="/billing/plan/portal">
-          <button className="btn ghost" type="submit">
-            Manage plan
-          </button>
-        </form>
-      )}
-      {!canInstall && state !== "active" && (
-        <p className="fine">An organization owner or admin can start the plan.</p>
-      )}
-    </section>
+    <ul className="list">
+      {rows.map(({ id, name, at }) => (
+        <li key={id} className="item">
+          <strong>{name}</strong>
+          <span className="fine item-end">Added {fullDay(at)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-const countryNames = new Intl.DisplayNames(["en"], { type: "region" });
-const countryOptions = billingCountries
-  .map((code) => ({ code, name: countryNames.of(code) ?? code }))
-  .sort((a, b) => a.name.localeCompare(b.name, "en"));
-
-function BillingCountry() {
-  return (
-    <label className="billing-country">
-      Billing country
-      <select name="billingCountry" autoComplete="billing country" defaultValue="" required>
-        <option value="" disabled>
-          Country
-        </option>
-        {countryOptions.map(({ code, name }) => (
-          <option key={code} value={code}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-function PackPicker() {
-  const [custom, setCustom] = useState(false);
+function Installations({ active }: { readonly active: ActiveOrg }) {
+  const { workspaces, github, canInstall } = active;
   return (
     <>
-      <form method="post" action="/billing/checkout">
-        <BillingCountry />
-        <div className="packs">
-          {CREDIT_PACKS.map((pack) => (
-            <button key={pack} className="btn ghost" name="pack" value={pack} type="submit">
-              Add {formatUsd(pack).replace(/\.00$/, "")}
-            </button>
-          ))}
-          <button
-            className="btn ghost"
-            type="button"
-            aria-expanded={custom}
-            aria-controls="custom-amount"
-            onClick={() => {
-              setCustom(true);
-            }}
-          >
-            Other amount
-          </button>
-        </div>
-      </form>
-      {custom && (
-        <form method="post" action="/billing/checkout" id="custom-amount" className="custom-amount">
-          <BillingCountry />
-          <label htmlFor="custom-amount-input">Amount</label>
-          <div className="custom-row">
-            <span className="dollar">
-              $
-              <input
-                autoFocus
-                id="custom-amount-input"
-                type="number"
-                name="amount"
-                inputMode="numeric"
-                min={Number(MINIMUM_TOP_UP) / 1_000_000}
-                max={Number(MAXIMUM_TOP_UP) / 1_000_000}
-                step={1}
-                required
-                placeholder="35"
-              />
-            </span>
-            <button className="btn accent" type="submit">
-              Add credits
-            </button>
-          </div>
-          <p className="fine">
-            Whole dollars, {wholeDollars(MINIMUM_TOP_UP)} to {wholeDollars(MAXIMUM_TOP_UP)}.
-          </p>
-        </form>
-      )}
-    </>
-  );
-}
-
-function AutoTopUp({ autoTopUp, canInstall }: Pick<ActiveOrg, "autoTopUp" | "canInstall">) {
-  const { card, enabled, stoppedReason, chargedThisMonth, monthlyCap } = autoTopUp;
-  const [checked, setChecked] = useState(enabled);
-  const fields = [
-    { name: "threshold", label: "When the balance falls below", value: autoTopUp.threshold },
-    { name: "amount", label: "Add", value: autoTopUp.amount },
-    { name: "monthlyCap", label: "Monthly limit", value: monthlyCap },
-  ];
-  const turningOff = enabled && !checked;
-  return (
-    <div id="auto-top-up" className="auto-top-up-block">
-      {stoppedReason && (
-        <p className="alert danger" role="status">
-          {stopReasons[stoppedReason]} Add credits above, then turn it back on.
-        </p>
-      )}
-      {canInstall ? (
-        <form method="post" action="/billing/auto-top-up" className="auto-top-up">
-          <label className="switch">
-            <input
-              type="checkbox"
-              name="enabled"
-              checked={checked}
-              onChange={() => {
-                setChecked((value) => !value);
-              }}
+      <Panel id="workspaces" title="Slack workspaces">
+        <Installed
+          rows={workspaces.map(({ teamId, teamName, installedAt }) => ({
+            id: teamId,
+            name: teamName ?? teamId,
+            at: installedAt,
+          }))}
+        />
+      </Panel>
+      {github && (
+        <Panel
+          id="github"
+          title="GitHub"
+          aside={canInstall && <a href="/github/install">Connect GitHub</a>}
+        >
+          {github.length ? (
+            <Installed
+              rows={github.map(({ installationId, accountLogin, linkedAt }) => ({
+                id: String(installationId),
+                name: accountLogin,
+                at: linkedAt,
+              }))}
             />
-            <span>Top up automatically when credits run low</span>
-          </label>
-          <div className="auto-options" hidden={!checked}>
-            <p className="fine">
-              {card
-                ? `Charges your saved ${cardName(card.brand)} ending ${card.last4 ?? "----"}. ${wholeDollars(chargedThisMonth)} of ${wholeDollars(monthlyCap)} used this month.`
-                : "Buy a credit pack once to save your card. Auto top-up then charges it."}
-            </p>
-            <div className="amounts">
-              {fields.map(({ name, label, value }) => (
-                <label key={name} className="amount">
-                  <span className="fine">{label}</span>
-                  <span className="dollar">
-                    $
-                    <input
-                      type="number"
-                      name={name}
-                      inputMode="numeric"
-                      min={1}
-                      step={1}
-                      required
-                      defaultValue={wholeDollars(value).slice(1)}
-                    />
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="row">
-              <button className="btn ghost" type="submit" disabled={!card}>
-                Save auto top-up
-              </button>
-              {card && (
-                <button
-                  className="btn ghost"
-                  type="submit"
-                  formAction="/billing/card/remove"
-                  formNoValidate
-                >
-                  Remove card
-                </button>
-              )}
-            </div>
-          </div>
-          {turningOff && (
-            <div className="auto-confirm" role="alert">
-              <p className="fine">Turn off auto top-up? Carl stops when the balance runs out.</p>
-              <div className="row">
-                <button className="btn ghost" type="submit" formNoValidate>
-                  Turn off
-                </button>
-                <button
-                  className="btn ghost"
-                  type="button"
-                  onClick={() => {
-                    setChecked(true);
-                  }}
-                >
-                  Keep on
-                </button>
-              </div>
-            </div>
+          ) : (
+            <Empty>Connect GitHub to let Carl open pull requests from Slack.</Empty>
           )}
-        </form>
-      ) : (
-        <p className="fine">An organization owner or admin can change auto top-up.</p>
+        </Panel>
       )}
-    </div>
-  );
-}
-
-function AddCredits({
-  autoTopUp,
-  canInstall,
-  heading = true,
-}: Pick<ActiveOrg, "autoTopUp" | "canInstall"> & { readonly heading?: boolean }) {
-  return (
-    <>
-      {heading && <h3 className="subhead">Add credits</h3>}
-      <p className="fine">Top-ups start at {wholeDollars(MINIMUM_TOP_UP)}.</p>
-      <PackPicker />
-      <AutoTopUp autoTopUp={autoTopUp} canInstall={canInstall} />
     </>
   );
 }
 
-/**
- * On its own key the workspace pays its AI provider and nothing on top, so this reads as that,
- * not as a credits shop. Keys and the model live in Slack. Credits it bought stay in its balance,
- * and top-ups stay one click away for paid tools and server time past the daily cap.
- */
-function OwnKey({
-  credits,
-  autoTopUp,
-  canInstall,
-}: Pick<ActiveOrg, "credits" | "autoTopUp" | "canInstall">) {
+type Data = Route.ComponentProps["loaderData"];
+
+function Credits({
+  active: { credits, plan, ownKey },
+  mode,
+  team,
+}: {
+  readonly active: ActiveOrg;
+  readonly mode: "credits" | "own" | undefined;
+  readonly team: string | undefined;
+}) {
+  const own = mode === "own" || (mode === undefined && ownKey);
+  const link = (
+    <WorkspaceLink to="/app/billing#credits" team={team}>
+      {own ? "Billing" : "Add credits"}
+    </WorkspaceLink>
+  );
   return (
-    <section id="credits" className="card" aria-labelledby="balance-title">
-      <div className="card-head">
-        <h2 id="balance-title" className="eyebrow">
-          AI and billing
-        </h2>
-        <a className="linkbtn" href="/app/usage">
-          Usage history
-        </a>
+    <Panel id="credits" title={own ? "AI and billing" : "Credits left"} aside={link}>
+      <div className="panel-body">
+        {own ? (
+          <>
+            <p className="figure">Your own key</p>
+            <p className="fine">Your provider bills you for AI usage directly.</p>
+          </>
+        ) : (
+          <>
+            <p className="balance" title={formatUsd(credits.total)}>
+              {balanceUsd(credits.total)}
+            </p>
+            {plan.state === "active" && (
+              <Meter
+                label="Included credits left"
+                value={credits.included}
+                max={Number(PLAN_INCLUDED_CREDITS)}
+                remaining
+              />
+            )}
+            <p className="fine">
+              {balanceUsd(credits.included)} of {wholeDollars(PLAN_INCLUDED_CREDITS)} included this
+              month
+              {plan.state === "active" &&
+                plan.periodEnd !== null &&
+                `, ${plan.cancelsAtPeriodEnd ? "ends" : "resets"} ${shortDay(plan.periodEnd)}`}
+              . Plus {balanceUsd(credits.purchased)} bought, which never expires.
+            </p>
+          </>
+        )}
       </div>
-      <p className="mode" data-mode="own-key">
-        on your own key: $0 on top of your ai bill
-      </p>
-      <p className="plan-summary">Keys and the model are managed in Carl's App Home in Slack.</p>
-      {credits.purchased > 0 && (
-        <p className="fine">
-          Credits you already bought stay in your balance: <Balance amount={credits.purchased} />.
-        </p>
-      )}
-      <details className="more-credits">
-        <summary className="linkbtn">Add credits</summary>
-        <AddCredits autoTopUp={autoTopUp} canInstall={canInstall} heading={false} />
-      </details>
-    </section>
+    </Panel>
   );
 }
 
-/** Keep the banner on screen when only its query params are cleared. */
-export function shouldRevalidate({
-  currentUrl,
-  nextUrl,
-  formMethod,
-  defaultShouldRevalidate,
-}: ShouldRevalidateFunctionArgs) {
-  const clearedParams =
-    !formMethod && currentUrl.pathname === nextUrl.pathname && nextUrl.search === "";
-  return clearedParams ? false : defaultShouldRevalidate;
+const planState = { active: "Active", inactive: "Paused", none: "Not started" };
+
+function Stats({ data }: { readonly data: Data }) {
+  const { active, overview, team } = data;
+  if (!active) return null;
+  const { plan } = active;
+  const { spend } = overview;
+  const ending = plan.state === "active" && plan.cancelsAtPeriodEnd;
+  const stats = [
+    {
+      label: "Your spend",
+      to: "/app/limits",
+      Icon: Gauge,
+      value: spend && formatUsd(spend.spent),
+      note: spend?.limit === undefined ? "this month" : `of ${formatUsd(spend.limit)} this month`,
+    },
+    {
+      label: "Connections",
+      to: "/app/connections",
+      Icon: Plug,
+      value: overview.connections,
+      note: "working now",
+    },
+    {
+      label: "Scheduled tasks",
+      to: "/app/schedules",
+      Icon: CalendarClock,
+      value: overview.schedules,
+      note: "active",
+    },
+    {
+      label: "Plan",
+      to: "/app/billing#plan",
+      Icon: CreditCard,
+      value: ending ? "Ending" : planState[plan.state],
+      note:
+        plan.state === "active" && plan.periodEnd !== null
+          ? `${ending ? "ends" : "renews"} ${shortDay(plan.periodEnd)}`
+          : undefined,
+    },
+  ];
+  return (
+    <dl className="stats">
+      {stats.map(({ label, to, Icon, value, note }) => (
+        <div className="panel stat" key={label}>
+          <dt>
+            <Icon size={16} aria-hidden="true" />
+            <WorkspaceLink to={to} team={team}>
+              {label}
+            </WorkspaceLink>
+          </dt>
+          <dd>
+            <span className="figure">{value ?? "–"}</span>
+            <span className="fine">{value === undefined ? "Unavailable" : note}</span>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Receipts({ receipts }: { readonly receipts: NonNullable<Data["overview"]["receipts"]> }) {
+  return (
+    <Panel id="receipts" title="Your recent tasks" help="What each one cost. Only you see yours.">
+      {receipts.length ? (
+        <ul className="list">
+          {receipts.map((receipt) => {
+            const { lines, total } = receiptLines(receipt);
+            return (
+              <li key={receipt.taskId}>
+                <details className="fold">
+                  <summary>
+                    <ChevronRight size={16} aria-hidden="true" />
+                    <time dateTime={new Date(receipt.at).toISOString()}>
+                      {dayAndTime(receipt.at)} UTC
+                    </time>
+                    <span className="item-end">
+                      <span className={receipt.pending ? "fine" : "sr-only"}>{total.label} </span>
+                      <strong>{total.value}</strong>
+                    </span>
+                  </summary>
+                  <div className="fold-body">
+                    <ReceiptLines lines={lines} />
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <Empty>Ask Carl to run a task in Slack to get your first receipt.</Empty>
+      )}
+    </Panel>
+  );
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { active, checkout, plan, autotopup, error, installed, github, slackUrl } = loaderData;
-  // Banners are one-time feedback: drop their query params so a reload doesn't show them again.
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { active, error, installed, github, slackUrl, team, overview, history } = loaderData;
+  const { hash, search } = useLocation();
+  const navigate = useNavigate();
   useEffect(() => {
-    if (searchParams.size > 0) setSearchParams({}, { replace: true, preventScrollReset: true });
-  }, [searchParams, setSearchParams]);
+    if (["#plan", "#credits", "#auto-top-up"].includes(hash)) {
+      void navigate(`/app/billing${search}${hash}`, { replace: true });
+    }
+  }, [hash, search, navigate]);
   return (
     <>
-      <title>Credits and workspaces | Carl</title>
-      <div className="card-head">
-        <h1>Credits and workspaces</h1>
-        <form method="post">
-          <button type="submit" className="linkbtn">
-            Sign out
-          </button>
-        </form>
-      </div>
-      {checkout === "success" && (
-        <p className="alert ok" role="status">
-          Payment received. Credits will appear once Stripe confirms the payment.
-        </p>
-      )}
-      {autotopup && (
-        <p className="alert ok" role="status">
-          {autotopup === "card-removed"
-            ? "Card removed. Auto top-up is off until you buy a credit pack again."
-            : "Auto top-up settings saved."}
-        </p>
-      )}
-      {plan === "success" && (
-        <p className="alert ok" role="status">
-          Payment received. Your plan and credits appear once Stripe confirms the payment.
-        </p>
-      )}
-      {(checkout === "cancelled" || plan === "cancelled") && (
-        <p className="alert" role="status">
-          Checkout cancelled.
-        </p>
-      )}
+      <PageTitle title="Overview">How Carl is doing in your workspace.</PageTitle>
       {installed && (
         <div className="alert ok row spread">
           <span role="status">Slack workspace connected.</span>
           {slackUrl && (
-            <a className="btn ghost" href={slackUrl}>
+            <a className="btn" href={slackUrl}>
               Open Carl in Slack
             </a>
           )}
         </div>
       )}
-      {error && (
+      {error && errors.has(error) && (
         <p className="alert danger" role="alert">
-          {errors[error]}
+          {errors.get(error)}
         </p>
       )}
       {github && active?.github && (
@@ -558,112 +366,43 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           GitHub installation connected.
         </p>
       )}
+
       {active ? (
         <>
-          <SetupChecklist {...active} />
-          <ConnectTools workspaces={active.workspaces} />
-          <Plan
-            plan={active.plan}
-            planAvailable={active.planAvailable}
-            canInstall={active.canInstall}
-            paying={plan === "success"}
-            ownKey={active.ownKey}
-          />
-          {active.ownKey ? (
-            <OwnKey
-              credits={active.credits}
-              autoTopUp={active.autoTopUp}
-              canInstall={active.canInstall}
-            />
-          ) : (
-            <section id="credits" className="card" aria-labelledby="balance-title">
-              <div className="card-head">
-                <h2 id="balance-title" className="eyebrow">
-                  Credits
-                </h2>
-                <a className="linkbtn" href="/app/usage">
-                  Usage history
-                </a>
+          <SetupChecklist {...active} team={team} />
+          <Notice>{overview.notice}</Notice>
+          {active.workspaces.length > 0 && (
+            <>
+              <div className="split lead">
+                <Credits active={active} mode={overview.mode} team={team} />
+                {history && (
+                  <Panel
+                    id="spend"
+                    title="Carl charges, last 30 days"
+                    aside={
+                      <WorkspaceLink to="/app/usage" team={team}>
+                        See usage
+                      </WorkspaceLink>
+                    }
+                  >
+                    <div className="panel-body">
+                      <UsageChart {...history} height={110} />
+                    </div>
+                  </Panel>
+                )}
               </div>
-              <p className="mode" data-mode="credits">
-                {`carl credits: ${formatUsd(active.credits.included)} of ${wholeDollars(PLAN_INCLUDED_CREDITS)} left${active.plan.periodEnd === null ? "" : `, resets ${renewalDate(active.plan.periodEnd)}`}`}
-              </p>
-              <p className="balance">
-                <Balance amount={active.credits.total} />
-              </p>
-              <dl className="buckets">
-                <div>
-                  <dt>Included this month</dt>
-                  <dd>
-                    <Balance amount={active.credits.included} />
-                  </dd>
-                  <dd className="fine">Used first. Resets with each paid month.</dd>
+              <Stats data={loaderData} />
+              <div className="split">
+                {overview.receipts && <Receipts receipts={overview.receipts} />}
+                <div className="stack">
+                  <Installations active={active} />
                 </div>
-                <div>
-                  <dt>Purchased</dt>
-                  <dd>
-                    <Balance amount={active.credits.purchased} />
-                  </dd>
-                  <dd className="fine">Top-ups never expire.</dd>
-                </div>
-              </dl>
-              <AddCredits autoTopUp={active.autoTopUp} canInstall={active.canInstall} />
-            </section>
-          )}
-          <section className="card" aria-labelledby="workspaces-title">
-            <div className="card-head">
-              <h2 id="workspaces-title" className="eyebrow">
-                Slack workspaces
-              </h2>
-            </div>
-            {active.workspaces.length ? (
-              <ul className="workspaces">
-                {active.workspaces.map(({ teamId, teamName, installedAt }) => {
-                  const date = new Date(installedAt).toISOString().slice(0, 10);
-                  return (
-                    <li key={teamId}>
-                      <span>{teamName ?? teamId}</span>
-                      <time dateTime={date}>Connected {date}</time>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="empty">No workspaces connected yet.</p>
-            )}
-          </section>
-          {active.github && (
-            <section className="card" aria-labelledby="github-title">
-              <div className="card-head">
-                <h2 id="github-title" className="eyebrow">
-                  GitHub
-                </h2>
               </div>
-              {active.github.length ? (
-                <ul className="workspaces">
-                  {active.github.map(({ installationId, accountLogin, linkedAt }) => {
-                    const date = new Date(linkedAt).toISOString().slice(0, 10);
-                    return (
-                      <li key={installationId}>
-                        <span>{accountLogin}</span>
-                        <time dateTime={date}>Connected {date}</time>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p className="empty">No GitHub accounts connected yet.</p>
-              )}
-              <p className="fine">
-                Carl opens pull requests on the repositories you choose. It never merges.
-              </p>
-            </section>
+            </>
           )}
         </>
       ) : (
-        <p className="alert" role="status">
-          Your session has no active organization. Sign out and sign in again.
-        </p>
+        <Notice>Your session has no active organization. Sign out and sign in again.</Notice>
       )}
     </>
   );

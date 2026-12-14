@@ -1,9 +1,16 @@
-import { orgActivity, orgRunsOnOwnKey, planStatus } from "@carl/billing";
-import { workspaceId } from "@carl/core";
+import { dailyOrgSpend, orgActivity, orgRunsOnOwnKey, planStatus } from "@carl/billing";
+import { microUsd, workspaceId } from "@carl/core";
+import type { OrgId } from "@carl/core";
 import { slackAppId } from "@carl/slack";
 import { redirect } from "react-router";
 import { z } from "zod";
 import type { WebEnv } from "./services.js";
+import {
+  agentData,
+  dashboardCaller,
+  dashboardUnavailable,
+  fullMemberRequired,
+} from "./dashboard-session.js";
 
 type Services = ReturnType<WebEnv["Variables"]["services"]>;
 
@@ -16,6 +23,7 @@ const statuses = z.object({
   error: z
     .enum([
       "not-allowed",
+      "amount",
       "region",
       "plan-unavailable",
       "plan-active",
@@ -57,7 +65,7 @@ export async function appPage(
   const query = Object.fromEntries(new URL(request.url).searchParams);
   const parsed = statuses.safeParse(query);
   const status = parsed.success ? parsed.data : {};
-  if (!active) return { ...status, active: null, slackUrl: undefined };
+  if (!active) return { ...status, active: null, slackUrl: undefined, team: undefined };
   const [credits, plan, ownKey, workspaces, repositories, autoTopUp] = await Promise.all([
     ledger.balances(active.id),
     planStatus(db, active.id),
@@ -77,6 +85,7 @@ export async function appPage(
   return {
     ...status,
     slackUrl,
+    team: workspaces.find(({ teamId }) => teamId === query.team)?.teamId ?? workspaces[0]?.teamId,
     active: {
       // Included credits reset each paid month; purchased credits never expire.
       credits,
@@ -92,7 +101,18 @@ export async function appPage(
   };
 }
 
-export async function usagePage(request: Request, { auth, db, config }: Services) {
+/** The organization's Carl charges for each of the last 30 UTC days. */
+async function spendHistory(db: Services["db"], org: OrgId, now: number) {
+  const daily = await dailyOrgSpend(db, org, now);
+  const total = microUsd(daily.reduce((sum, { amount }) => sum + amount, 0));
+  return { daily, total, average: microUsd(Math.round(total / daily.length)) };
+}
+
+export async function usagePage(
+  request: Request,
+  { auth, db, config }: Services,
+  now = Date.now(),
+) {
   const session = await auth.session(request.headers);
   if (!session) return redirect("/");
   const active = session.org;
@@ -107,15 +127,69 @@ export async function usagePage(request: Request, { auth, db, config }: Services
     return new Response("Invalid usage history cursor", { status: 400 });
   }
   const at = position.success ? position.data : undefined;
-  const page = await orgActivity(db, active.id, {
-    limit: 25,
-    feeBps: config.CARL_FEE_BPS,
-    ...(at?.before != null && { before: { createdAt: at.before, id: at.id } }),
-    ...(at?.after != null && { after: { createdAt: at.after, id: at.id } }),
-  });
+  const [page, history] = await Promise.all([
+    orgActivity(db, active.id, {
+      limit: 25,
+      feeBps: config.CARL_FEE_BPS,
+      ...(at?.before != null && { before: { createdAt: at.before, id: at.id } }),
+      ...(at?.after != null && { after: { createdAt: at.after, id: at.id } }),
+    }),
+    spendHistory(db, active.id, now),
+  ]);
   return {
+    ...history,
     items: page.items,
     older: page.older && pageLink("before", page.older),
     newer: page.newer && pageLink("after", page.newer),
+  };
+}
+
+export async function overviewPage(request: Request, services: Services, now = Date.now()) {
+  const [page, scope] = await Promise.all([
+    appPage(request, services),
+    dashboardCaller(request, services),
+  ]);
+  if (page instanceof Response) return page;
+  if (scope instanceof Response) return scope;
+  const { session } = scope;
+  const data = {
+    ...page,
+    history: session.org && (await spendHistory(services.db, session.org.id, now)),
+  };
+  const binding = services.connections;
+  const caller = scope.caller;
+  if (!caller || !binding)
+    return {
+      ...data,
+      overview: {
+        notice: data.team ? (binding ? fullMemberRequired : dashboardUnavailable) : undefined,
+      },
+    };
+  const [settings, connections, schedules] = await Promise.all([
+    agentData(() => binding.settings(caller)),
+    agentData(() => binding.list(caller)),
+    agentData(() => binding.schedules(caller)),
+  ]);
+  return {
+    ...data,
+    overview: {
+      notice:
+        !settings || !connections || !schedules
+          ? dashboardUnavailable
+          : settings.role === "ineligible"
+            ? fullMemberRequired
+            : undefined,
+      mode: settings?.role !== "ineligible" ? settings?.aiMode?.mode : undefined,
+      spend: settings?.role !== "ineligible" ? settings?.spend.member : undefined,
+      receipts: settings?.role !== "ineligible" ? settings?.receipts : undefined,
+      connections:
+        connections?.role !== "ineligible"
+          ? connections?.connections.filter(({ status }) => status === "active").length
+          : undefined,
+      schedules:
+        schedules?.role !== "ineligible"
+          ? schedules?.schedules.filter(({ status }) => status === "active").length
+          : undefined,
+    },
   };
 }

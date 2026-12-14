@@ -8,6 +8,7 @@ import {
   SpendLimitError,
   ToolLimitError,
   ValidationError,
+  describeSchedule,
   mcpPreset,
   mcpPresets,
   memberId,
@@ -102,6 +103,7 @@ import type {
   WebhookChange,
 } from "./schedule-records.js";
 import { SpendNotices } from "./spend-notices.js";
+import { shortSchedulePrompt } from "./slack-text.js";
 import { reportWindow, usageSummary, weeklyUsage } from "./spend-summary.js";
 import { workspaceAdmins } from "./wiring/admins.js";
 import { agentConfig, agentLogger } from "./wiring/config.js";
@@ -429,6 +431,10 @@ export class WorkspaceAgent extends Agent<Env> {
     );
   }
 
+  mcpWebDetail(actor: McpActor, id: string) {
+    return this.integrations?.webDetail(actor, id);
+  }
+
   async mcpWebCommand(request: WebCommandRequest): Promise<WebCommandResult> {
     return (
       (await this.integrations?.webCommand(request)) ?? { kind: "message", text: mcpSetupRequired }
@@ -541,6 +547,27 @@ export class WorkspaceAgent extends Agent<Env> {
   changeSchedule(change: ScheduleChange) {
     const parsed = scheduleChange.parse(change);
     return this.schedulesFor(parsed.workspaceId).change(parsed);
+  }
+
+  /** Web schedules have no current Slack channel. Only the creator gets full prompts and links. */
+  dashboardSchedules(scope: Omit<ScheduleList, "channelId">) {
+    const parsed = scheduleList.parse({ ...scope, channelId: undefined });
+    const store = this.schedulesFor(parsed.workspaceId);
+    return store.list(parsed).map(({ id, creator, prompt, rule, tz, status, nextFireAt }) => {
+      const own = creator === parsed.memberId;
+      return {
+        id,
+        prompt: own ? prompt : shortSchedulePrompt(prompt),
+        schedule: describeSchedule(rule),
+        tz,
+        status,
+        nextFireAt,
+        runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
+          ...run,
+          permalink: own ? permalink : null,
+        })),
+      };
+    });
   }
 
   scheduleDestination(request: ScheduleLookup) {

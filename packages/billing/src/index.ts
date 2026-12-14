@@ -16,3 +16,5 @@ export * from "./plan-checkout.js";
 export * from "./own-key.js";
 export * from "./plan-grace.js";
 export * from "./hosted-access.js";
+
+export { dailyOrgSpend } from "./daily-spend.js";

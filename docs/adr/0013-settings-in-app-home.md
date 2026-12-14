@@ -1,6 +1,6 @@
 # 0013: Settings live in Slack App Home; no web dashboard
 
-- Status: Proposed; partly superseded by [0019](0019-web-control-plane-and-auth.md) (the web pages list and "no web dashboard")
+- Status: Proposed; partly superseded by [0019](0019-web-control-plane-and-auth.md) (the web pages list) and [0039](0039-web-dashboard.md) (hosted settings in the dashboard)
 - Date: 2026-12-02
 
 ## Context

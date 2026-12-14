@@ -96,7 +96,19 @@ const purpose = (provider: KeyProvider) => `model-key:${provider}`;
 
 /** App Home settings for one workspace: default model, model keys and the state Home shows. */
 export class WorkspaceHome {
+  private aiChanges = Promise.resolve();
+
   constructor(private readonly services: HomeServices) {}
+
+  /** Serialize mode switches and removals so own-key mode always retains a key. */
+  private changeAi<T>(change: () => Promise<T>) {
+    const result = this.aiChanges.then(change);
+    this.aiChanges = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
 
   /** A key an admin saved in App Home. Hosted workspaces use it only on their own key. */
   private stored(provider: KeyProvider) {
@@ -271,16 +283,18 @@ export class WorkspaceHome {
    * Removes a saved key. A hosted workspace on its own key keeps its last key: it switches to
    * Carl's AI first, so credits are never spent without an admin choosing it.
    */
-  async removeKey({ provider, removedBy }: z.output<typeof modelKeyRemoval>) {
-    const { settings, logger } = this.services;
-    if (settings.sealedKey(provider) === undefined) return false;
-    const others = keyProvider.options.filter((each) => each !== provider && this.stored(each));
-    if (others.length === 0 && (await this.isOwnKey(await this.services.currentOrg()))) {
-      return false;
-    }
-    settings.removeSealedKey(provider);
-    logger.info("settings.model_key_removed", { memberId: removedBy, provider });
-    return true;
+  removeKey({ provider, removedBy }: z.output<typeof modelKeyRemoval>) {
+    return this.changeAi(async () => {
+      const { settings, logger } = this.services;
+      if (settings.sealedKey(provider) === undefined) return false;
+      const others = keyProvider.options.filter((each) => each !== provider && this.stored(each));
+      if (others.length === 0 && (await this.isOwnKey(await this.services.currentOrg()))) {
+        return false;
+      }
+      settings.removeSealedKey(provider);
+      logger.info("settings.model_key_removed", { memberId: removedBy, provider });
+      return true;
+    });
   }
 
   /** Hosted only: which AI this workspace runs on. Undefined on self-host. */
@@ -290,15 +304,17 @@ export class WorkspaceHome {
   }
 
   /** Switches this workspace between Carl's credits and its own key. Admins only. */
-  async setAiMode({ mode, setBy }: z.output<typeof aiModeChange>): Promise<AiModeResult> {
-    const { access, currentOrg, logger } = this.services;
-    const org = await currentOrg();
-    if (!access || !org) return { kind: "unavailable" };
-    // Own-key mode with no key saved would leave the workspace unable to run anything.
-    if (mode === "own" && !this.hasStoredKey()) return { kind: "no_key" };
-    await access.setOwnKey(org, this.services.workspace, mode === "own", setBy, Date.now());
-    logger.info("settings.ai_mode_changed", { memberId: setBy, mode });
-    return { kind: "saved" };
+  setAiMode({ mode, setBy }: z.output<typeof aiModeChange>): Promise<AiModeResult> {
+    return this.changeAi(async () => {
+      const { access, currentOrg, logger } = this.services;
+      const org = await currentOrg();
+      if (!access || !org) return { kind: "unavailable" };
+      // Own-key mode with no key saved would leave the workspace unable to run anything.
+      if (mode === "own" && !this.hasStoredKey()) return { kind: "no_key" };
+      await access.setOwnKey(org, this.services.workspace, mode === "own", setBy, Date.now());
+      logger.info("settings.ai_mode_changed", { memberId: setBy, mode });
+      return { kind: "saved" };
+    });
   }
 
   async deleteFact({ channelId, id, deletedBy }: z.output<typeof memoryDeletion>) {
