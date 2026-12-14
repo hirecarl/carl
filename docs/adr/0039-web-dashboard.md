@@ -18,6 +18,8 @@ When channel learning is on, full Slack members signed in to the installed organ
 
 Billing moves to `/app/billing`. Old payment return links redirect with their query parameters. Usage charts sum settled Carl charges from the D1 ledger over 30 UTC dates. Charges from a workspace's own AI provider stay on the provider's bill.
 
+On `/app/activity`, full Slack members see their own recent tasks and can open pending approvals in Slack. The workspace stores task metadata for 30 days and clears it on uninstall. Schedule titles come from the member's saved schedules, and charges come from settled entries in the billing ledger.
+
 ## Deployment
 
 Deploy the agent before the web Worker to expose the new RPCs on the existing binding. If the binding is missing or fails, workspace pages point users to Slack. Billing and ledger history remain available.

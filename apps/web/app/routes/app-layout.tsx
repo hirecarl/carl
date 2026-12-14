@@ -1,4 +1,5 @@
 import {
+  Activity,
   Brain,
   CalendarClock,
   ChartColumn,
@@ -58,6 +59,7 @@ const groups = [
   {
     label: "Work",
     pages: [
+      ["Activity", "/app/activity", Activity],
       ["Connections", "/app/connections", Plug],
       ["Scheduled tasks", "/app/schedules", CalendarClock],
       ["Memory", "/app/memory", Brain],

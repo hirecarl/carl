@@ -160,6 +160,7 @@ async function fixture(name: string, funded = true) {
     team,
     workspace,
     queue,
+    activity: () => workspace.dashboardActivity({ ...scope, memberId: creator }),
     list: () =>
       workspace.listWorkspaceSchedules({
         ...scope,
@@ -574,6 +575,12 @@ it.each([true, false])(
       ({ kind }) => kind === "reserve" || kind === "settle",
     );
     const task = `schedule:${saved.id}:${String(saved.nextFireAt)}`;
+    await vi.waitFor(async () => {
+      expect(await f.activity()).toMatchObject([
+        { taskId: task, kind: "schedule", status: "done", link: permalink, prompt: saved.prompt },
+      ]);
+    });
+    expect(slackCalls.filter(({ method }) => method === "chat.getPermalink")).toHaveLength(1);
     expect(entries).toMatchObject([
       { kind: "reserve", memberId: creator, taskId: task },
       { kind: "settle", memberId: creator, taskId: task },
@@ -831,6 +838,10 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
       : [],
   );
   expect(charged).toEqual([creator]);
+  await vi.waitFor(async () => {
+    expect(await f.activity()).toMatchObject([{ kind: "test", status: "done", link: permalink }]);
+  });
+  expect(slackCalls.filter(({ method }) => method === "chat.getPermalink")).toHaveLength(1);
 
   await post(f.team, { text: `schedule runs ${saved.id}`, user: guest });
   expect(latestPost()).toMatch(

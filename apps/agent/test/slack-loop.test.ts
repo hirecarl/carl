@@ -58,6 +58,11 @@ beforeEach(() => {
         if (typeof value !== "string") throw new Error("Expected a Slack form field");
         body.append(key, value);
       }
+      if (method === "chat.getPermalink")
+        return HttpResponse.json({
+          ok: true,
+          permalink: "https://example.slack.com/archives/thread",
+        });
       requests.push({ method, body });
       if (method === "conversations.history") {
         return HttpResponse.json({
@@ -211,6 +216,21 @@ async function observeThread(
     });
   });
   return { requests, model, runs: () => runs };
+}
+
+async function activityRows(team: WorkspaceId) {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  return runInDurableObject(stub, (_agent, { storage }) =>
+    storage.sql.exec("SELECT * FROM activity").toArray(),
+  );
+}
+
+async function expectActivity(job: MessageJob, status: string) {
+  return vi.waitFor(async () => {
+    const rows = await activityRows(job.message.workspaceId);
+    expect(rows).toMatchObject([{ task_id: job.eventId, kind: "message", status }]);
+    return rows;
+  });
 }
 
 it("falls back to a plain reply when MCP selection throws", async () => {
@@ -567,6 +587,7 @@ it("stops a running reply from Slack, settles what it used and ignores a late st
   await vi.waitFor(() => {
     expect(observed.model.doStreamCalls).toHaveLength(1);
   });
+  await expectActivity(job, "running");
   const stop = {
     type: "agent_session_stopped",
     user: member,
@@ -596,6 +617,7 @@ it("stops a running reply from Slack, settles what it used and ignores a late st
   const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
   expect(await thread.stop(job.message)).toBe(false);
   expect((await inspectLedger(job.message.workspaceId)).rows).toHaveLength(2);
+  await expectActivity(job, "stopped");
 });
 
 it("verifies the raw interactivity payload without enqueueing it", async () => {
@@ -700,6 +722,26 @@ it("streams three deltas to Slack and settles the workspace ledger", async () =>
   expect(settle?.amount_micro_usd).toBe(58);
   expect(settle?.amount_micro_usd).toBeLessThanOrEqual(reserve?.amount_micro_usd ?? 0);
   expect(total).toBe(settle?.amount_micro_usd);
+  const activity = await expectActivity(job, "done");
+  expect(activity).toEqual([
+    {
+      task_id: job.eventId,
+      member_id: member,
+      org_id: null,
+      kind: "message",
+      schedule_id: null,
+      channel_id: job.message.channelId,
+      link: "https://example.slack.com/archives/thread",
+      status: "done",
+      tool: null,
+      connection: null,
+      started_at: activity[0]?.started_at,
+      updated_at: activity[0]?.updated_at,
+    },
+  ]);
+  expect(activity[0]?.started_at).toEqual(expect.any(Number));
+  expect(activity[0]?.updated_at).toEqual(expect.any(Number));
+  expect(JSON.stringify(activity)).not.toContain(job.message.text);
 });
 
 it("answers untagged follow-ups only after Carl joins the thread", async () => {
@@ -886,6 +928,7 @@ it("posts a limit message without calling the model or reserving again at the ca
   ]);
   expect(thread[3]?.body.get("text")).toBe("This workspace has reached its monthly spend limit.");
   expect(await inspectLedger(team)).toEqual(before);
+  await expectActivity(job, "limited");
 });
 
 it("answers `usage` privately without calling the model", async () => {
@@ -906,6 +949,7 @@ it("answers `usage` privately without calling the model", async () => {
   expect(requests[3]?.body.get("text")).not.toContain("Workspace this month");
   expect(requests[4]?.body.get("text")).toBe("I sent you a direct message.");
   expect(await inspectLedger(job.message.workspaceId)).toEqual({ rows: [], total: 0 });
+  expect(await activityRows(job.message.workspaceId)).toEqual([]);
 });
 
 it("releases a failed run and reports the error once across Queue retries", async () => {
@@ -920,6 +964,41 @@ it("releases a failed run and reports the error once across Queue retries", asyn
   const { rows, total } = await inspectLedger(job.message.workspaceId);
   expect(rows.map(({ kind }) => kind)).toEqual(["reserve", "release"]);
   expect(total).toBe(0);
+  await expectActivity(job, "failed");
+});
+
+it.each(["usage", "memory", "schedules", "connections"])(
+  "leaves %s commands out of Activity",
+  async (text) => {
+    const ingested = await ingest(`T_activity_${text}`, `Ev_activity_${text}`);
+    const job = messageJob.parse({ ...ingested, message: { ...ingested.message, text } });
+    const { model } = await observeThread(job);
+    await deliver(job);
+    expect(model.doStreamCalls).toHaveLength(0);
+    expect(await activityRows(job.message.workspaceId)).toEqual([]);
+  },
+);
+
+it("finishes the Slack task when activity recording fails", async () => {
+  const job = await ingest("T_activity_failure", "Ev_activity_failure");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(`CREATE TRIGGER activity_fixture_failure BEFORE INSERT ON activity
+      BEGIN SELECT RAISE(ABORT, 'activity-fixture-private-error'); END`);
+  });
+  const { model } = await observeThread(job);
+  const warning = vi.spyOn(console, "log");
+  try {
+    await deliver(job);
+    await vi.waitFor(() => {
+      expect(JSON.stringify(warning.mock.calls)).toContain("activity.failed");
+    });
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(requests.some(({ method }) => method === "chat.stopStream")).toBe(true);
+    expect(JSON.stringify(warning.mock.calls)).not.toContain("activity-fixture-private-error");
+  } finally {
+    warning.mockRestore();
+  }
 });
 
 it("schedules cleanup and allows a claim to be reused after 24 hours", async () => {

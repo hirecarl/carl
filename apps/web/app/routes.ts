@@ -20,6 +20,7 @@ export default [
   layout("routes/app-layout.tsx", [
     route("app", "routes/dashboard.tsx"),
     route("app/usage", "routes/usage.tsx"),
+    route("app/activity", "routes/activity.tsx"),
     route("app/connections", "routes/connections.tsx"),
     route("app/connections/:id", "routes/connection.tsx"),
     route("app/schedules", "routes/schedules.tsx"),

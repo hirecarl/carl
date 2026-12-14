@@ -1,4 +1,4 @@
-import { memberId, orgId, workspaceId } from "@carl/core";
+import { memberId, orgId, taskId, workspaceId } from "@carl/core";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
@@ -188,6 +188,68 @@ hosted("serves only the workspace's own organization", async () => {
     api().list({ workspaceId: "T_WEB_MISSING", memberId: installer, orgId: "web-other" }),
   ).resolves.toEqual({ role: "ineligible", connections: [], notSetUp: [] });
 });
+
+hosted(
+  "returns only the caller's Activity, even for admins, and checks Slack membership",
+  async () => {
+    const { team, org } = await install("activity");
+    slackTeam = team;
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+    const scope = { workspaceId: team, orgId: org };
+    const member = memberId.parse("U_WEB_MEMBER");
+    const other = memberId.parse("U_OTHER");
+    const caller = { ...scope, memberId: member };
+    const prompt = `${"Review the weekly report. ".repeat(5)}Private detail`;
+    const created = await api().createSchedule({
+      ...caller,
+      task: { prompt, days: [1], time: "09:00" },
+    });
+    if (!created.created) throw new Error("Expected a schedule");
+    const scheduleId = created.created;
+    const seed = (id: string, owner = member, account = org) =>
+      workspace.recordActivity({
+        ...scope,
+        orgId: account,
+        memberId: owner,
+        taskId: taskId.parse(id),
+        at: Date.now(),
+        event: "start",
+        kind: "schedule",
+        scheduleId,
+        channelId: "D_PRIVATE",
+      });
+    await seed("own");
+    await seed("other", other);
+    await seed("admin", installer);
+    await seed("foreign", member, orgId.parse("another-org"));
+    const result = await api().activity(caller);
+    expect(result).toMatchObject({
+      role: "member",
+      rows: [{ taskId: "own", prompt: `${prompt.slice(0, 119)}…` }],
+    });
+    for (const [memberId, role, taskId] of [
+      [other, "member", "other"],
+      [installer, "admin", "admin"],
+    ] as const) {
+      await expect(api().activity({ ...scope, memberId })).resolves.toMatchObject({
+        role,
+        rows: [{ taskId, prompt: undefined }],
+      });
+    }
+    for (const memberId of ["U_GUEST", "U_FOREIGN"])
+      await expect(api().activity({ ...scope, memberId })).resolves.toEqual({ role: "ineligible" });
+    await expect(api().activity({ ...caller, orgId: "another-org" })).resolves.toEqual({
+      role: "ineligible",
+    });
+    await api().changeSchedule({
+      ...caller,
+      action: { scheduleId, action: "delete" },
+    });
+    await expect(api().activity(caller)).resolves.toMatchObject({
+      rows: [{ taskId: "own", prompt: undefined }],
+    });
+  },
+);
 
 async function startTavily(caller: Parameters<ConnectionsApi["list"]>[0], personal = false) {
   const started = await api().run({

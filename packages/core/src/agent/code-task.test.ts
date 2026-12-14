@@ -117,7 +117,7 @@ it.each(["missing", "reported", "unpriced"])(
         throw new Error("Invalid provider usage");
       });
     }
-    await expect(runCodeTask(task, deps)).resolves.toBeUndefined();
+    await expect(runCodeTask(task, deps)).resolves.toEqual({ outcome: "failed" });
     // A stream that failed before any output or usage was never billed, so the hold is released.
     if (usageState === "missing") {
       expect(deps.billing.release).toHaveBeenCalledWith(modelHold);
@@ -170,7 +170,7 @@ it("settles the full hold when the task aborts during a provider request", async
   });
   const deps = setup(model);
   try {
-    await expect(runCodeTask(task, deps)).resolves.toBeUndefined();
+    await expect(runCodeTask(task, deps)).resolves.toEqual({ outcome: "failed" });
     expect(deps.billing.release).not.toHaveBeenCalled();
     expect(deps.billing.settle).toHaveBeenCalledWith(modelHold, 30, undefined);
     expect(deps.chat.updateMessage).toHaveBeenLastCalledWith(
@@ -215,7 +215,7 @@ it("stops a pending test re-run at the task deadline", async () => {
     return new Promise(() => undefined);
   });
   try {
-    await expect(runCodeTask(task, deps)).resolves.toBeUndefined();
+    await expect(runCodeTask(task, deps)).resolves.toEqual({ outcome: "failed" });
     expect(workspace.run).toHaveBeenCalledOnce();
     expect(workspace.changedFiles).not.toHaveBeenCalled();
     expect(workspace.destroy).toHaveBeenCalledOnce();
@@ -271,7 +271,7 @@ it("says Carl is busy and releases the sandbox hold when no coding server is fre
   const deps = setup(model);
   const workspace = deps.workspace();
   workspace.start.mockRejectedValueOnce(new ProviderBusyError());
-  await expect(runCodeTask(task, deps)).resolves.toBeUndefined();
+  await expect(runCodeTask(task, deps)).resolves.toEqual({ outcome: "failed" });
   expect(deps.billing.release).toHaveBeenCalledExactlyOnceWith(reservationId.parse("sandbox-hold"));
   expect(deps.billing.settle).not.toHaveBeenCalled();
   expect(model.doStreamCalls).toHaveLength(0);

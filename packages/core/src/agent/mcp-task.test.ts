@@ -214,7 +214,7 @@ it("stops before the model when the workspace runs out of credits", async () => 
   const { deps, reply, model } = fixture(() => callTool(`${linear}/list_issues`));
   deps.billing.reserve.mockRejectedValue(new InsufficientFundsError());
   await expect(runMcpTask(task, deps)).resolves.toEqual({
-    outcome: { outcome: "done" },
+    outcome: { outcome: "limit", message: "This workspace is out of credits." },
     reconnect: [],
   });
   expect(model.doStreamCalls).toHaveLength(0);

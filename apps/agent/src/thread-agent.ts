@@ -52,11 +52,12 @@ import { memoryCommand } from "./memory-commands.js";
 import { carlPaused, pausedMessage } from "./pause.js";
 import { scheduleCommand } from "./schedule-commands.js";
 import type { ScheduleLookup, ScheduleRecord, ScheduleTestReport } from "./schedule-records.js";
-import { meterRun, threadLink } from "./schedule-report.js";
+import { meterRun } from "./schedule-report.js";
 import { shortSlackPrompt } from "./slack-text.js";
 import { instructionsCommand } from "./instructions-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
+import { ThreadActivity, taskLink } from "./thread-activity.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import { wireThread } from "./wiring/thread.js";
 
@@ -75,6 +76,7 @@ interface TaskOptions {
   readonly route?:
     { readonly connectionIds: readonly string[]; readonly actor: McpActor } | undefined;
   readonly scheduleId?: string | undefined;
+  readonly permalink?: () => Promise<string | null>;
 }
 
 /** What an approval request needs from the task that asked. */
@@ -117,6 +119,7 @@ async function selectMcpTools({ mcp, deps }: ThreadWiring, request: Selection) {
 export class ThreadAgent extends Agent<Env> {
   private readonly executor = new SerialJobExecutor();
   protected readonly wireTask = wireThread;
+  private readonly activity = new ThreadActivity(this.ctx);
   /** Aborts the run in progress when the member presses Stop in Slack. */
   private running: AbortController | undefined;
   /** Approval requests and the working state of the tasks waiting on them. */
@@ -319,15 +322,17 @@ export class ThreadAgent extends Agent<Env> {
           },
         );
         const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
+        const permalink = taskLink(chat, ref, id);
         started = true;
         const result = await this.executeTask({ ...input, text: prompt }, thread, {
           route,
           scheduleId,
+          permalink,
         });
         const report = {
           ...attempt,
           cost: meter.cost(),
-          permalink: await threadLink(chat, ref, id),
+          permalink: await permalink(),
         };
         if (result.outcome === "limit") {
           try {
@@ -341,7 +346,8 @@ export class ThreadAgent extends Agent<Env> {
         } else {
           // A run waiting for its creator's approval counts as finished.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
-          await workspace.finishScheduleRun({ ...report, outcome: "done", ...waiting });
+          const outcome = result.outcome === "failed" ? "failed" : "done";
+          await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
         }
       } catch (error) {
         const logger = agentLogger();
@@ -408,10 +414,11 @@ export class ThreadAgent extends Agent<Env> {
     };
     const actor = { memberId: creator, orgId: orgId ?? undefined };
     const route = connectionId ? { connectionIds: [connectionId], actor } : undefined;
+    const link = taskLink(chat, ref, id);
     let outcome: ScheduleTestReport["outcome"] = "failed";
     try {
       const result = await this.whileRunning((signal) =>
-        this.executeTask({ ...input, signal }, thread, { route, scheduleId }),
+        this.executeTask({ ...input, signal }, thread, { route, scheduleId, permalink: link }),
       );
       if (result.outcome === "limit") {
         outcome = "limited";
@@ -424,7 +431,7 @@ export class ThreadAgent extends Agent<Env> {
         code: errorCode(error),
       });
     }
-    const permalink = await threadLink(chat, ref, id);
+    const permalink = await link();
     try {
       const report = {
         workspaceId,
@@ -534,13 +541,7 @@ export class ThreadAgent extends Agent<Env> {
     try {
       const { state } = decided;
       if (!state) return;
-      const decision = approve
-        ? await this.approvedCall(decided, state, wiring)
-        : { result: rejectedResult, untrusted: false };
-      // The call threw and the thread was told; there is nothing to resume with.
-      if (!decision) return;
-      const resumed = { ...state, readUntrusted: state.readUntrusted || decision.untrusted };
-      await this.resume(decided, resumed, decision.result, wiring);
+      await this.resume(decided, state, approve, wiring);
     } finally {
       this.approvals.finish(row.id, approve ? "approved" : "rejected");
       await this.clearResults(row.task_id);
@@ -574,6 +575,13 @@ export class ThreadAgent extends Agent<Env> {
       return;
     }
     logger.info("approval.expired", { approvalId: id, taskId: row.task_id });
+    const workspace = () => getAgentByName(this.env.WORKSPACE_AGENT, row.thread.workspaceId);
+    this.activity.record(
+      { id: row.task_id, memberId: row.requester, ref: row.thread },
+      { workspace },
+      row.org_id ?? undefined,
+      { event: "expire" },
+    );
     const wiring = await this.wireTask(this.env, row.thread.workspaceId);
     await this.updateCard(row, wiring, { kind: "expired" });
     const { tool } = describePendingCall(row.call);
@@ -614,9 +622,38 @@ export class ThreadAgent extends Agent<Env> {
   private async resume(
     row: ApprovalRow,
     state: SuspendedTask,
-    result: string,
+    approve: boolean,
     wiring: ThreadWiring,
   ) {
+    const task = { id: row.task_id, ref: row.thread, memberId: row.requester };
+    let running: AbortSignal | undefined;
+    const outcome = await this.activity.track(
+      task,
+      wiring,
+      { event: "resume" },
+      () => running?.aborted === true,
+      async () => {
+        const decision = approve
+          ? await this.approvedCall(row, state, wiring)
+          : { result: rejectedResult, untrusted: false };
+        if (!decision) return { outcome: "failed" };
+        const resumed = { ...state, readUntrusted: state.readUntrusted || decision.untrusted };
+        return this.whileRunning((signal) => {
+          running = signal;
+          return this.continueTask(row, resumed, decision.result, wiring, signal);
+        });
+      },
+    );
+    if (running) await this.sendReceipt(task, outcome, wiring);
+  }
+
+  private continueTask(
+    row: ApprovalRow,
+    state: SuspendedTask,
+    result: string,
+    wiring: ThreadWiring,
+    signal: AbortSignal,
+  ): Promise<TaskOutcome> {
     const { trigger, schedule_id: scheduleId } = row;
     // The stored messages already hold the schedule's notes; the tool to save new ones returns.
     const schedule =
@@ -643,24 +680,22 @@ export class ThreadAgent extends Agent<Env> {
       scheduleId: row.schedule_id ?? undefined,
     };
     const deps = this.taskDeps(wiring, this.approvalsFor(context, wiring));
-    const outcome = await this.whileRunning(async (signal) => {
-      const { mcp } = state;
-      if (state.kind === "mcp" && mcp) {
-        const input = {
-          ...task,
-          signal,
-          text: trigger?.text ?? "",
-          actor: mcp.actor,
-          catalog: mcp.catalog,
-          hint: mcp.hint,
-          privateReply: mcp.privateReply,
-          ...(mcp.connectionIds ? { connectionIds: mcp.connectionIds } : {}),
-        };
-        return this.runMcp(input, wiring, deps);
-      }
-      return runTask({ ...task, signal }, deps);
-    });
-    await this.sendReceipt(task, outcome, wiring);
+    const { mcp } = state;
+    if (state.kind !== "mcp" || !mcp) return runTask({ ...task, signal }, deps);
+    return this.runMcp(
+      {
+        ...task,
+        signal,
+        text: trigger?.text ?? "",
+        actor: mcp.actor,
+        catalog: mcp.catalog,
+        hint: mcp.hint,
+        privateReply: mcp.privateReply,
+        ...(mcp.connectionIds ? { connectionIds: mcp.connectionIds } : {}),
+      },
+      wiring,
+      deps,
+    );
   }
 
   /** A task's dependencies: the thread's wiring, its approvals (none for a test run) and this thread's sandbox. */
@@ -680,9 +715,10 @@ export class ThreadAgent extends Agent<Env> {
   /** Stores the paused task, posts the approval message and arms its 24-hour expiry. */
   private async requestApproval(
     { task, orgId, scheduleId }: ApprovalContext,
-    { chat }: ThreadWiring,
+    wiring: ThreadWiring,
     { call, state }: { readonly call: PendingCall; readonly state: SuspendedTask },
   ) {
+    const { chat } = wiring;
     const { id, expiresAt } = this.approvals.create({
       taskId: task.id,
       requester: task.memberId,
@@ -704,6 +740,24 @@ export class ThreadAgent extends Agent<Env> {
     };
     const posted = await chat.postApprovalCard(task.ref, card, direct ? task.memberId : undefined);
     this.approvals.setCard(id, posted.channelId, posted.ts);
+    const { tool, connection } = describePendingCall(call);
+    const cardLink = taskLink(
+      chat,
+      { ...task.ref, channelId: posted.channelId, threadTs: posted.ts },
+      task.id,
+    );
+    this.activity.record(
+      task,
+      wiring,
+      orgId,
+      {
+        event: "waiting",
+        tool: call.kind === "mcp" ? tool : call.tool,
+        connection: connection ?? null,
+        link: null,
+      },
+      cardLink,
+    );
     agentLogger().info("approval.requested", {
       approvalId: id,
       taskId: task.id,
@@ -793,7 +847,11 @@ export class ThreadAgent extends Agent<Env> {
    * It is never posted in the thread, and a failure to send it never fails the task. Scheduled
    * runs have no member present, so they only appear in the receipts list in App Home.
    */
-  private async sendReceipt(task: TaskInput, outcome: TaskOutcome, wiring: ThreadWiring) {
+  private async sendReceipt(
+    task: Pick<TaskInput, "id" | "ref" | "memberId" | "prompt">,
+    outcome: TaskOutcome,
+    wiring: ThreadWiring,
+  ) {
     if (outcome.outcome === "waiting" || task.prompt !== undefined) return;
     const { ref, memberId, id } = task;
     try {
@@ -811,7 +869,20 @@ export class ThreadAgent extends Agent<Env> {
     wiring: ThreadWiring,
     options: TaskOptions = {},
   ): Promise<TaskOutcome> {
-    const outcome = await this.dispatchTask(task, wiring, options);
+    const { scheduleId, permalink } = options;
+    const outcome = await this.activity.track(
+      task,
+      wiring,
+      {
+        event: "start",
+        kind: task.schedule?.testRun ? "test" : scheduleId ? "schedule" : "message",
+        scheduleId: scheduleId ?? null,
+        channelId: task.ref.channelId,
+      },
+      () => task.signal?.aborted === true,
+      () => this.dispatchTask(task, wiring, options),
+      permalink,
+    );
     await this.sendReceipt(task, outcome, wiring);
     return outcome;
   }

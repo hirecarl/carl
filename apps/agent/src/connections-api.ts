@@ -215,6 +215,13 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     };
   }
 
+  async activity(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    return { role: found.role, rows: await found.stub.dashboardActivity(input) };
+  }
+
   /** What the new-task form needs before the member fills it in. */
   async taskDefaults(raw: Caller) {
     const found = await this.#member(raw);

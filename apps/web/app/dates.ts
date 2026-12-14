@@ -6,6 +6,7 @@ const format = (options: Intl.DateTimeFormatOptions) => {
 
 export const shortDay = format({ month: "short", day: "numeric" });
 export const fullDay = format({ month: "short", day: "numeric", year: "numeric" });
+export const timeOfDay = format({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export const dayAndTime = format({
   month: "short",
   day: "numeric",
