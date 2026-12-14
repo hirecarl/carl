@@ -563,6 +563,16 @@ it("pauses a disconnected schedule and DMs only its creator without invoking the
     `Paused schedule ${job.scheduleId} because its connection \`${connectionId}\` is unavailable.`,
   );
   expect(posts[0]?.body.get("text")).toContain(`@carl schedule resume ${job.scheduleId}`);
+  await vi.waitFor(async () => {
+    const rows = await f.workspace.dashboardActivity({
+      workspaceId: f.team,
+      memberId: creator,
+      orgId: f.org,
+    });
+    expect(rows.filter(({ kind }) => kind === "schedule")).toMatchObject([
+      { taskId: task, status: "failed", link: null },
+    ]);
+  });
 });
 
 it("refuses private Linear in a channel and accepts it in the creator's DM", async () => {

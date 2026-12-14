@@ -52,6 +52,12 @@ export class ThreadActivity {
     this.ctx.waitUntil(write);
   }
 
+  /** Records a task that failed before it had a thread to link to. */
+  recordFailure(task: ActivityTask, wiring: Wiring, start: Start) {
+    this.record(task, wiring, wiring.orgId, start);
+    this.record(task, wiring, wiring.orgId, { event: "finish", status: "failed", link: null });
+  }
+
   async track(
     task: ActivityTask,
     wiring: Wiring,

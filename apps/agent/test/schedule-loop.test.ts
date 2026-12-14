@@ -654,6 +654,27 @@ it("acks a failed run after billing settles and ignores its redelivery", async (
   ).toEqual(["reserve", "settle"]);
 });
 
+it("shows a run as failed in activity when Slack refuses its opening message", async () => {
+  const f = await fixture("no-anchor");
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+  const { model } = await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(key);
+  network.use(
+    http.post("https://slack.com/api/chat.postMessage", () =>
+      HttpResponse.json({ ok: false, error: "not_in_channel" }),
+    ),
+  );
+  await deliver(job, "no-anchor");
+  expect(await runRows(f, key)).toEqual([{ state: "failed", anchor_ts: null, attempts: 1 }]);
+  expect(model.doStreamCalls).toHaveLength(0);
+  await vi.waitFor(async () => {
+    const rows = (await f.activity()).filter(({ kind }) => kind === "schedule");
+    expect(rows).toMatchObject([{ status: "failed", link: null, prompt: saved.prompt }]);
+  });
+});
+
 it("requeues a setup failure before any Slack post or reservation", async () => {
   const f = await fixture("setup-retry");
   const saved = await approve(f, "every weekday at 9 post an update", false);

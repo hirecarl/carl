@@ -117,8 +117,26 @@ it("scopes reads and writes and prevents late changes from reopening a terminal 
     store.record({ ...wait, at: now + 2 });
     store.record({ ...done, event: "resume", at: now + 3 });
     expect(store.list(member, org)[0]).toMatchObject({ status: "done", link: null });
-    store.clear();
+    store.clear(org);
     store.record(requested);
     expect(store.list(member, org)).toEqual([]);
+  });
+});
+
+it("clears only the removed install's tasks when the wipe runs after a reinstall", async () => {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_ACTIVITY_REINSTALL");
+  await runInDurableObject(stub, (agent, { storage }) => {
+    const now = 31 * day;
+    const store = new WorkspaceActivity(agent.sql.bind(agent), storage, () => now);
+    const other = orgId.parse("other-org");
+    const reinstalledAt = now - 50;
+    store.record(start("before", reinstalledAt - 1));
+    store.record(start("after", reinstalledAt));
+    store.record({ ...start("elsewhere", now - 100), orgId: other });
+    store.clear(org, reinstalledAt);
+    store.record(start("late", reinstalledAt - 1));
+    store.record(start("next", now));
+    expect(store.list(member, org).map(({ taskId }) => taskId)).toEqual(["next", "after"]);
+    expect(store.list(member, other).map(({ taskId }) => taskId)).toEqual(["elsewhere"]);
   });
 });

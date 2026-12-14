@@ -612,6 +612,49 @@ hostedIt.each([
   expect(await ledger.balance(org)).toBe(initialBalance);
 });
 
+hostedIt("keeps a reinstall's activity when the old install's wipe is retried", async () => {
+  const team = workspaceId.parse("T_wipe_retry");
+  const org = orgId.parse("wipe-retry");
+  const botToken = await seed(team, org);
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const reinstalledAt = Date.now() - 1_000;
+  const start = (id: string, at: number) =>
+    workspace.recordActivity({
+      workspaceId: team,
+      orgId: org,
+      memberId: member,
+      taskId: taskId.parse(id),
+      at,
+      event: "start",
+      kind: "message",
+      scheduleId: null,
+      channelId: slackMention.event.channel,
+    });
+  await start("Ev_before", reinstalledAt - 1);
+  // The install row goes, but the wipe that should follow never reached the workspace.
+  await installations.remove(team);
+  await installations.link(
+    {
+      teamId: team,
+      orgId: org,
+      botUserId: memberId.parse("U_CARL"),
+      botToken,
+      installerUserId: member,
+    },
+    reinstalledAt,
+  );
+  await start("Ev_after", reinstalledAt + 1);
+  expect(await installations.pendingKnowledgeWipes()).toHaveLength(1);
+  await worker.scheduled(
+    { cron: "*/15 * * * *", scheduledTime: Date.now(), noRetry: () => undefined },
+    env,
+  );
+  expect(await installations.pendingKnowledgeWipes()).toEqual([]);
+  expect(
+    await workspace.dashboardActivity({ workspaceId: team, orgId: org, memberId: member }),
+  ).toMatchObject([{ taskId: "Ev_after" }]);
+});
+
 hostedIt.each([
   ["a user token revocation", { type: "tokens_revoked", tokens: { oauth: ["U_member"] } }, 0],
   ["an uninstall that predates the install", { type: "app_uninstalled" }, Date.now()],

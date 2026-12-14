@@ -780,6 +780,7 @@ export class WorkspaceAgent extends Agent<Env> {
     occurredAt: number,
     org?: OrgId,
     removedGeneration?: string,
+    reinstalledAt?: number,
   ) {
     const knowledge = this.knowledgeFor(workspace);
     const config = agentConfig(this.env);
@@ -788,7 +789,10 @@ export class WorkspaceAgent extends Agent<Env> {
         ? await selfHostGeneration(config.SLACK_BOT_TOKEN)
         : z.string().optional().parse(removedGeneration);
     knowledge.clear(expectedOrgId.parse(org), z.int().nonnegative().parse(occurredAt), generation);
-    this.activity?.clear();
+    this.activity?.clear(
+      expectedOrgId.parse(org),
+      z.int().positive().optional().parse(reinstalledAt),
+    );
     await this.stopIdleKnowledge(knowledge);
   }
 

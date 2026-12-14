@@ -50,6 +50,8 @@ const row = z.object({
   updatedAt: timestamp,
 });
 
+const clearedKey = (org: OrgId | undefined) => `activity:cleared-at:${org ?? ""}`;
+
 export class WorkspaceActivity {
   constructor(
     private readonly sql: Agent<Env>["sql"],
@@ -108,7 +110,7 @@ export class WorkspaceActivity {
     channelId,
     at,
   }: Extract<ActivityChange, { event: "start" }>) {
-    const clearedAt = this.storage.kv.get<number>("activity:cleared-at");
+    const clearedAt = this.storage.kv.get<number>(clearedKey(orgId));
     if ((clearedAt !== undefined && at <= clearedAt) || at <= this.now() - retention) return;
     this.storage.transactionSync(() => {
       this.sql`INSERT INTO activity
@@ -144,10 +146,15 @@ export class WorkspaceActivity {
     this.sql`DELETE FROM activity WHERE started_at <= ${this.now() - retention}`;
   }
 
-  clear() {
+  /**
+   * Deletes a removed install's tasks, and refuses late writes about them. A wipe can be retried
+   * after the workspace reinstalls, so tasks started since `reinstalledAt` stay.
+   */
+  clear(org: OrgId | undefined, reinstalledAt?: number) {
+    const until = reinstalledAt === undefined ? this.now() : reinstalledAt - 1;
     this.storage.transactionSync(() => {
-      this.storage.kv.put("activity:cleared-at", this.now());
-      this.sql`DELETE FROM activity`;
+      this.storage.kv.put(clearedKey(org), until);
+      this.sql`DELETE FROM activity WHERE org_id IS ${org ?? null} AND started_at <= ${until}`;
     });
   }
 }

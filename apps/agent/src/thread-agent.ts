@@ -276,11 +276,20 @@ export class ThreadAgent extends Agent<Env> {
         const { chat, model, maxOutputTokens } = thread;
         const actor = { memberId: creator, orgId: orgId ?? undefined };
         const route = connectionId ? { connectionIds: [connectionId], actor } : undefined;
+        // A run that ends before its task starts still shows in the creator's activity.
+        const failedEarly = () => {
+          this.activity.recordFailure(
+            { id, ref: { workspaceId, channelId, threadTs: "" }, memberId: creator },
+            thread,
+            { event: "start", kind: "schedule", scheduleId, channelId },
+          );
+        };
         if (route && connectionId) {
           // Recheck access as the creator before posting or charging. RPC errors retry the run.
           const selected = await thread.mcp?.tools({ ...route, taskId: id });
           if (!selected?.tools.length || (selected.private && !channelId.startsWith("D"))) {
             started = true;
+            failedEarly();
             agentLogger().warn("schedule.connection.unavailable", {
               workspaceId,
               taskId: id,
@@ -303,10 +312,15 @@ export class ThreadAgent extends Agent<Env> {
         if (threadTs === null) {
           // Slack can post the anchor even if we never receive its timestamp.
           started = true;
-          threadTs = await chat.postMessage(
-            { workspaceId, channelId, threadTs: "" },
-            `Scheduled task ${scheduleId}: ${shortSlackPrompt(prompt)}`,
-          );
+          try {
+            threadTs = await chat.postMessage(
+              { workspaceId, channelId, threadTs: "" },
+              `Scheduled task ${scheduleId}: ${shortSlackPrompt(prompt)}`,
+            );
+          } catch (error) {
+            failedEarly();
+            throw error;
+          }
           await workspace.recordScheduleAnchor({ ...attempt, anchorTs: threadTs });
         }
         const ref = { workspaceId, channelId, threadTs };

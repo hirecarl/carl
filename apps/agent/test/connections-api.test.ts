@@ -219,7 +219,7 @@ hosted(
     const prompt = `${"Review the weekly report. ".repeat(5)}Private detail`;
     const created = await api().createSchedule({
       ...caller,
-      task: { prompt, days: [1], time: "09:00" },
+      task: { prompt, days: [1], time: "09:00", connectionId: null },
     });
     if (!created.created) throw new Error("Expected a schedule");
     const scheduleId = created.created;
