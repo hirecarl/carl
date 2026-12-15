@@ -26,6 +26,7 @@ const logos: Readonly<Record<McpPreset, string>> = {
   miro: "/assets/logos/miro.svg",
   todoist: "/assets/logos/todoist.svg",
   calendly: "/assets/logos/calendly.svg",
+  cloudflare: "/assets/logos/cloudflare.svg",
   "monday-com": "/assets/logos/monday-com.png",
   attio: "/assets/logos/attio.png",
   amplitude: "/assets/logos/amplitude.png",

@@ -232,6 +232,8 @@ function destructive(annotations: string) {
   }
 }
 
+const withoutSlash = (url: URL) => (url.origin + url.pathname).replace(/\/$/, "");
+
 export class WorkspaceMcp {
   private readonly lanes = new Map<string, Promise<void>>();
   private readonly taskRoles = new Map<string, TaskRole>();
@@ -545,20 +547,23 @@ export class WorkspaceMcp {
     let url: URL;
     try {
       url = checkOutboundUrl(candidate, { allowPrivate: this.services.allowPrivate });
-      if (url.search || url.hash)
-        return {
-          text: "Use an endpoint URL without a query or fragment. Enter API keys in the browser.",
-        };
     } catch {
       return { text: `Use a public HTTPS MCP endpoint or one of these presets: ${presetList}.` };
     }
     // The official endpoint and its preset use the same verified policy.
     const matching =
       preset ??
-      mcpPreset.options.find(
-        (name) =>
-          new URL(mcpPresets[name].url).href.replace(/\/$/, "") === url.href.replace(/\/$/, ""),
-      );
+      mcpPreset.options.find((name) => {
+        const endpoint = new URL(mcpPresets[name].url);
+        if (url.search || url.hash) return endpoint.href === url.href;
+        // A bare endpoint also selects a preset whose URL adds a fixed query.
+        return withoutSlash(endpoint) === withoutSlash(url);
+      });
+    // Only a preset's fixed query is allowed. Custom URLs could contain credentials.
+    if (!matching && (url.search || url.hash))
+      return {
+        text: "Use an endpoint URL without a query or fragment. Enter API keys in the browser.",
+      };
     const definition = matching && mcpPresets[matching];
     if (definition && alias)
       return { text: `Use the preset name ${definition.name} for this endpoint.` };

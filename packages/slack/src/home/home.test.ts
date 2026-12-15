@@ -204,7 +204,9 @@ it("lists the presets that aren't connected yet with their connect commands", ()
   expect(text).toContain(
     "Amplitude (`connect amplitude`), Mixpanel (`connect mixpanel`), Supabase",
   );
-  expect(text).toContain("Close (`connect close-crm`), Pipedrive (`connect pipedrive`).");
+  expect(text).toContain(
+    "Close (`connect close-crm`), Pipedrive (`connect pipedrive`), Cloudflare (`connect cloudflare`).",
+  );
   // Each member connects their own personal presets, so those are offered apart.
   expect(text).toContain(
     ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`).",

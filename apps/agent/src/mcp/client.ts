@@ -219,9 +219,16 @@ export class WorkspaceMcpClient {
   /** Caches the server's tool list. Policy is decided on read, in `WorkspaceMcp.toolsFor`. */
   private async cache(row: McpConnection) {
     const tools = this.manager.mcpConnections[row.sdk_server_id]?.tools ?? [];
+    const readOnly = row.preset ? mcpPresets[row.preset].readOnly : undefined;
+    const limit = 500;
+    // Keep curated reads available even when a server publishes thousands of operations.
+    const ordered =
+      readOnly && tools.length > limit
+        ? tools.toSorted((a, b) => Number(readOnly.has(b.name)) - Number(readOnly.has(a.name)))
+        : tools;
     const unique = new Set<string>();
-    const entries = tools
-      .slice(0, 500)
+    const entries = ordered
+      .slice(0, limit)
       .flatMap(({ name, description, inputSchema, annotations }) => {
         if (!name || name.length > 128 || unique.has(name)) return [];
         unique.add(name);
