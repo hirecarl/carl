@@ -74,6 +74,14 @@ function setup(options: { now?: number; deadline?: number; readResult?: boolean 
   return { analysis, sandbox, billing, quote, attachments, run, log };
 }
 
+it("tells the model how to write a PDF report for attachment", () => {
+  const { analysis } = setup();
+  const description = analysis.tools.run_python.description;
+  expect(description).toContain("PDF report");
+  expect(description).toContain("from carl_report import Report");
+  expect(description).toContain("report.save('out/report.pdf')");
+});
+
 it("runs code with content and handle inputs, bills the run and attaches its files", async () => {
   const { sandbox, billing, attachments, run } = setup();
   const result = await run({

@@ -70,6 +70,8 @@ Mention `@Carl` in a Slack thread to ask a question or catch up on the conversat
 
 You can also [schedule a reminder or recurring task](apps/agent/README.md#scheduled-tasks).
 
+With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report with tables and charts. Carl attaches the PDF in the thread.
+
 ## Try it
 
 These are the five [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.

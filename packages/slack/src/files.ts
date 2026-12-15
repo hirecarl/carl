@@ -15,13 +15,13 @@ export function validateFileSize(bytes: Uint8Array): void {
   if (bytes.byteLength > 1024 * 1024) throw new ValidationError("Slack files can be up to 1 MiB.");
 }
 
-async function sendBytes(url: string, bytes: Uint8Array): Promise<void> {
+async function sendBytes(url: string, bytes: Uint8Array, contentType: string): Promise<void> {
   // source: https://docs.slack.dev/messaging/working-with-files/
   // A network failure can leave the upload accepted, so each step runs once.
   try {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { "Content-Type": contentType },
       body: new Uint8Array(bytes),
       redirect: "manual",
     });
@@ -46,7 +46,10 @@ export async function uploadSlackFile(
       () => client.files.getUploadURLExternal({ filename, length: bytes.byteLength }),
       uploadTicket,
     );
-    await sendBytes(upload_url, bytes);
+    const contentType = filename.toLowerCase().endsWith(".pdf")
+      ? "application/pdf"
+      : "application/octet-stream";
+    await sendBytes(upload_url, bytes, contentType);
     // source: https://docs.slack.dev/reference/methods/files.completeUploadExternal/
     await slackCall(
       "files.completeUploadExternal",
