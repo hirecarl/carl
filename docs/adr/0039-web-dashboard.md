@@ -14,6 +14,8 @@ Members can also add weekly schedules on the web, starting from a ready-made pro
 
 Model keys pass through the web Worker in a same-origin POST before the agent checks them with the provider and the WorkspaceAgent seals them for storage. The web and agent Workers keep keys out of logs and responses. Slack uses the same validation and save path.
 
+When channel learning is on, full Slack members signed in to the installed organization can browse and search facts Carl learned from public channels on `/app/memory`. They can open the source message in Slack or ask Carl to forget a fact. Facts members explicitly saved appear in a separate panel.
+
 Billing moves to `/app/billing`. Old payment return links redirect with their query parameters. Usage charts sum settled Carl charges from the D1 ledger over 30 UTC dates. Charges from a workspace's own AI provider stay on the provider's bill.
 
 ## Deployment

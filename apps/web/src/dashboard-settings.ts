@@ -9,12 +9,15 @@ import {
   fullMemberRequired,
 } from "./dashboard-session.js";
 import type { Services } from "./dashboard-session.js";
-import type { Caller, ConnectionsBinding } from "./connections-binding.js";
+import { learnedSearchLimit } from "./connections-binding.js";
+import type { Caller, ConnectionsBinding, LearnedFacts } from "./connections-binding.js";
 import type { MemberRole } from "@carl/core";
 
 const provider = z.enum(["anthropic", "openai", "google", "openrouter"]);
 const confirm = z.literal("yes");
 const amount = z.string().max(24);
+const factId = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive());
+const query = z.string().max(learnedSearchLimit).trim();
 const setting = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("instructions"),
@@ -27,9 +30,11 @@ const setting = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("delete-fact"),
     channelId: z.string().min(1).max(32),
-    id: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive()),
+    id: factId,
     confirm,
   }),
+  z.object({ kind: z.literal("search-learned-facts"), query }),
+  z.object({ kind: z.literal("forget-learned-fact"), id: factId, query, confirm }),
   z.object({
     kind: z.literal("learning"),
     channels: z.array(z.string().max(32)).max(MAX_LEARNING_CHANNELS),
@@ -71,12 +76,15 @@ export async function settingsPage(
   kind?: "channels" | "members",
 ) {
   const data = await loadWorkspaceData(request, services, async (binding, caller) => {
-    const [settings, names] = await Promise.all([
+    const [settings, names, learned] = await Promise.all([
       binding.settings(caller),
       // Without names the page still works, so Slack being slow or busy doesn't hide it.
       kind && agentData(() => binding.directory({ ...caller, kind })),
+      kind === "channels"
+        ? agentData(() => binding.learnedFacts({ ...caller, query: "" }))
+        : undefined,
     ]);
-    return { role: settings.role, settings, names };
+    return { role: settings.role, settings, names, learned };
   });
   if (data instanceof Response) return data;
   const { result, ...scope } = data;
@@ -85,6 +93,7 @@ export async function settingsPage(
     ...scope,
     settings: settings?.role === "ineligible" ? undefined : settings,
     names: result?.names,
+    learned: result?.learned,
   };
 }
 
@@ -97,6 +106,28 @@ export async function schedulesPage(request: Request, services: Services) {
   const schedules = result?.role === "ineligible" ? undefined : result?.schedules;
   const added = new URL(request.url).searchParams.get("added");
   return { ...scope, schedules, added: schedules?.find(({ id }) => id === added) };
+}
+
+interface ActionResult {
+  readonly notice?: string | undefined;
+  readonly search?: { readonly query: string; readonly learned: LearnedFacts } | undefined;
+}
+
+/** A search is answered by the form post itself, so its words stay out of the page URL. */
+async function searchFacts(binding: ConnectionsBinding, caller: Caller, query: string) {
+  const learned = await binding.learnedFacts({ ...caller, query });
+  return learned && { search: { query, learned } };
+}
+
+/** Keeps the member's search on the page, now without the fact. */
+async function forgetFact(
+  binding: ConnectionsBinding,
+  caller: Caller,
+  { id, query }: { readonly id: number; readonly query: string },
+) {
+  const { notice } = await binding.forgetLearnedFact({ ...caller, id });
+  const found = query ? await agentData(() => searchFacts(binding, caller, query)) : undefined;
+  return { notice, ...found };
 }
 
 async function dashboardAction(
@@ -121,7 +152,7 @@ async function dashboardAction(
   if (scope instanceof Response) return scope;
   if (!scope.caller) return { notice: fullMemberRequired };
   const caller = scope.caller;
-  const result = await agentData(() => {
+  const result = await agentData((): Promise<ActionResult | undefined> => {
     if (page === "schedules") {
       const parsed = schedule.safeParse(fields);
       if (!parsed.success)
@@ -131,6 +162,9 @@ async function dashboardAction(
     }
     const parsed = setting.safeParse(fields);
     if (!parsed.success) return Promise.resolve({ notice: "Check the value and try again." });
+    if (parsed.data.kind === "search-learned-facts")
+      return searchFacts(binding, caller, parsed.data.query);
+    if (parsed.data.kind === "forget-learned-fact") return forgetFact(binding, caller, parsed.data);
     // Pass only validated fields, keeping secrets out of loader and action data.
     return binding.changeSettings({ ...caller, action: parsed.data });
   });

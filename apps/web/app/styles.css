@@ -1112,6 +1112,23 @@ input:is([type="checkbox"], [type="radio"]) {
   grid-column: 1 / -1;
 }
 
+.inline-form > .linkbtn {
+  align-self: center;
+}
+
+.learned-fact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  overflow-wrap: anywhere;
+}
+
+.learned-fact > p,
+.learned-fact > form:has(details[open]) {
+  grid-column: 1 / -1;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

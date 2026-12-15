@@ -12,7 +12,13 @@ import { z } from "zod";
 import { deliverIdeas, generateIdeas, muteIdeas } from "./ideas.js";
 import { applyExtraction, forgetFact } from "./knowledge-extraction.js";
 import type { KnowledgeModel } from "./knowledge-model.js";
-import { candidates, channelFacts, digests, knowledgeRecall } from "./knowledge-query.js";
+import {
+  candidates,
+  channelFacts,
+  digests,
+  knowledgeRecall,
+  learnedFacts,
+} from "./knowledge-query.js";
 import { day, extraction, hour, ideaOutput, knowledgeAccount } from "./knowledge-schema.js";
 import { syncKnowledge } from "./knowledge-sync.js";
 import { WorkspaceKnowledge } from "./workspace-knowledge.js";
@@ -271,11 +277,25 @@ export class KnowledgeRuntime {
     return channelFacts(ready, channel);
   }
 
-  async forget(org: OrgId | undefined, channel: string, user: MemberId, id: number) {
+  async browse(org: OrgId, user: MemberId, query: string) {
+    if (!this.options.config.CARL_CHANNEL_LEARNING || !(await this.canRead(org, undefined, user)))
+      return undefined;
     const ready = this.readable(org);
-    return Boolean(
-      ready && (await this.canRead(org, channel, user)) && forgetFact(ready, id, Date.now()),
-    );
+    return ready ? learnedFacts(ready, query) : { facts: [], more: false };
+  }
+
+  async forget(org: OrgId | undefined, channel: string | undefined, user: MemberId, id: number) {
+    const ready = this.readable(org);
+    const generation = ready?.current()?.generation;
+    if (!ready || !(await this.canRead(org, channel, user))) return false;
+    if (ready.current()?.generation !== generation || !forgetFact(ready, id, Date.now()))
+      return false;
+    this.options.logger.info("knowledge.forgotten", {
+      workspaceId: this.options.workspace,
+      memberId: user,
+      factId: id,
+    });
+    return true;
   }
 
   mute(org: OrgId | undefined, channel: string, user: MemberId, muted: boolean) {
@@ -296,7 +316,7 @@ export class KnowledgeRuntime {
 
   private async canRead(
     org: OrgId | undefined,
-    channel: string,
+    channel: string | undefined,
     user?: MemberId,
     internalChannel?: boolean,
   ) {
@@ -307,7 +327,7 @@ export class KnowledgeRuntime {
       if (!install || install.orgId !== org) return false;
       const client = new SlackChannels(install.token);
       if (!(await this.fullMember(client, user))) return false;
-      if (channel.startsWith("D") || internalChannel === true) return true;
+      if (channel === undefined || channel.startsWith("D") || internalChannel === true) return true;
       const info = await client.info(channel);
       return Boolean(info?.is_member && !info.is_ext_shared);
     } catch (error) {
@@ -429,8 +449,11 @@ export const learningChannelsChange = z.object({
   channels: learningChannelIds,
 });
 
+export const learnedFactSearch = z.string().max(200).trim();
+export const learnedFactId = z.int().positive();
+
 export const knowledgeCommandInput = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("list") }),
-  z.object({ kind: z.literal("forget"), id: z.int().positive() }),
+  z.object({ kind: z.literal("forget"), id: learnedFactId }),
   z.object({ kind: z.literal("mute"), muted: z.boolean() }),
 ]);

@@ -28,6 +28,33 @@ const publicEvidence = `JOIN knowledge_evidence e ON e.account = f.account AND e
   JOIN knowledge_cursor c ON c.account = e.account AND c.channel = e.channel AND c.state = 2`;
 const selectFact =
   "SELECT f.id, f.text, f.subject, f.object, MIN(e.permalink) AS permalink, e.channel";
+const learnedFact = fact.pick({ id: true, text: true, permalink: true, channel: true }).extend({
+  observed_at: z.number(),
+});
+const learnedFactLimit = 50;
+
+export function learnedFacts({ sql, account }: KnowledgeStore, query: string) {
+  const words = query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu);
+  if (query && !words) return { facts: [], more: false };
+  const match = [...new Set(words)].map((word) => `"${word}"*`).join(" AND ");
+  const search = match
+    ? `AND f.id IN (SELECT rowid FROM knowledge_fts WHERE account = ? AND knowledge_fts MATCH ?)`
+    : "";
+  const rows = learnedFact.array().parse(
+    sql
+      .exec(
+        `SELECT f.id, f.text, MIN(e.permalink) AS permalink, e.channel, f.observed_at
+    FROM knowledge_fact f ${publicEvidence}
+    WHERE f.account = ? AND f.invalid_at IS NULL AND f.forgotten = 0 ${search}
+    GROUP BY f.id ORDER BY f.observed_at DESC, f.id DESC LIMIT ?`,
+        account,
+        ...(match ? [account, match] : []),
+        learnedFactLimit + 1,
+      )
+      .toArray(),
+  );
+  return { facts: rows.slice(0, learnedFactLimit), more: rows.length > learnedFactLimit };
+}
 
 export function channelFacts({ sql, account }: KnowledgeStore, channel: string) {
   return fact.array().parse(

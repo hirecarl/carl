@@ -12,6 +12,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { z } from "zod";
 import { changeSettings, settingsChange } from "./dashboard-settings.js";
 import { createTask, newTask, taskDefaults } from "./dashboard-tasks.js";
+import { learnedFactId, learnedFactSearch } from "./knowledge-runtime.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
 import { scheduleChange } from "./schedule-records.js";
@@ -26,6 +27,8 @@ const change = caller.extend({ action: settingsChange });
 const schedule = caller.extend({ action: scheduleChange.pick({ scheduleId: true, action: true }) });
 const create = caller.extend({ task: newTask });
 const directory = caller.extend({ kind: z.enum(["channels", "members"]) });
+const learned = caller.extend({ query: learnedFactSearch });
+const forget = caller.extend({ id: learnedFactId });
 type Caller = z.input<typeof caller>;
 
 /** Opening, saving and reloading a page in the same minute asks Slack for the names once. */
@@ -181,6 +184,25 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     }
     const notice = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
     return { notice };
+  }
+
+  async learnedFacts(raw: z.input<typeof learned>) {
+    const input = learned.parse(raw);
+    const found = await this.#member(input);
+    if (!found?.config.CARL_CHANNEL_LEARNING || !found.installed.learningAllowed) return undefined;
+    return found.stub.browseLearnedFacts(found.workspace, input.orgId, input.memberId, input.query);
+  }
+
+  async forgetLearnedFact(raw: z.input<typeof forget>) {
+    const input = forget.safeParse(raw);
+    if (!input.success) return { notice: "Choose a fact to forget." };
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    if (!found.config.CARL_CHANNEL_LEARNING || !found.installed.learningAllowed)
+      return { notice: "Channel learning is off for this workspace." };
+    const { orgId: org, memberId: member, id } = input.data;
+    const forgotten = await found.stub.forgetLearnedFact(found.workspace, org, member, id);
+    return { notice: forgotten ? "Fact forgotten." : "That fact is no longer available." };
   }
 
   async schedules(raw: Caller) {
