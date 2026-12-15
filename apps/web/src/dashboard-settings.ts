@@ -1,4 +1,5 @@
 import { WORKSPACE_INSTRUCTIONS_LIMIT, memberId, workspaceId } from "@carl/core";
+import { MAX_LEARNING_CHANNELS } from "@carl/slack";
 import { z } from "zod";
 import {
   agentData,
@@ -31,10 +32,7 @@ const setting = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("learning"),
-    channels: z
-      .string()
-      .max(4_096)
-      .transform((value) => value.split(/[\s,]+/).filter(Boolean)),
+    channels: z.array(z.string().max(32)).max(MAX_LEARNING_CHANNELS),
   }),
   z.object({ kind: z.literal("default-limit"), amount }),
   z.object({ kind: z.literal("member-limit"), member: memberId, amount }),
@@ -67,13 +65,27 @@ async function loadWorkspaceData<T extends { readonly role: MemberRole }>(
   return { team, result };
 }
 
-export async function settingsPage(request: Request, services: Services) {
-  const data = await loadWorkspaceData(request, services, (binding, caller) =>
-    binding.settings(caller),
-  );
+export async function settingsPage(
+  request: Request,
+  services: Services,
+  kind?: "channels" | "members",
+) {
+  const data = await loadWorkspaceData(request, services, async (binding, caller) => {
+    const [settings, names] = await Promise.all([
+      binding.settings(caller),
+      // Without names the page still works, so Slack being slow or busy doesn't hide it.
+      kind && agentData(() => binding.directory({ ...caller, kind })),
+    ]);
+    return { role: settings.role, settings, names };
+  });
   if (data instanceof Response) return data;
   const { result, ...scope } = data;
-  return { ...scope, settings: result?.role === "ineligible" ? undefined : result };
+  const settings = result?.settings;
+  return {
+    ...scope,
+    settings: settings?.role === "ineligible" ? undefined : settings,
+    names: result?.names,
+  };
 }
 
 export async function schedulesPage(request: Request, services: Services) {
@@ -92,7 +104,13 @@ async function dashboardAction(
 ) {
   if (!dashboardPost(request, services))
     return new Response("Invalid request origin", { status: 403 });
-  const fields = await agentData(async () => Object.fromEntries(await request.formData()));
+  const fields = await agentData(async () => {
+    const form = await request.formData();
+    const all: Record<string, unknown> = Object.fromEntries(form);
+    // The one field with many values.
+    all.channels = form.getAll("channels");
+    return all;
+  });
   const team = workspaceId.safeParse(fields?.team);
   if (!team.success) return { notice: "Choose a Slack workspace." };
   const binding = services.connections;

@@ -1,4 +1,5 @@
-import { Hash } from "lucide-react";
+import { MAX_LEARNING_CHANNELS } from "@carl/slack";
+import type { SlackNames } from "@carl/slack";
 import {
   Confirm,
   Empty,
@@ -11,21 +12,28 @@ import {
   Toast,
   askAdmin,
 } from "../dashboard-ui.js";
+import { NamePicker, NamesUnavailable } from "../name-picker.js";
 import type { Route } from "./+types/memory.js";
 
-export { action, loader } from "../settings-route.js";
+export { action, channelsLoader as loader } from "../settings-route.js";
+
+const unlisted = "Private, shared or archived channel";
 
 type Settings = NonNullable<Route.ComponentProps["loaderData"]["settings"]>;
 
 function Facts({
   memory: { facts, total },
+  names,
   admin,
   team,
 }: {
+  readonly names: SlackNames | undefined;
   readonly memory: Settings["memory"];
   readonly admin: boolean;
   readonly team: string | undefined;
 }) {
+  const channels = new Map(names?.names.map(({ id, name }) => [id, `#${name}`]));
+  const missing = names && !names.partial ? unlisted : "Slack channel";
   return (
     <Panel
       id="saved-facts"
@@ -41,10 +49,10 @@ function Facts({
           {facts.map(({ id, channelId, text }) => (
             <li key={id} className="fact">
               <p>{text}</p>
-              <span className="chip">
-                <Hash size={12} aria-hidden="true" />
-                <span className="sr-only">Channel </span>
-                {channelId}
+              <span className="chip" title={channelId}>
+                {channelId.startsWith("D")
+                  ? "Direct message"
+                  : (channels.get(channelId) ?? missing)}
               </span>
               {admin && (
                 <SettingsForm team={team} kind="delete-fact">
@@ -64,32 +72,44 @@ function Facts({
 }
 
 export default function Memory({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, settings, notice } = loaderData;
-  const channels = settings?.learningChannels?.join("\n");
+  const { team, settings, names, notice } = loaderData;
+  const channels = settings?.learningChannels;
   return (
     <>
       <PageTitle title="Memory">What Carl remembers from your Slack channels.</PageTitle>
       <Notice>{notice}</Notice>
       {settings?.role === "member" && <p className="fine">{askAdmin}</p>}
-      {settings && <Facts memory={settings.memory} admin={settings.role === "admin"} team={team} />}
-      {channels !== undefined && (
+      {settings && (
+        <Facts
+          memory={settings.memory}
+          names={names}
+          admin={settings.role === "admin"}
+          team={team}
+        />
+      )}
+      {channels && (
         <div className="panel">
           <Setting
             id="learning-channels"
             label="Learning channels"
-            help="Public channels Carl may learn from. Enter one Slack channel ID per line, or leave it blank to clear the list."
+            help="Carl joins the channels you tick and learns from them. He also learns from every other public channel he’s in, and unticking one doesn’t make him leave. To stop him learning from a channel, remove him from it in Slack."
           >
-            <SettingsForm key={channels} team={team} kind="learning">
-              <textarea
-                className="field mono"
-                aria-label="Public channel IDs"
-                name="channels"
-                rows={4}
-                placeholder="C07ABC1234"
-                defaultValue={channels}
-              />
-              <SaveButton />
-            </SettingsForm>
+            {names ? (
+              <SettingsForm key={channels.join()} team={team} kind="learning">
+                <NamePicker
+                  field="channels"
+                  label="Learning channels"
+                  prefix="#"
+                  directory={names}
+                  chosen={channels}
+                  unlisted={names.partial ? "Channel not listed here" : unlisted}
+                  max={MAX_LEARNING_CHANNELS}
+                />
+                <SaveButton />
+              </SettingsForm>
+            ) : (
+              <NamesUnavailable />
+            )}
           </Setting>
         </div>
       )}

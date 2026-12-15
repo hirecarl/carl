@@ -1,5 +1,5 @@
 import { formatUsd } from "@carl/core";
-import type { HomeState } from "@carl/slack";
+import type { HomeState, SlackNames } from "@carl/slack";
 import {
   Meter,
   Notice,
@@ -11,9 +11,10 @@ import {
   Toast,
   askAdmin,
 } from "../dashboard-ui.js";
+import { NamePicker, NamesUnavailable } from "../name-picker.js";
 import type { Route } from "./+types/limits.js";
 
-export { action, loader } from "../settings-route.js";
+export { action, membersLoader as loader } from "../settings-route.js";
 
 type Spend = HomeState["spend"];
 type WorkspaceSpend = NonNullable<Spend["workspace"]>;
@@ -41,11 +42,14 @@ function YourSpend({ member }: { readonly member: Spend["member"] }) {
 
 function Overrides({
   overrides,
+  names,
   team,
 }: {
+  readonly names: SlackNames | undefined;
   readonly overrides: WorkspaceSpend["overrides"];
   readonly team: string | undefined;
 }) {
+  const members = new Map(names?.names.map(({ id, name }) => [id, name]));
   return (
     <Panel
       id="member-overrides"
@@ -54,49 +58,54 @@ function Overrides({
     >
       {overrides.length > 0 && (
         <ul className="list">
-          {overrides.map(({ memberId, limit }) => (
-            <li key={memberId} className="item">
-              <span className="chip">{memberId}</span>
-              <span className="item-end">{formatUsd(limit)} a month</span>
-              <SettingsForm team={team} kind="member-limit" className="">
-                <input type="hidden" name="member" value={memberId} />
-                <button className="btn small" type="submit" name="amount" value="none">
-                  Remove<span className="sr-only"> the override for {memberId}</span>
-                </button>
-              </SettingsForm>
-            </li>
-          ))}
+          {overrides.map(({ memberId, limit }) => {
+            const name = members.get(memberId) ?? "Someone no longer listed";
+            return (
+              <li key={memberId} className="item">
+                <span className="item-main" title={memberId}>
+                  {names ? name : "Slack member"}
+                </span>
+                <span className="item-end">{formatUsd(limit)} a month</span>
+                <SettingsForm team={team} kind="member-limit" className="">
+                  <input type="hidden" name="member" value={memberId} />
+                  <button className="btn small" type="submit" name="amount" value="none">
+                    Remove<span className="sr-only"> the override for {name}</span>
+                  </button>
+                </SettingsForm>
+              </li>
+            );
+          })}
         </ul>
       )}
       <div className="panel-body">
-        <SettingsForm team={team} kind="member-limit" className="add-override" once>
-          <label className="labelled">
-            Slack member ID
-            <input className="field" name="member" required placeholder="U07ABC1234" />
-          </label>
-          <label className="labelled">
-            Monthly limit in dollars
-            <input
-              className="field"
-              name="amount"
-              required
-              inputMode="decimal"
-              maxLength={24}
-              placeholder="50"
-            />
-          </label>
-          <SaveButton>Set limit</SaveButton>
-        </SettingsForm>
-        <p className="fine">
-          To find an ID, open the person’s Slack profile, then More, then Copy member ID.
-        </p>
+        {names ? (
+          <SettingsForm team={team} kind="member-limit" className="add-override" once>
+            <NamePicker field="member" label="Choose a person" directory={names} />
+            <div className="form">
+              <label className="labelled">
+                Monthly limit in dollars
+                <input
+                  className="field"
+                  name="amount"
+                  required
+                  inputMode="decimal"
+                  maxLength={24}
+                  placeholder="50"
+                />
+              </label>
+              <SaveButton>Set limit</SaveButton>
+            </div>
+          </SettingsForm>
+        ) : (
+          <NamesUnavailable />
+        )}
       </div>
     </Panel>
   );
 }
 
 export default function Limits({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, settings, notice } = loaderData;
+  const { team, settings, names, notice } = loaderData;
   const member = settings?.spend.member;
   const workspace = settings?.spend.workspace;
   const setting = workspace?.defaultLimit.setting;
@@ -148,7 +157,7 @@ export default function Limits({ loaderData, actionData }: Route.ComponentProps)
               </p>
             </Setting>
           </div>
-          <Overrides overrides={workspace.overrides} team={team} />
+          <Overrides overrides={workspace.overrides} names={names} team={team} />
         </>
       )}
       <Toast result={actionData} />

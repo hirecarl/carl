@@ -1,5 +1,5 @@
 import type { McpPreset, MemberId, MemberRole, OrgId, ToolPolicy, WorkspaceId } from "@carl/core";
-import type { HomeState, KeyProvider } from "@carl/slack";
+import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
 export interface Caller {
@@ -88,6 +88,10 @@ export interface ConnectionsBinding {
     | { readonly kind: "message"; readonly text: string }
   >;
   settings(caller: Caller): Promise<DashboardSettings | { readonly role: "ineligible" }>;
+  /** Undefined when the caller may not see these names. */
+  directory(
+    request: Caller & { readonly kind: "channels" | "members" },
+  ): Promise<SlackNames | undefined>;
   changeSettings(request: Caller & { readonly action: SettingsChange }): Promise<Notice>;
   schedules(
     caller: Caller,

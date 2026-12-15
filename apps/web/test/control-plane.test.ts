@@ -1628,6 +1628,7 @@ function dashboardBinding(): ConnectionsBinding {
     run: () => Promise.resolve({ kind: "message", text: "Unavailable" }),
     detail: () => Promise.resolve({ role: "ineligible" }),
     settings: () => Promise.resolve({ role: "ineligible" }),
+    directory: () => Promise.resolve(undefined),
     changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
     changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
@@ -1663,10 +1664,13 @@ it("posts settings to the binding with the session's Slack identity, then reads 
     if (action.kind === "instructions") instructions = action.text;
     return Promise.resolve({ notice: "Workspace instructions saved." });
   });
+  const directory = vi.fn<ConnectionsBinding["directory"]>(() =>
+    Promise.resolve({ names: [{ id: "CONE", name: "general" }], partial: false }),
+  );
   const services = webServices(
     {
       ...env,
-      CARL_AGENT: { ...dashboardBinding(), settings, changeSettings },
+      CARL_AGENT: { ...dashboardBinding(), settings, changeSettings, directory },
     },
     Date.now,
   );
@@ -1701,6 +1705,26 @@ it("posts settings to the binding with the session's Slack identity, then reads 
   });
   expect(settings).toHaveBeenCalledTimes(1);
   expect(settings).toHaveBeenCalledWith(caller);
+
+  const picked = new FormData();
+  for (const [name, value] of [
+    ["team", fields.team],
+    ["kind", "learning"],
+    ["channels", "CONE"],
+    ["channels", "CTWO"],
+  ] as const)
+    picked.append(name, value);
+  await settingsAction(new Request(url, { method: "POST", headers, body: picked }), services);
+  expect(changeSettings).toHaveBeenLastCalledWith({
+    ...caller,
+    action: { kind: "learning", channels: ["CONE", "CTWO"] },
+  });
+  directory.mockRejectedValueOnce(new Error("Slack is busy"));
+  const withoutNames = await settingsPage(new Request(url, { headers }), services, "channels");
+  expect(withoutNames).toMatchObject({ settings: { role: "admin" }, names: undefined });
+  await expect(
+    settingsPage(new Request(url, { headers }), services, "channels"),
+  ).resolves.toMatchObject({ names: { names: [{ id: "CONE", name: "general" }] } });
 
   const secret = "sk-fixture-web-key-that-must-not-echo";
   changeSettings.mockRejectedValueOnce(new Error(secret));
