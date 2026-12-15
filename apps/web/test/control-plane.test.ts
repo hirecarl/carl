@@ -1,6 +1,6 @@
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
-import { microUsd, orgId } from "@carl/core";
+import { microUsd, orgId, schedulePrompt } from "@carl/core";
 import { createDb } from "@carl/db";
 import {
   signStripeWebhook,
@@ -20,7 +20,9 @@ import { wireWeb } from "../src/index.js";
 import { connectionPage, connectionsAction, connectionsPage } from "../src/connections.js";
 import type { ConnectionsBinding } from "../src/connections-binding.js";
 import { schedulesPage, settingsAction, settingsPage } from "../src/dashboard-settings.js";
+import { newTaskAction, newTaskPage, readyMadePage } from "../src/new-task.js";
 import { appPage, overviewPage, usagePage } from "../src/page-data.js";
+import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
 import { webServices } from "../src/services.js";
 
 const origin = "https://example.test";
@@ -1631,6 +1633,8 @@ function dashboardBinding(): ConnectionsBinding {
     directory: () => Promise.resolve(undefined),
     changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
+    taskDefaults: () => Promise.resolve({ role: "ineligible" }),
+    createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
     changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
   };
 }
@@ -1776,5 +1780,161 @@ it("keeps billing available and shows Slack fallback when the agent is missing o
     await expect(appPage(request("/billing"), services)).resolves.toMatchObject({
       active: { balance: 0 },
     });
+  }
+});
+
+it("sets up a ready-made task with a connected tool, then shows it on the schedules page", async () => {
+  const owner = await signIn("ReadyMade");
+  mockSlackInstall("TREADY", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const linear = { id: "c_aaaaaaaa", name: "Linear", host: "mcp.linear.app", private: false };
+  const list = vi.fn<ConnectionsBinding["list"]>(() =>
+    Promise.resolve({
+      role: "member",
+      connections: [
+        { ...linear, status: "active", preset: "linear" },
+        { ...linear, id: "c_bbbbbbbb", name: "Old Asana", status: "needs_auth", preset: "asana" },
+        { ...linear, id: "c_cccccccc", name: "Our server", status: "active", preset: null },
+      ],
+      notSetUp: ["gmail", "hubspot"],
+    }),
+  );
+  const directory = vi.fn<ConnectionsBinding["directory"]>(() =>
+    Promise.resolve({
+      names: [
+        { id: "CIN", name: "general", joined: true },
+        { id: "COUT", name: "random" },
+        { id: "CNOTTHEIRS", name: "finance", joined: true },
+      ],
+      partial: false,
+    }),
+  );
+  let memberChannels: readonly string[] | undefined = ["CIN", "COUT"];
+  const createSchedule = vi.fn<ConnectionsBinding["createSchedule"]>(() =>
+    Promise.resolve({ created: "abcdef" }),
+  );
+  const services = webServices(
+    {
+      ...env,
+      CARL_AGENT: {
+        ...dashboardBinding(),
+        list,
+        directory,
+        createSchedule,
+        taskDefaults: () =>
+          Promise.resolve({
+            role: "member",
+            tz: "Africa/Lagos",
+            cost: microUsd(50_000),
+            memberChannels,
+          }),
+        schedules: () =>
+          Promise.resolve({
+            role: "member",
+            schedules: [
+              {
+                id: "abcdef",
+                prompt: "Summarize",
+                schedule: "Every Monday at 09:00",
+                tz: "Africa/Lagos",
+                status: "active",
+                nextFireAt: 0,
+                runs: [],
+              },
+            ],
+          }),
+      },
+    },
+    Date.now,
+  );
+  const get = (path: string) =>
+    new Request(`${origin}/app${path}${path.includes("?") ? "&" : "?"}team=TREADY`, {
+      headers: { Cookie: owner.cookie },
+    });
+
+  const gallery = await readyMadePage(get("/schedules/new"), services);
+  if (gallery instanceof Response) throw new Error("Expected tasks");
+  const tasks = new Map(gallery.tasks?.map((task) => [task.id, task]));
+  expect(tasks.get("standup")).toMatchObject({ ready: true, tools: [] });
+  expect(tasks.get("project-update")).toMatchObject({ ready: true });
+  expect(tasks.get("pull-requests")).toMatchObject({ ready: false });
+  // Nobody can connect Gmail here yet, so its task isn't offered.
+  expect(tasks.has("inbox")).toBe(false);
+  expect(tasks.get("sales-pipeline")?.tools.map(({ preset }) => preset)).not.toContain("hubspot");
+
+  await expect(newTaskPage(get("/x"), services, "project-update")).resolves.toMatchObject({
+    tz: "Africa/Lagos",
+    cost: 50_000,
+    connections: [{ id: "c_aaaaaaaa", personal: false }],
+    channels: { names: [{ id: "CIN", name: "general", joined: true }] },
+  });
+  memberChannels = undefined;
+  await expect(newTaskPage(get("/x"), services, "standup")).resolves.toMatchObject({
+    channels: undefined,
+  });
+  memberChannels = ["CIN", "COUT"];
+  await expect(newTaskPage(get("/x"), services, "own")).resolves.toMatchObject({
+    connections: [{ id: "c_aaaaaaaa" }, { id: "c_cccccccc" }],
+  });
+  await expect(newTaskPage(get("/x"), services, "missing")).resolves.toMatchObject({
+    notice: "That task isn’t available. Choose another one.",
+  });
+  directory.mockRejectedValueOnce(new Error("Slack is busy"));
+  await expect(newTaskPage(get("/x"), services, "standup")).resolves.toMatchObject({
+    channels: undefined,
+    task: { id: "standup" },
+  });
+
+  const send = (fields: Record<string, string>, from = origin) =>
+    newTaskAction(
+      new Request(`${origin}/app/schedules/new/project-update`, {
+        method: "POST",
+        headers: { Cookie: owner.cookie, Origin: from },
+        body: new URLSearchParams({
+          team: "TREADY",
+          prompt: " Summarize ",
+          repeat: "weekdays",
+          time: "09:00",
+          connection: "c_aaaaaaaa",
+          to: "channel",
+          channel: "CIN",
+          ...fields,
+        }),
+      }),
+      services,
+    );
+  const saved = await send({});
+  if (!(saved instanceof Response)) throw new Error("Expected a redirect");
+  expect(saved.headers.get("Location")).toBe("/app/schedules?team=TREADY&added=abcdef");
+  const task = { prompt: "Summarize", days: [1, 2, 3, 4, 5], time: "09:00" };
+  expect(createSchedule).toHaveBeenLastCalledWith(
+    expect.objectContaining({ task: { ...task, channelId: "CIN", connectionId: "c_aaaaaaaa" } }),
+  );
+  await send({ to: "me", connection: "" });
+  expect(createSchedule).toHaveBeenLastCalledWith(
+    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: null } }),
+  );
+  await expect(schedulesPage(get("/schedules?added=abcdef"), services)).resolves.toMatchObject({
+    added: { id: "abcdef" },
+  });
+
+  createSchedule.mockClear();
+  for (const bad of [{ prompt: " " }, { repeat: "hourly" }, { time: "9" }, { to: "everyone" }])
+    await expect(send(bad)).resolves.toHaveProperty("notice");
+  expect(await send({}, "https://evil.test")).toMatchObject({ status: 403 });
+  expect(createSchedule).not.toHaveBeenCalled();
+  createSchedule.mockResolvedValueOnce({ notice: "Use `@carl` &amp; retry." });
+  await expect(send({})).resolves.toEqual({ notice: "Use @carl & retry." });
+});
+
+it("keeps every ready-made prompt within the agent's limit and to one tool", () => {
+  expect(new Set(readyMadeTasks.map(({ id }) => id)).size).toBe(readyMadeTasks.length);
+  for (const { prompt, tools, repeat, time } of readyMadeTasks) {
+    expect(schedulePrompt.safeParse(prompt).success).toBe(true);
+    expect(repeats.map(({ value }) => value)).toContain(repeat);
+    expect(time).toMatch(/^\d{2}:\d{2}$/);
+    // A task that only reads says so, because some connections can also make changes.
+    if (tools.length) expect(prompt).toContain("Only read, don’t");
   }
 });

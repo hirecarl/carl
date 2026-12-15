@@ -1,4 +1,12 @@
-import type { McpPreset, MemberId, MemberRole, OrgId, ToolPolicy, WorkspaceId } from "@carl/core";
+import type {
+  McpPreset,
+  MemberId,
+  MemberRole,
+  MicroUsd,
+  OrgId,
+  ToolPolicy,
+  WorkspaceId,
+} from "@carl/core";
 import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
@@ -7,7 +15,7 @@ export interface Caller {
   readonly memberId: MemberId;
   readonly orgId: OrgId;
 }
-interface Connection {
+export interface Connection {
   readonly id: string;
   readonly name: string;
   readonly host: string;
@@ -64,6 +72,16 @@ export interface DashboardSchedule {
   readonly runs: readonly ScheduleRun[];
 }
 
+/** Without a channel, Carl sends the results to the member directly. */
+interface NewTask {
+  readonly prompt: string;
+  readonly days: number[];
+  readonly time: string;
+  readonly channelId?: string | undefined;
+  /** Null for no connection, even if the prompt names one. */
+  readonly connectionId: string | null;
+}
+
 interface Notice {
   readonly notice: string;
 }
@@ -99,6 +117,20 @@ export interface ConnectionsBinding {
     | { readonly role: "ineligible" }
     | { readonly role: "admin" | "member"; readonly schedules: readonly DashboardSchedule[] }
   >;
+  taskDefaults(caller: Caller): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly tz: string;
+        /** The most one run can cost, if the workspace's model has a price. */
+        readonly cost: MicroUsd | undefined;
+        /** IDs of the public channels the member is in, if Slack could list them. */
+        readonly memberChannels: readonly string[] | undefined;
+      }
+  >;
+  createSchedule(
+    request: Caller & { readonly task: NewTask },
+  ): Promise<Notice | { readonly created: string }>;
   changeSchedule(
     request: Caller & {
       readonly action: {

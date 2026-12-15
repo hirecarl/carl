@@ -12,6 +12,7 @@ import {
 } from "./schedule-records.js";
 import type {
   DraftOwner,
+  StoredDraft,
   DraftSchedule,
   ScheduleAnchor,
   ScheduleChange,
@@ -129,6 +130,8 @@ type ConfirmResult =
   | { kind: "missing" }
   | { kind: "elapsed" }
   | { kind: "saved"; schedule: ScheduleRecord; secret: string | undefined };
+type CreateResult = { kind: "elapsed" } | { kind: "saved"; schedule: ScheduleRecord };
+type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
   | { kind: "missing" | "forbidden" | "none" | "webhook only" | "deleted" }
   | { kind: "created"; secret: string; rotated: boolean };
@@ -288,23 +291,52 @@ export class WorkspaceSchedules {
         this.dropDraft(owner);
         return { kind: "elapsed" };
       }
-      let id = newId();
-      while (this.get(id)) id = newId();
-      const timer =
-        next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
-      this.sql`INSERT INTO schedules (
+      const schedule = await this.insert(owner, draft, next, webhook?.hash);
+      this.dropDraft(owner);
+      return { kind: "saved", schedule, secret: webhook?.secret };
+    });
+  }
+
+  /**
+   * Saves a schedule set up on the web, where the form is the preview and there is no draft.
+   * Sending the same form twice finds the first one instead of adding a second.
+   */
+  create(owner: ScheduleOwner, draft: StoredDraft): Promise<CreateResult> {
+    return this.serialize(async () => {
+      const next = nextFire(draft.rule, draft.tz, Date.now());
+      if (next === undefined) return { kind: "elapsed" };
+      const [same] = this.sql`SELECT * FROM schedules WHERE status = 'active'
+        AND creator = ${owner.memberId} AND org_id IS ${draft.orgId}
+        AND channel_id = ${owner.channelId} AND connection_id IS ${draft.connectionId}
+        AND thread_ts IS ${draft.threadTs} AND tz = ${draft.tz}
+        AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)}`.map(decode);
+      if (same) return { kind: "saved", schedule: same };
+      return { kind: "saved", schedule: await this.insert(owner, draft, next) };
+    });
+  }
+
+  private async insert(
+    owner: ScheduleOwner,
+    draft: StoredDraft,
+    next: number | null,
+    webhookHash?: string,
+  ) {
+    const now = Date.now();
+    let id = newId();
+    while (this.get(id)) id = newId();
+    const timer =
+      next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
+    this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, prompt, tz, rule, status,
         next_fire_at, timer_id, created_at, updated_at, webhook_hash
       ) VALUES (
         ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${draft.connectionId},
         ${draft.prompt}, ${draft.tz}, ${JSON.stringify(draft.rule)}, 'active', ${next}, ${timer}, ${now}, ${now},
-        ${webhook?.hash ?? null}
+        ${webhookHash ?? null}
       )`;
-      this.dropDraft(owner);
-      const schedule = this.get(id);
-      if (!schedule) throw new UpstreamError("The saved schedule could not be read");
-      return { kind: "saved", schedule, secret: webhook?.secret };
-    });
+    const schedule = this.get(id);
+    if (!schedule) throw new UpstreamError("The saved schedule could not be read");
+    return schedule;
   }
 
   list({ orgId, channelId, memberId, isAdmin }: ScheduleList) {

@@ -39,6 +39,17 @@ export const draftSchedule = z.object({
 export type DraftSchedule = z.infer<typeof draftSchedule>;
 
 export const storedDraft = draftSchedule.extend({ orgId: orgId.nullable() });
+export type StoredDraft = z.infer<typeof storedDraft>;
+/** A schedule set up on the web. It repeats weekly and starts its own thread for each run. */
+export const newSchedule = scheduleScope.extend({
+  channelId: channel,
+  memberId,
+  prompt: schedulePrompt,
+  rule: scheduleRule,
+  tz: scheduleZone,
+  connectionId: connectionId.nullable(),
+});
+export type NewSchedule = z.infer<typeof newSchedule>;
 export const scheduleRecord = storedDraft.extend({
   id: scheduleId,
   creator: memberId,

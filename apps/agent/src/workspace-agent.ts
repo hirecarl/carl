@@ -73,6 +73,7 @@ import type {
 import {
   draftOwner,
   draftSchedule,
+  newSchedule,
   scheduleAnchor,
   scheduleChange,
   scheduleFinish,
@@ -89,6 +90,7 @@ import {
 import type {
   DraftOwner,
   DraftSchedule,
+  NewSchedule,
   ScheduleAnchor,
   ScheduleChange,
   ScheduleFinish,
@@ -532,6 +534,15 @@ export class WorkspaceAgent extends Agent<Env> {
   confirmScheduleDraft(owner: DraftOwner) {
     const scope = draftOwner.parse(owner);
     return this.schedulesFor(scope.workspaceId).confirmDraft(scope);
+  }
+
+  createSchedule(request: NewSchedule) {
+    const { orgId: org = null, ...parsed } = newSchedule.parse(request);
+    return this.schedulesFor(parsed.workspaceId).create(parsed, {
+      ...parsed,
+      orgId: org,
+      threadTs: null,
+    });
   }
 
   cancelScheduleDraft(owner: DraftOwner) {

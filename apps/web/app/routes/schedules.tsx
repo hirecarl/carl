@@ -1,5 +1,5 @@
 import { formatLocal, formatUsd, microUsd } from "@carl/core";
-import { ChevronRight, Clock, MessageSquareText, Pause, Play, Repeat } from "lucide-react";
+import { ChevronRight, Clock, MessageSquareText, Pause, Play, Plus, Repeat } from "lucide-react";
 import { schedulesAction, schedulesPage } from "../../src/dashboard-settings.js";
 import type { DashboardSchedule } from "../../src/connections-binding.js";
 import { servicesContext } from "../context.js";
@@ -12,6 +12,7 @@ import {
   Panel,
   SettingsForm,
   Toast,
+  WorkspaceLink,
 } from "../dashboard-ui.js";
 import type { Route } from "./+types/schedules.js";
 
@@ -137,24 +138,37 @@ function ScheduleCard({
 }
 
 export default function Schedules({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, schedules, notice } = loaderData;
+  const { team, schedules, added, notice } = loaderData;
   return (
     <>
-      <PageTitle title="Scheduled tasks">Work Carl repeats for you, set up in Slack.</PageTitle>
+      <PageTitle title="Scheduled tasks">Work Carl repeats for you.</PageTitle>
       <Notice>{notice}</Notice>
+      {added && (
+        <Notice>
+          Your task is on.
+          {added.nextFireAt !== null && ` First run ${formatLocal(added.nextFireAt, added.tz)}.`} To
+          see a result sooner, use Run now.
+        </Notice>
+      )}
       {schedules && (
         <>
+          <div>
+            <WorkspaceLink to="/app/schedules/new" team={team} className="btn accent">
+              <Plus size={16} aria-hidden="true" />
+              Add a task
+            </WorkspaceLink>
+          </div>
           {schedules.length ? (
             schedules.map((task) => <ScheduleCard key={task.id} task={task} team={team} />)
           ) : (
             <div className="panel">
-              <Empty>No scheduled tasks yet. Ask Carl for one in Slack.</Empty>
+              <Empty>No scheduled tasks yet. Add one, or ask Carl in Slack.</Empty>
             </div>
           )}
           <p className="hint">
             <MessageSquareText size={16} aria-hidden="true" />
             <span>
-              To add a task, write <code>@Carl every weekday at 9am summarize open issues</code> in
+              You can also write <code>@Carl every weekday at 9am summarize open issues</code> in
               Slack, then confirm in the thread.
             </span>
           </p>

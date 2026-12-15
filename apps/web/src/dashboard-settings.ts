@@ -49,7 +49,7 @@ function workspaceNotice(team?: string) {
   return team ? fullMemberRequired : "Add Carl to Slack to manage a workspace here.";
 }
 
-async function loadWorkspaceData<T extends { readonly role: MemberRole }>(
+export async function loadWorkspaceData<T extends { readonly role: MemberRole }>(
   request: Request,
   services: Services,
   load: (binding: ConnectionsBinding, caller: Caller) => Promise<T>,
@@ -94,7 +94,9 @@ export async function schedulesPage(request: Request, services: Services) {
   );
   if (data instanceof Response) return data;
   const { result, ...scope } = data;
-  return { ...scope, schedules: result?.role === "ineligible" ? undefined : result?.schedules };
+  const schedules = result?.role === "ineligible" ? undefined : result?.schedules;
+  const added = new URL(request.url).searchParams.get("added");
+  return { ...scope, schedules, added: schedules?.find(({ id }) => id === added) };
 }
 
 async function dashboardAction(

@@ -33,7 +33,7 @@ const form = z.discriminatedUnion("intent", [
 ]);
 
 /** Carl's replies are written for Slack. On the web they are plain text. */
-function plainText(slack: string) {
+export function plainText(slack: string) {
   return slack
     .replaceAll("`", "")
     .replaceAll("&lt;", "<")
