@@ -44,7 +44,7 @@ export default defineConfig(
   },
   {
     files: [
-      "apps/agent/src/{spend-notices,workspace-{agent,context,ledger,limits,memory,schedules,settings}}.ts",
+      "apps/agent/src/{spend-notices,workspace-{activity,agent,context,ledger,limits,memory,schedules,settings}}.ts",
       "apps/agent/src/{approvals/store,task-results}.ts",
     ],
     rules: {

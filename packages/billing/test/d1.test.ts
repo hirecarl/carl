@@ -23,6 +23,7 @@ import {
   orgActivity,
   orgLedger,
   orgSpendSinceTopUp,
+  taskCharges,
 } from "../src/index.js";
 import type { StripeTopUp } from "../src/index.js";
 
@@ -64,6 +65,32 @@ function hosted(account: OrgId): HostedBillingGate {
     },
   });
 }
+
+it("sums fee-inclusive settlements only for the selected tasks and organization", async () => {
+  const account = await seed("task-charges", 1_000);
+  const other = await seed("task-charges-other", 1_000);
+  const gate = hosted(account);
+  for (const [billing, amount, kind] of [
+    [gate, 40, "model"],
+    [gate, 20, "tool"],
+    [hosted(other), 60, "model"],
+  ] as const) {
+    const hold = await billing.reserve({ ...request, kind });
+    await billing.settle(hold.id, microUsd(amount));
+  }
+  const openId = taskId.parse("open");
+  await gate.reserve({ ...request, taskId: openId });
+  const ownId = taskId.parse("own-key");
+  const own = await gate.reserve({ ...request, taskId: ownId, maxCost: microUsd(0) });
+  await gate.settle(own.id, microUsd(0));
+  const unrelated = await gate.reserve({ ...request, taskId: taskId.parse("unrelated") });
+  await gate.settle(unrelated.id, microUsd(20));
+  const db = createDb(env.DB);
+  await expect(taskCharges(db, account, [openId, ownId, request.taskId])).resolves.toEqual(
+    new Map([[request.taskId, microUsd(66)]]),
+  );
+  await expect(taskCharges(db, account, [])).resolves.toEqual(new Map());
+});
 
 const webhook = {
   stripe,

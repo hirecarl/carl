@@ -42,7 +42,7 @@ export interface ScheduledRun {
 
 /** `waiting`: the task stopped on an Ask call and resumes when a member decides it. */
 export type TaskOutcome =
-  { outcome: "done" } | { outcome: "limit"; message: string } | { outcome: "waiting" };
+  { outcome: "done" | "failed" } | { outcome: "limit"; message: string } | { outcome: "waiting" };
 
 export interface TaskDependencies extends StoppedBilling {
   /** Pauses a task on an Ask call. Without it, Ask calls are refused. */

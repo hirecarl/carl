@@ -4,10 +4,24 @@ import type {
   MemberRole,
   MicroUsd,
   OrgId,
+  TaskId,
   ToolPolicy,
   WorkspaceId,
 } from "@carl/core";
 import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
+
+export interface ActivityRow {
+  readonly taskId: TaskId;
+  readonly kind: "message" | "schedule" | "test";
+  readonly status: "running" | "waiting" | "done" | "stopped" | "limited" | "failed" | "expired";
+  readonly channelId: string;
+  readonly link: string | null;
+  readonly tool: string | null;
+  readonly connection: string | null;
+  readonly startedAt: number;
+  readonly updatedAt: number;
+  readonly prompt?: string | undefined;
+}
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
 export interface Caller {
@@ -131,6 +145,12 @@ export interface ConnectionsBinding {
   ): Promise<
     | { readonly role: "ineligible" }
     | { readonly role: "admin" | "member"; readonly schedules: readonly DashboardSchedule[] }
+  >;
+  activity(
+    caller: Caller,
+  ): Promise<
+    | { readonly role: "ineligible" }
+    | { readonly role: "admin" | "member"; readonly rows: readonly ActivityRow[] }
   >;
   taskDefaults(caller: Caller): Promise<
     | { readonly role: "ineligible" }

@@ -244,7 +244,7 @@ export async function runMcpTask(
     .join("\n");
 
   let answer: string | undefined;
-  let scheduledLimit: string | undefined;
+  let outcome: TaskOutcome = { outcome: "done" };
   try {
     signal.throwIfAborted();
     if (!catalog.length) throw new ValidationError("No connections are available for this task.");
@@ -315,7 +315,8 @@ export async function runMcpTask(
     }
   } catch (error) {
     const message = stop?.aborted ? undefined : limitMessage(error, deps.topUpUrl);
-    if (task.prompt !== undefined) scheduledLimit = message;
+    if (message) outcome = { outcome: "limit", message };
+    else if (!stop?.aborted) outcome = { outcome: "failed" };
     answer =
       (stop?.aborted ? stoppedMessage : message) ??
       (expired()
@@ -326,8 +327,7 @@ export async function runMcpTask(
     logger.warn("mcp.task.stopped", { taskId: id, ...upstreamFields(error) });
   }
   try {
-    if (scheduledLimit !== undefined)
-      return { outcome: { outcome: "limit", message: scheduledLimit }, reconnect: [] };
+    if (outcome.outcome === "limit" && task.prompt !== undefined) return { outcome, reconnect: [] };
     if (answer === undefined) {
       logger.info("approval.waiting", { taskId: id, tool: gate.pending?.tool });
       return { outcome: { outcome: "waiting" }, reconnect: [...reconnect] };
@@ -351,5 +351,5 @@ export async function runMcpTask(
     await analysis.dispose();
     if (!task.privateReply) await chat.setStatus(ref, "");
   }
-  return { outcome: { outcome: "done" }, reconnect: [...reconnect] };
+  return { outcome, reconnect: [...reconnect] };
 }

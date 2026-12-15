@@ -7,3 +7,5 @@ For channel learning, Carl sends short batches of public messages to the configu
 Carl uses Slack data to provide these features to the workspace that authorized them. Carl does not train models on Slack data. Self-hosters choose their provider and deployment region. Hosted operators must disclose the provider, retention, and data residency of the route they deploy and use a route with no training or retention of Slack prompts.
 
 Carl deletes channel knowledge when Slack reports an uninstall or bot token revocation. Billing records keep usage and charge metadata.
+
+Carl keeps a 30-day list of when and where each member asked him for something, without the message text, and deletes the list on uninstall.

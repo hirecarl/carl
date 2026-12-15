@@ -117,6 +117,8 @@ import { carlPaused } from "./pause.js";
 import { bedrockCredentials } from "./wiring/model.js";
 import { generationId, lookupGeneration } from "./wiring/openrouter-stopped.js";
 import type { BillingAccount, WorkspaceBilling } from "./wiring/workspace.js";
+import { WorkspaceActivity, activityChange, activityScope } from "./workspace-activity.js";
+import type { ActivityChange } from "./workspace-activity.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
 import {
@@ -190,6 +192,7 @@ export class WorkspaceAgent extends Agent<Env> {
   private memory?: WorkspaceMemory;
   private knowledge?: KnowledgeRuntime;
   private viewed?: WorkspaceContext;
+  private activity?: WorkspaceActivity;
   private schedules?: WorkspaceSchedules;
   private integrations?: WorkspaceMcp;
   private mcpState?: {
@@ -215,6 +218,7 @@ export class WorkspaceAgent extends Agent<Env> {
     const memory = new WorkspaceMemory(this.sql.bind(this));
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
+    this.activity = new WorkspaceActivity(this.sql.bind(this), this.ctx.storage);
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), account, {
       logger,
       arm: async (payload) =>
@@ -521,6 +525,7 @@ export class WorkspaceAgent extends Agent<Env> {
     const now = Date.now();
     this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - claimTtlMs}`;
     this.viewed?.cleanup();
+    this.activity?.cleanup();
     return this.schedulesFor().cleanup(now);
   }
 
@@ -580,6 +585,30 @@ export class WorkspaceAgent extends Agent<Env> {
           permalink: own ? permalink : null,
         })),
       };
+    });
+  }
+
+  recordActivity(raw: ActivityChange) {
+    const change = activityChange.parse(raw);
+    if (change.workspaceId !== this.name)
+      throw new ValidationError("Activity workspace does not match this agent");
+    this.activity?.record(change);
+  }
+
+  dashboardActivity(raw: z.input<typeof activityScope>) {
+    const { workspaceId, memberId, orgId } = activityScope.parse(raw);
+    const schedules = this.schedulesFor(workspaceId);
+    return (this.activity?.list(memberId, orgId) ?? []).map(({ scheduleId, ...row }) => {
+      const schedule =
+        row.kind === "schedule" && scheduleId ? schedules.get(scheduleId) : undefined;
+      const prompt =
+        schedule &&
+        schedule.status !== "deleted" &&
+        schedule.creator === memberId &&
+        schedule.orgId === (orgId ?? null)
+          ? shortSchedulePrompt(schedule.prompt)
+          : undefined;
+      return { ...row, prompt };
     });
   }
 
@@ -751,6 +780,7 @@ export class WorkspaceAgent extends Agent<Env> {
     occurredAt: number,
     org?: OrgId,
     removedGeneration?: string,
+    reinstalledAt?: number,
   ) {
     const knowledge = this.knowledgeFor(workspace);
     const config = agentConfig(this.env);
@@ -759,6 +789,10 @@ export class WorkspaceAgent extends Agent<Env> {
         ? await selfHostGeneration(config.SLACK_BOT_TOKEN)
         : z.string().optional().parse(removedGeneration);
     knowledge.clear(expectedOrgId.parse(org), z.int().nonnegative().parse(occurredAt), generation);
+    this.activity?.clear(
+      expectedOrgId.parse(org),
+      z.int().positive().optional().parse(reinstalledAt),
+    );
     await this.stopIdleKnowledge(knowledge);
   }
 

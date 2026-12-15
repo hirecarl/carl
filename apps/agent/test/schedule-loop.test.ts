@@ -160,6 +160,7 @@ async function fixture(name: string, funded = true) {
     team,
     workspace,
     queue,
+    activity: () => workspace.dashboardActivity({ ...scope, memberId: creator }),
     list: () =>
       workspace.listWorkspaceSchedules({
         ...scope,
@@ -574,6 +575,12 @@ it.each([true, false])(
       ({ kind }) => kind === "reserve" || kind === "settle",
     );
     const task = `schedule:${saved.id}:${String(saved.nextFireAt)}`;
+    await vi.waitFor(async () => {
+      expect(await f.activity()).toMatchObject([
+        { taskId: task, kind: "schedule", status: "done", link: permalink, prompt: saved.prompt },
+      ]);
+    });
+    expect(slackCalls.filter(({ method }) => method === "chat.getPermalink")).toHaveLength(1);
     expect(entries).toMatchObject([
       { kind: "reserve", memberId: creator, taskId: task },
       { kind: "settle", memberId: creator, taskId: task },
@@ -645,6 +652,27 @@ it("acks a failed run after billing settles and ignores its redelivery", async (
       "taskId" in entry && entry.taskId === task ? [entry.kind] : [],
     ),
   ).toEqual(["reserve", "settle"]);
+});
+
+it("shows a run as failed in activity when Slack refuses its opening message", async () => {
+  const f = await fixture("no-anchor");
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+  const { model } = await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(key);
+  network.use(
+    http.post("https://slack.com/api/chat.postMessage", () =>
+      HttpResponse.json({ ok: false, error: "not_in_channel" }),
+    ),
+  );
+  await deliver(job, "no-anchor");
+  expect(await runRows(f, key)).toEqual([{ state: "failed", anchor_ts: null, attempts: 1 }]);
+  expect(model.doStreamCalls).toHaveLength(0);
+  await vi.waitFor(async () => {
+    const rows = (await f.activity()).filter(({ kind }) => kind === "schedule");
+    expect(rows).toMatchObject([{ status: "failed", link: null, prompt: saved.prompt }]);
+  });
 });
 
 it("requeues a setup failure before any Slack post or reservation", async () => {
@@ -831,6 +859,10 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
       : [],
   );
   expect(charged).toEqual([creator]);
+  await vi.waitFor(async () => {
+    expect(await f.activity()).toMatchObject([{ kind: "test", status: "done", link: permalink }]);
+  });
+  expect(slackCalls.filter(({ method }) => method === "chat.getPermalink")).toHaveLength(1);
 
   await post(f.team, { text: `schedule runs ${saved.id}`, user: guest });
   expect(latestPost()).toMatch(

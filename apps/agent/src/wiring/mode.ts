@@ -88,7 +88,9 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
       },
       async removeInstallation(team, occurredAt) {
         const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
-        await workspace.clearKnowledge(team, occurredAt);
+        // Slack's event times are whole seconds. Anything later belongs to a new install.
+        const since = occurredAt + 1_000;
+        await workspace.clearKnowledge(team, occurredAt, undefined, undefined, since);
       },
       models: (fetcher, stored = {}) => new ByokModelKeyProvider(keys, stored, fetcher),
       billing: (services) => selfHostBilling(config.MONTHLY_CAP_USD, services),
@@ -111,7 +113,16 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
     const workspace = await getAgentByName(env.WORKSPACE_AGENT, wipe.teamId);
     const generation =
       wipe.consentedAt === null ? undefined : `${wipe.orgId}:${String(wipe.consentedAt)}`;
-    await workspace.clearKnowledge(wipe.teamId, wipe.installedAt, wipe.orgId, generation);
+    // A retried wipe can run after the same organization reinstalled Carl.
+    const current = await store.find(wipe.teamId);
+    const reinstalledAt = current?.orgId === wipe.orgId ? current.installedAt : undefined;
+    await workspace.clearKnowledge(
+      wipe.teamId,
+      wipe.installedAt,
+      wipe.orgId,
+      generation,
+      reinstalledAt,
+    );
     await store.completeKnowledgeWipe(wipe);
     return workspace;
   }

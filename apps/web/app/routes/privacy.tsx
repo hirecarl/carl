@@ -52,7 +52,9 @@ export default function Privacy() {
           <strong>Messages Carl is asked to work on.</strong> When someone mentions Carl, messages
           him directly, or uses him in a channel he has been added to, Carl reads that conversation
           from Slack to answer. We don’t store message content after the task finishes. Carl reads
-          the thread from Slack again on the next request.
+          the thread from Slack again on the next request. Carl keeps a 30-day list of when and
+          where each member asked him for something, without the message text, and deletes the list
+          on uninstall.
         </li>
         <li>
           <strong>Channel knowledge (only if the installer allows it).</strong> Carl can learn from

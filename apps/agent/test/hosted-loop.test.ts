@@ -120,6 +120,12 @@ beforeEach(() => {
       if (method === "chat.startStream" || method === "chat.postMessage") {
         return HttpResponse.json({ ok: true, ts: "1700000000.000002" });
       }
+      if (method === "chat.getPermalink") {
+        return HttpResponse.json({
+          ok: true,
+          permalink: "https://example.slack.com/archives/task",
+        });
+      }
       return HttpResponse.json({ ok: true });
     }),
     http.post(
@@ -247,7 +253,11 @@ hostedIt("streams with team A's token and charges its org without changing org B
 
   await mention(teamA, "Ev_hosted_paid");
   expect(modelCalls).toBe(1);
-  expect(requests.map(({ method }) => method)).toEqual([
+  await vi.waitFor(() => {
+    expect(requests.filter(({ method }) => method === "chat.getPermalink")).toHaveLength(1);
+  });
+  const reply = requests.filter(({ method }) => method !== "chat.getPermalink");
+  expect(reply.map(({ method }) => method)).toEqual([
     "users.info",
     "assistant.threads.setStatus",
     "conversations.history",
@@ -258,7 +268,7 @@ hostedIt("streams with team A's token and charges its org without changing org B
   ]);
   expect(requests.every(({ authorization }) => authorization === `Bearer ${tokenA}`)).toBe(true);
   // The receipt goes to the member who asked, as an ephemeral message in the thread.
-  const receipt = requests.at(-1)?.body;
+  const receipt = reply.at(-1)?.body;
   expect(receipt?.get("user")).toBe(member);
   expect(receipt?.get("text")).toBe(
     [
@@ -268,8 +278,8 @@ hostedIt("streams with team A's token and charges its org without changing org B
       "*Total: $0.0001*",
     ].join("\n"),
   );
-  expect(requests[3]?.body.get("recipient_team_id")).toBe(teamA);
-  expect(requests[4]?.body.get("markdown_text")).toBe(answer);
+  expect(reply[3]?.body.get("recipient_team_id")).toBe(teamA);
+  expect(reply[4]?.body.get("markdown_text")).toBe(answer);
 
   const entries = (await ledger.entries(orgA, {})).filter(({ kind }) => kind !== "topup");
   expect(entries).toHaveLength(2);
@@ -557,6 +567,17 @@ hostedIt.each([
   await seed(team, org);
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
   const scope = { workspaceId: team, orgId: org, channelId: slackMention.event.channel };
+  const activity = {
+    ...scope,
+    memberId: member,
+    taskId: taskId.parse("Ev_activity_removal"),
+    at: Date.now(),
+    event: "start",
+    kind: "message",
+    scheduleId: null,
+  } as const;
+  await workspace.recordActivity(activity);
+  expect(await workspace.dashboardActivity(activity)).toHaveLength(1);
   await workspace.changeChannelMemory(
     scope,
     { kind: "save", eventId: "Ev_save_fact", text: "We deploy on Fridays." },
@@ -579,6 +600,8 @@ hostedIt.each([
   const send = await ingest(team, `Ev_${type}`, { type, ...details });
   expect(send).not.toHaveBeenCalled();
   expect(await installations.find(team)).toBeUndefined();
+  await workspace.recordActivity(activity);
+  expect(await workspace.dashboardActivity(activity)).toEqual([]);
   expect(await workspace.listChannelMemory(scope)).toEqual([]);
   expect(await ledger.entries(org, {})).toEqual(before);
   await mention(team, `Ev_${type}_after`);
@@ -587,6 +610,49 @@ hostedIt.each([
 
   await workspace.release(result.reservation.id);
   expect(await ledger.balance(org)).toBe(initialBalance);
+});
+
+hostedIt("keeps a reinstall's activity when the old install's wipe is retried", async () => {
+  const team = workspaceId.parse("T_wipe_retry");
+  const org = orgId.parse("wipe-retry");
+  const botToken = await seed(team, org);
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const reinstalledAt = Date.now() - 1_000;
+  const start = (id: string, at: number) =>
+    workspace.recordActivity({
+      workspaceId: team,
+      orgId: org,
+      memberId: member,
+      taskId: taskId.parse(id),
+      at,
+      event: "start",
+      kind: "message",
+      scheduleId: null,
+      channelId: slackMention.event.channel,
+    });
+  await start("Ev_before", reinstalledAt - 1);
+  // The install row goes, but the wipe that should follow never reached the workspace.
+  await installations.remove(team);
+  await installations.link(
+    {
+      teamId: team,
+      orgId: org,
+      botUserId: memberId.parse("U_CARL"),
+      botToken,
+      installerUserId: member,
+    },
+    reinstalledAt,
+  );
+  await start("Ev_after", reinstalledAt + 1);
+  expect(await installations.pendingKnowledgeWipes()).toHaveLength(1);
+  await worker.scheduled(
+    { cron: "*/15 * * * *", scheduledTime: Date.now(), noRetry: () => undefined },
+    env,
+  );
+  expect(await installations.pendingKnowledgeWipes()).toEqual([]);
+  expect(
+    await workspace.dashboardActivity({ workspaceId: team, orgId: org, memberId: member }),
+  ).toMatchObject([{ taskId: "Ev_after" }]);
 });
 
 hostedIt.each([

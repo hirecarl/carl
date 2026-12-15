@@ -27,6 +27,8 @@ const admin = memberId.parse("U_ADMIN");
 const other = memberId.parse("U_OTHER");
 const channel = "C_APPROVE";
 const threadTs = "300.001";
+const permalink = (channel: string, ts: string) =>
+  `https://example.slack.com/archives/${channel}/p${ts}`;
 const network = setupNetwork();
 const slack: { method: string; fields: Record<string, string> }[] = [];
 const toolCalls: { name: string | undefined; arguments: unknown }[] = [];
@@ -75,6 +77,11 @@ beforeEach(() => {
           });
         case "conversations.open":
           return HttpResponse.json({ ok: true, channel: { id: "D_APPROVER" } });
+        case "chat.getPermalink":
+          return HttpResponse.json({
+            ok: true,
+            permalink: permalink(fields.channel ?? "", fields.message_ts ?? ""),
+          });
         case "conversations.replies":
           return HttpResponse.json({
             ok: true,
@@ -291,6 +298,14 @@ function cardPosts() {
   return sent("chat.postMessage").filter(({ fields }) => fields.blocks !== undefined);
 }
 
+async function expectActivity(team: WorkspaceId, row: object) {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await vi.waitFor(async () => {
+    const activity = await stub.dashboardActivity({ workspaceId: team, memberId: requester });
+    expect(activity).toMatchObject([row]);
+  });
+}
+
 /** Reads a large report (stored as a handle), then asks to run list_reports. */
 async function askForReports(team: WorkspaceId, finalText = "The Q4 report is ready.") {
   const { stub, connectionId } = await connectMetrics(team);
@@ -324,6 +339,12 @@ it("asks before a custom read-only-hinted tool, then runs it once after the requ
   expect(waiting.map(({ kind }) => kind)).toEqual(["reserve", "settle", "reserve", "settle"]);
   // The large result stored before the wait survives it.
   expect(await storedResults(thread)).toBe(1);
+  await expectActivity(team, {
+    status: "waiting",
+    tool: "list_reports",
+    connection: "metrics",
+    link: permalink(row.card_channel, row.card_ts),
+  });
 
   await thread.decideApproval(click(team, row, "approve", requester));
 
@@ -349,6 +370,12 @@ it("asks before a custom read-only-hinted tool, then runs it once after the requ
   expect(sent("chat.stopStream").at(-1)?.fields.markdown_text).toBe("The Q4 report is ready.");
   expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
   expect(await storedResults(thread)).toBe(0);
+  await expectActivity(team, {
+    status: "done",
+    tool: null,
+    connection: null,
+    link: permalink(channel, threadTs),
+  });
 }, 20_000);
 
 it("runs nothing on reject, gives the model the rejection and deletes stored results", async () => {
@@ -364,6 +391,7 @@ it("runs nothing on reject, gives the model the rejection and deletes stored res
   expect(sent("chat.update").at(-1)?.fields.text).toContain("Rejected by <@U_MEMBER>");
   expect(await onlyApproval(thread)).toMatchObject({ status: "rejected", state: null });
   expect(await storedResults(thread)).toBe(0);
+  await expectActivity(team, { status: "done", link: permalink(channel, threadTs) });
 }, 20_000);
 
 it("runs the call once for a double click and a duplicate queue delivery", async () => {
@@ -440,6 +468,7 @@ it("expires an unanswered request from its timer and deletes the waiting state",
   expect(await onlyApproval(thread)).toMatchObject({ status: "expired", state: null });
   expect(await storedResults(thread)).toBe(0);
   expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+  await expectActivity(team, { status: "expired" });
 }, 20_000);
 
 it("tells the thread when an approved call throws after the card flips to Approved", async () => {
@@ -472,6 +501,7 @@ it("tells the thread when an approved call throws after the card flips to Approv
   expect(note?.fields).toMatchObject({ channel, thread_ts: threadTs });
   expect(note?.fields.text).toContain("couldn't finish what was approved");
   expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
+  await expectActivity(team, { status: "failed", link: permalink(channel, threadTs) });
 }, 20_000);
 
 it("refuses an approved call when the connection was disabled in the meantime", async () => {

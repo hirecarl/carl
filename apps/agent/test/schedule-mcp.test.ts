@@ -42,6 +42,7 @@ const allowedTool = "save_issue";
 const issue = "ENG-42 Fix the digest https://linear.app/example/issue/ENG-42";
 const answer = `Last week: ${issue}`;
 const permalink = "https://example.slack.com/archives/C_SCHEDULE/p1700000000000001";
+const cardPermalink = "https://example.slack.com/archives/D_CREATOR/p1700000001000002";
 
 beforeAll(async () => {
   if (env.DB) {
@@ -73,7 +74,10 @@ beforeEach(() => {
         case "chat.stopStream":
           return HttpResponse.json({ ok: true });
         case "chat.getPermalink":
-          return HttpResponse.json({ ok: true, permalink });
+          return HttpResponse.json({
+            ok: true,
+            permalink: body.get("channel") === dm ? cardPermalink : permalink,
+          });
         default:
           return HttpResponse.json({ ok: false, error: "unexpected_fixture_call" });
       }
@@ -387,6 +391,53 @@ it("runs the Linear tool, bills the creator and ignores queue redelivery", async
   );
 });
 
+it("links a scheduled approval to the card in the creator's DM", async () => {
+  const f = await fixture("approval-link");
+  const job = await approve(f);
+  const model = new FakeLanguageModel({
+    doStream: () =>
+      Promise.resolve({
+        stream: simulateReadableStream<StreamPart>({
+          chunks: step("write", "call_tool", {
+            name: `${connectionId}/${writeTool}`,
+            arguments: {},
+          }),
+        }),
+      }),
+  });
+  await wireModel(scheduleThreadName(job, { channelId: channel, threadTs: null }), model);
+  slackCalls.length = 0;
+  await deliver(job);
+  const [card] = slackCalls.filter(
+    ({ method, body }) => method === "chat.postMessage" && body.has("blocks"),
+  );
+  expect(card?.body.get("channel")).toBe(dm);
+  await vi.waitFor(async () => {
+    const rows = await f.workspace.dashboardActivity({
+      workspaceId: f.team,
+      memberId: creator,
+      orgId: f.org,
+    });
+    expect(rows.find(({ kind }) => kind === "schedule")).toMatchObject({
+      status: "waiting",
+      channelId: channel,
+      link: cardPermalink,
+      tool: writeTool,
+      connection: "Linear",
+    });
+  });
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "chat.getPermalink")
+      .map(({ body }) => [body.get("channel"), body.get("message_ts")]),
+  ).toEqual(
+    expect.arrayContaining([
+      [dm, anchor],
+      [channel, anchor],
+    ]),
+  );
+});
+
 it("test-runs a new schedule with preset reads only and posts no approval card", async () => {
   const f = await fixture("test-run");
   const call = mockLinear();
@@ -512,6 +563,16 @@ it("pauses a disconnected schedule and DMs only its creator without invoking the
     `Paused schedule ${job.scheduleId} because its connection \`${connectionId}\` is unavailable.`,
   );
   expect(posts[0]?.body.get("text")).toContain(`@carl schedule resume ${job.scheduleId}`);
+  await vi.waitFor(async () => {
+    const rows = await f.workspace.dashboardActivity({
+      workspaceId: f.team,
+      memberId: creator,
+      orgId: f.org,
+    });
+    expect(rows.filter(({ kind }) => kind === "schedule")).toMatchObject([
+      { taskId: task, status: "failed", link: null },
+    ]);
+  });
 });
 
 it("refuses private Linear in a channel and accepts it in the creator's DM", async () => {

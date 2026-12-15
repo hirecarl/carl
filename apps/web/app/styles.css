@@ -1065,6 +1065,17 @@ input:is([type="checkbox"], [type="radio"]) {
   white-space: nowrap;
 }
 
+.activity-item strong {
+  overflow-wrap: anywhere;
+}
+
+.activity-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
 .stack {
   display: grid;
   gap: 16px;
@@ -1638,6 +1649,14 @@ td.when {
 }
 
 @media (max-width: 520px) {
+  .activity-item {
+    flex-wrap: wrap;
+  }
+
+  .activity-item .item-main {
+    flex-basis: 100%;
+  }
+
   .stats {
     gap: 10px;
   }

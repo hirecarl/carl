@@ -228,6 +228,8 @@ export async function runCodeTask(
             : "Carl couldn't finish this coding task.");
     deps.logger.warn("coding.task.stopped", { taskId: task.id, ...upstreamFields(error) });
     if (task.prompt !== undefined) throw error;
+    if (spendLimit) return { outcome: "limit", message: spendLimit };
+    if (!task.signal?.aborted) return { outcome: "failed" };
   } finally {
     if (result) await update(result);
     await chat.setStatus(ref, "");

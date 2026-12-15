@@ -1,6 +1,6 @@
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
-import { microUsd, orgId, schedulePrompt } from "@carl/core";
+import { microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
 import { createDb } from "@carl/db";
 import {
   signStripeWebhook,
@@ -17,6 +17,7 @@ import { RouterContextProvider } from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
+import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
 import { wireWeb } from "../src/index.js";
@@ -1636,6 +1637,7 @@ function dashboardBinding(): ConnectionsBinding {
     directory: () => Promise.resolve(undefined),
     changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
+    activity: () => Promise.resolve({ role: "ineligible" }),
     taskDefaults: () => Promise.resolve({ role: "ineligible" }),
     createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
     learnedFacts: () => Promise.resolve(undefined),
@@ -1643,6 +1645,84 @@ function dashboardBinding(): ConnectionsBinding {
     changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
   };
 }
+
+it("loads Activity with optional channel names and handles unavailable or ineligible RPCs", async () => {
+  const owner = await signIn("WebActivity");
+  mockSlackInstall("TACTIVITY", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const activity = vi.fn<ConnectionsBinding["activity"]>();
+  const directory = vi.fn<ConnectionsBinding["directory"]>();
+  const services = webServices(
+    { ...env, CARL_AGENT: { ...dashboardBinding(), activity, directory } },
+    Date.now,
+  );
+  const request = new Request(`${origin}/app/activity?team=TACTIVITY`, {
+    headers: { Cookie: owner.cookie },
+  });
+  const session = await services.auth.session(request.headers);
+  if (!session?.org) throw new Error("Expected a signed-in organization");
+  const item = {
+    taskId: taskId.parse("activity-loaded-task"),
+    kind: "message",
+    status: "done",
+    channelId: "C_NAMED",
+    link: "https://example.slack.com/archives/recent",
+    tool: null,
+    connection: null,
+    startedAt: 1,
+    updatedAt: 2,
+  } as const;
+  await env.DB.prepare(
+    `INSERT INTO ledger_entries
+    (id, org_id, kind, amount_micro_usd, task_id, idempotency_key, created_at)
+    VALUES ('activity-cost', ?, 'settle', 123000, ?, 'activity-cost', 0)`,
+  )
+    .bind(session.org.id, item.taskId)
+    .run();
+  activity.mockResolvedValue({
+    role: "member",
+    rows: [
+      item,
+      { ...item, taskId: taskId.parse("dm"), channelId: "D_HIDDEN", link: "http://example.test" },
+      { ...item, taskId: taskId.parse("private"), channelId: "G_HIDDEN" },
+      { ...item, taskId: taskId.parse("scheduled"), kind: "schedule", prompt: "Check open issues" },
+      { ...item, taskId: taskId.parse("test"), kind: "test" },
+    ],
+  });
+  directory.mockResolvedValue({ names: [{ id: "C_NAMED", name: "general" }], partial: false });
+  const data = await activityPage(request, services);
+  expect(data).toMatchObject({
+    rows: [
+      { title: "You asked in #general", cost: 123_000, link: item.link },
+      { title: "You messaged Carl", cost: undefined, link: null },
+      { title: "You asked in a channel" },
+      { title: "Check open issues" },
+      { title: "Test run of a scheduled task" },
+    ],
+  });
+  expect(JSON.stringify(data)).not.toContain("G_HIDDEN");
+  expect(activity).toHaveBeenCalledWith(
+    expect.objectContaining({ workspaceId: "TACTIVITY", orgId: session.org.id }),
+  );
+  directory.mockRejectedValueOnce(new Error("Directory down"));
+  const withoutNames = await activityPage(request, services);
+  if (withoutNames instanceof Response) throw new Error("Expected Activity");
+  expect(withoutNames.rows?.[0]).toMatchObject({
+    taskId: item.taskId,
+    title: "You asked in a channel",
+  });
+  activity.mockRejectedValueOnce(new Error("Activity down"));
+  await expect(activityPage(request, services)).resolves.toMatchObject({
+    notice: "This page isn't available right now. Use Carl in Slack.",
+    rows: undefined,
+  });
+  activity.mockResolvedValueOnce({ role: "ineligible" });
+  await expect(activityPage(request, services)).resolves.toMatchObject({
+    notice: "Sign in with a full member account for this Slack workspace.",
+    rows: undefined,
+  });
+});
 
 it("redirects old billing returns with the entire query and leaves install results on Overview", async () => {
   const returned = await send("/app?checkout=success&team=TEXAMPLE");
