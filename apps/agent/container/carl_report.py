@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from pandas import DataFrame
+from pandas import DataFrame, RangeIndex
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -45,6 +45,9 @@ class Report:
     def table(self, data):
         """Add a DataFrame or rows with a header as the first row."""
         if isinstance(data, DataFrame):
+            # Keep row labels from groupby(), describe() and value_counts().
+            if not isinstance(data.index, RangeIndex):
+                data = data.reset_index()
             rows = [data.columns, *data.itertuples(index=False, name=None)]
         else:
             rows = list(data)
