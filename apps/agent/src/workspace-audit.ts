@@ -10,8 +10,9 @@ import {
   orgId,
   workspaceId,
 } from "@carl/core";
-import type { AuditFilter, AuditSetting, MemberId, OrgId } from "@carl/core";
+import type { AuditFilter, AuditSetting, Logger, MemberId, OrgId } from "@carl/core";
 import { z } from "zod";
+import { errorCode } from "./wiring/config.js";
 import { clearWorkspaceHistory } from "./workspace-history.js";
 
 const scope = z.object({ workspaceId, orgId: orgId.optional() });
@@ -40,6 +41,7 @@ const clearedKey = (org: OrgId | undefined) => `audit:cleared-at:${org ?? ""}`;
 export class WorkspaceAudit {
   constructor(
     private readonly storage: DurableObjectStorage,
+    private readonly logger: Pick<Logger, "warn">,
     private readonly now: () => number = Date.now,
   ) {
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS audit_events (
@@ -55,7 +57,11 @@ export class WorkspaceAudit {
   }
 
   setting: RecordSetting = (org, actor, detail) => {
-    this.record(org, { id: crypto.randomUUID(), at: this.now(), actor, detail, link: null });
+    try {
+      this.record(org, { id: crypto.randomUUID(), at: this.now(), actor, detail, link: null });
+    } catch (error) {
+      this.logger.warn("audit.setting_failed", { kind: detail.kind, code: errorCode(error) });
+    }
   };
 
   record(org: OrgId | undefined, input: Event) {

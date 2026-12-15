@@ -1,6 +1,7 @@
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
 import { memberId, microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
+import type { AuditRow } from "@carl/core";
 import { createDb } from "@carl/db";
 import {
   signStripeWebhook,
@@ -2131,6 +2132,11 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
   const install = await startInstall(owner);
   await installCallback(install.cookie, install.state);
   const link = "https://example.slack.com/archives/C_AUDIT/p123456";
+  const webhookActions: Extract<AuditRow["detail"], { kind: "schedule" }>["action"][] = [
+    "webhook_created",
+    "webhook_rotated",
+    "webhook_removed",
+  ];
   const audit = vi.fn<ConnectionsBinding["audit"]>().mockResolvedValue({
     role: "admin",
     rows: [
@@ -2146,6 +2152,20 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
           channelId: "C_AUDIT",
         },
       },
+      ...webhookActions.map((action): AuditRow => ({
+        id: action,
+        at: 2,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: { kind: "schedule", action, id: "abc234" },
+      })),
+      {
+        id: "settled",
+        at: 3,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: { kind: "settled", amount: microUsd(240_000), spendKind: null },
+      },
     ],
   });
   const directory = vi.fn<ConnectionsBinding["directory"]>().mockImplementation(({ kind }) =>
@@ -2159,19 +2179,25 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
   const binding = { ...dashboardBinding(), audit, directory };
   const context = new RouterContextProvider();
   context.set(servicesContext, () => webServices({ ...env, CARL_AGENT: binding }, Date.now));
-  const url = `${origin}/app/activity-log?team=TAUDIT&type=approvals&memberId=UFORGED`;
+  const url = `${origin}/app/activity-log?team=TAUDIT&type=all&memberId=UFORGED`;
   const request = new Request(url, { headers: { Cookie: owner.cookie } });
 
   await expect(auditLoader({ request, context })).resolves.toMatchObject({
     team: "TAUDIT",
-    filter: "approvals",
-    rows: [{ link, summary: "Ada approved create_issue in #eng." }],
+    filter: "all",
+    rows: [
+      { link, summary: "Ada approved create_issue in #eng." },
+      { link: null, summary: "Ada created the webhook for scheduled task abc234." },
+      { link: null, summary: "Ada rotated the webhook secret for scheduled task abc234." },
+      { link: null, summary: "Ada removed the webhook for scheduled task abc234." },
+      { link: null, summary: "Ada spent $0.24 on a task." },
+    ],
   });
   expect(audit).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "TAUDIT",
     orgId: owner.org,
     memberId: "UWebAudit",
-    filter: "approvals",
+    filter: "all",
   });
   audit.mockResolvedValueOnce({ role: "member" });
   directory.mockClear();

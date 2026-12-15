@@ -11,7 +11,9 @@ The dashboard's [Activity page](0039-web-dashboard.md) shows members their own t
 
 Write approval decisions and setting changes to an append-only SQLite table in the WorkspaceAgent. Store the Slack member ID, time, event type, and structured metadata. Include a Slack thread link for an approval when available. Keep the latest 1,000 entries for up to 90 days and clear them on uninstall.
 
-The hosted dashboard checks Slack membership and workspace admin access without a plan check. It reads settled charges for the selected workspace and top-ups for the organization that funds it from the existing billing ledgers.
+Log changes to an existing schedule's webhook with the schedule ID. If a setting's audit write fails, log the error code and keep the setting change.
+
+The hosted dashboard checks Slack membership and workspace admin access without a plan check. It reads settled charges for the selected workspace and top-ups for the organization that funds it from the existing billing ledgers. Skip zero-cost settlements and group charges by task and member using the latest paid settlement time. All events can show up to 200 spend entries alongside the retained audit events. The Spend filter shows up to 1,000 spend entries.
 
 ## Consequences
 

@@ -1,11 +1,4 @@
-import {
-  ValidationError,
-  auditRowLimit,
-  memberId,
-  microUsd,
-  reservationId,
-  taskId,
-} from "@carl/core";
+import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
 import type { Ledger, LedgerAccount, LedgerEntry, LedgerFilter, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
@@ -85,9 +78,33 @@ export class WorkspaceLedger implements Ledger {
     return Promise.resolve(microUsd(0));
   }
 
-  recentSettlements(since: number) {
-    return ledgerRow.array().parse(this.sql`SELECT * FROM ledger_rows WHERE kind = 'settle'
-      AND createdAt > ${since} ORDER BY createdAt DESC, id DESC LIMIT ${auditRowLimit}`);
+  paidSettlementKeys(since: number) {
+    const entries = this.sql`
+      SELECT idempotencyKey FROM ledger_rows
+      WHERE kind = 'settle' AND amount > 0 AND createdAt > ${since}
+    `;
+    return ledgerRow
+      .pick({ idempotencyKey: true })
+      .array()
+      .parse(entries)
+      .map(({ idempotencyKey }) => idempotencyKey);
+  }
+
+  auditSpend(since: number, limit: number) {
+    const entries = this.sql`
+      SELECT 'task:' || json_array(taskId, memberId) AS id, memberId AS actor,
+        max(createdAt) AS at, sum(amount) AS amount
+      FROM ledger_rows
+      WHERE kind = 'settle' AND amount > 0 AND createdAt > ${since}
+      GROUP BY taskId, memberId ORDER BY at DESC, id DESC LIMIT ${limit}
+    `;
+    return auditRow.array().parse(
+      entries.map(({ amount, ...entry }) => ({
+        ...entry,
+        link: null,
+        detail: { kind: "settled", amount, spendKind: null },
+      })),
+    );
   }
 
   private checkAccount(account: LedgerAccount) {

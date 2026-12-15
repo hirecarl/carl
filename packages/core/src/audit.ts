@@ -67,7 +67,15 @@ export const auditSetting = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("schedule"),
-    action: z.enum(["created", "paused", "resumed", "deleted"]),
+    action: z.enum([
+      "created",
+      "paused",
+      "resumed",
+      "deleted",
+      "webhook_created",
+      "webhook_rotated",
+      "webhook_removed",
+    ]),
     id: z.string().regex(/^[a-z2-7]{6}$/),
   }),
   z.object({ kind: z.literal("learning_channels"), count: z.int().nonnegative() }),
@@ -103,7 +111,7 @@ export const auditRow = auditMetadata.extend({
     auditDetail,
     z.object({
       kind: z.literal("settled"),
-      spendKind: z.enum(["model", "sandbox", "tool"]),
+      spendKind: z.enum(["model", "sandbox", "tool"]).nullable(),
       amount,
     }),
     z.object({ kind: z.literal("topup"), amount }),

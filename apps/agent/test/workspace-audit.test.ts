@@ -1,8 +1,15 @@
-import { auditPermalink, auditRetentionMs, auditRowLimit, memberId, orgId } from "@carl/core";
+import {
+  auditPermalink,
+  auditRetentionMs,
+  auditRowLimit,
+  createLogger,
+  memberId,
+  orgId,
+} from "@carl/core";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { WorkspaceAudit } from "../src/workspace-audit.js";
 
 it("accepts Slack thread permalinks and drops URL parameters", () => {
@@ -16,7 +23,7 @@ it("keeps the latest 1,000 audit events for up to 90 days and strips extra field
   const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_AUDIT_RETENTION");
   await runInDurableObject(stub, (_agent, { storage }) => {
     let now = auditRetentionMs + 10_000;
-    const audit = new WorkspaceAudit(storage, () => now);
+    const audit = new WorkspaceAudit(storage, { warn: vi.fn() }, () => now);
     const actor = memberId.parse("U_AUDIT");
     const org = orgId.parse("audit-org");
     const detail = { kind: "instructions", cleared: false, text: "Private instructions" } as const;
@@ -44,5 +51,25 @@ it("keeps the latest 1,000 audit events for up to 90 days and strips extra field
     audit.record(org, { id: "new", at: now, actor, detail, link: null });
     audit.record(org, { id: "new", at: now, actor, detail, link: null });
     expect(audit.list(org, "all").map(({ id }) => id)).toEqual(["new"]);
+  });
+});
+
+it("logs the code when a setting audit write fails without logging the error message", async () => {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_AUDIT_ERROR");
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    const lines: string[] = [];
+    const audit = new WorkspaceAudit(
+      storage,
+      createLogger((line) => lines.push(line)),
+    );
+    storage.sql.exec(`CREATE TRIGGER audit_write_fails BEFORE INSERT ON audit_events
+      BEGIN SELECT RAISE(FAIL, 'Private database error'); END`);
+
+    audit.setting(undefined, memberId.parse("U_AUDIT"), { kind: "instructions", cleared: false });
+
+    expect(audit.list(undefined, "settings")).toEqual([]);
+    expect(lines).toEqual([
+      '{"level":"warn","event":"audit.setting_failed","fields":{"kind":"instructions","code":"upstream"}}',
+    ]);
   });
 });

@@ -1,12 +1,4 @@
-import {
-  ValidationError,
-  auditRow,
-  auditRowLimit,
-  memberId,
-  microUsd,
-  reservationId,
-  taskId,
-} from "@carl/core";
+import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
 import type { MicroUsd, OrgId, TaskReceipt } from "@carl/core";
 import { createDb, ledgerEntries } from "@carl/db";
 import { buildReceipt } from "@carl/metering";
@@ -63,6 +55,7 @@ export async function auditSpend(
   org: OrgId,
   since: number,
   workspaceKeys: readonly string[],
+  limit: number,
 ) {
   const {
     id,
@@ -70,12 +63,24 @@ export async function auditSpend(
     kind,
     amount,
     spendKind,
+    taskId: task,
     memberId: actor,
     orgId,
     idempotencyKey,
   } = ledgerEntries;
+  const byTask = sql`${kind} = 'settle' AND ${task} IS NOT NULL`;
+  const rowId = sql<string>`CASE WHEN ${byTask} THEN 'task:' || json_array(${task}, ${actor})
+    ELSE 'spend:' || ${id} END`;
+  const at = sql<number>`max(${createdAt})`;
   const entries = await createDb(database)
-    .select({ id, at: createdAt, kind, amount, spendKind, actor })
+    .select({
+      id: rowId,
+      at,
+      kind,
+      actor,
+      amount: sql<number>`sum(${amount})`,
+      spendKind: sql`CASE WHEN ${byTask} THEN NULL ELSE ${spendKind} END`,
+    })
     .from(ledgerEntries)
     .where(
       and(
@@ -85,18 +90,19 @@ export async function auditSpend(
           eq(kind, "topup"),
           and(
             eq(kind, "settle"),
+            gt(amount, 0),
             sql`${idempotencyKey} IN (SELECT value FROM json_each(${JSON.stringify(workspaceKeys)}))`,
           ),
         ),
       ),
     )
-    .orderBy(desc(createdAt), desc(id))
-    .limit(auditRowLimit)
+    .groupBy(rowId, kind, actor)
+    .orderBy(desc(at), desc(rowId))
+    .limit(limit)
     .all();
   return auditRow.array().parse(
     entries.map(({ kind, amount, spendKind, ...entry }) => ({
       ...entry,
-      id: `spend:${entry.id}`,
       link: null,
       detail: kind === "topup" ? { kind, amount } : { kind: "settled", amount, spendKind },
     })),

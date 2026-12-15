@@ -5,4 +5,4 @@
 "@carl/web": minor
 ---
 
-Add a workspace Activity log for admins. It shows recent approval decisions, settings changes, settled charges, and credit top-ups.
+Add a workspace Activity log for admins. It shows approval decisions, settings changes such as webhook rotation, settled charges grouped by task and member, and credit top-ups.

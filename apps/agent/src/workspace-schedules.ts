@@ -454,12 +454,22 @@ export class WorkspaceSchedules {
         if (!schedule.webhook) return { kind: "none" };
         // Without its webhook, a webhook-only schedule could never run.
         if (schedule.rule.kind === "webhook") return { kind: "webhook only" };
-        this.setWebhookHash(schedule.id, null);
-        return { kind: "deleted" };
       }
-      const { secret, hash } = await newWebhook();
-      this.setWebhookHash(schedule.id, hash);
-      return { kind: "created", secret, rotated: schedule.webhook };
+      const webhook = change.action === "create" ? await newWebhook() : null;
+      this.setWebhookHash(schedule.id, webhook?.hash ?? null);
+      const action = webhook
+        ? schedule.webhook
+          ? "webhook_rotated"
+          : "webhook_created"
+        : "webhook_removed";
+      this.services.audit(change.orgId, change.memberId, {
+        kind: "schedule",
+        action,
+        id: schedule.id,
+      });
+      return webhook
+        ? { kind: "created", secret: webhook.secret, rotated: schedule.webhook }
+        : { kind: "deleted" };
     });
   }
 

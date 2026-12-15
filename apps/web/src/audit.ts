@@ -53,15 +53,27 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       const policy = { off: "Off", ask: "Ask", auto: "Auto" };
       return `${who} set ${detail.tool ?? "a tool"} in ${connectionName(detail.connection)} to ${policy[detail.policy]}.`;
     }
-    case "schedule":
-      return `${who} ${detail.action} scheduled task ${detail.id}.`;
+    case "schedule": {
+      const actions = {
+        created: "created",
+        paused: "paused",
+        resumed: "resumed",
+        deleted: "deleted",
+        webhook_created: "created the webhook for",
+        webhook_rotated: "rotated the webhook secret for",
+        webhook_removed: "removed the webhook for",
+      };
+      return `${who} ${actions[detail.action]} scheduled task ${detail.id}.`;
+    }
     case "learning_channels":
       return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
     case "fact_forgotten":
       return `${who} forgot fact #${String(detail.id)}.`;
     case "settled": {
       const kind = { model: "model use", sandbox: "sandbox time", tool: "tool use" };
-      return `${who} used ${formatUsd(detail.amount)} for ${kind[detail.spendKind]}.`;
+      return detail.spendKind === null
+        ? `${who} spent ${formatUsd(detail.amount)} on a task.`
+        : `${who} used ${formatUsd(detail.amount)} for ${kind[detail.spendKind]}.`;
     }
     case "topup":
       return `${formatUsd(detail.amount)} added to the organization’s credits.`;

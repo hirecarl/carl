@@ -200,7 +200,9 @@ export class WorkspaceAgent extends Agent<Env> {
   private knowledge?: KnowledgeRuntime;
   private viewed?: WorkspaceContext;
   private activity?: WorkspaceActivity;
-  private readonly audit = new WorkspaceAudit(this.ctx.storage);
+  private readonly config = agentConfig(this.env);
+  private readonly logger = agentLogger(this.config.LOG_LEVEL);
+  private readonly audit = new WorkspaceAudit(this.ctx.storage, this.logger);
   private schedules?: WorkspaceSchedules;
   private integrations?: WorkspaceMcp;
   private mcpState?: {
@@ -225,8 +227,7 @@ export class WorkspaceAgent extends Agent<Env> {
 
   override async onStart() {
     const account = workspaceId.parse(this.name);
-    const config = agentConfig(this.env);
-    const logger = agentLogger(config.LOG_LEVEL);
+    const { config, logger } = this;
     const memory = new WorkspaceMemory(this.sql.bind(this));
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
@@ -649,25 +650,15 @@ export class WorkspaceAgent extends Agent<Env> {
     const events = filter === "spend" ? [] : this.audit.list(org, filter);
     if (filter === "approvals" || filter === "settings") return events;
     const since = Date.now() - auditRetentionMs;
-    const settlements = this.spendFor(workspace).ledger.recentSettlements(since);
+    const { ledger } = this.spendFor(workspace);
+    const limit = filter === "spend" ? auditRowLimit : 200;
     const db = this.env.DB;
     if (org && !db) throw new ConfigError(["DB"]);
-    const spend: AuditRow[] =
+    const spend =
       org && db
-        ? await auditSpend(
-            db,
-            org,
-            since,
-            settlements.map((row) => row.idempotencyKey),
-          )
-        : settlements.map(({ idempotencyKey, createdAt, memberId, amount, spendKind }) => ({
-            id: `spend:${idempotencyKey}`,
-            at: createdAt,
-            actor: memberId,
-            link: null,
-            detail: { kind: "settled", amount, spendKind },
-          }));
-    return [...events, ...spend].sort((a, b) => b.at - a.at).slice(0, auditRowLimit);
+        ? await auditSpend(db, org, since, ledger.paidSettlementKeys(since), limit)
+        : ledger.auditSpend(since, limit);
+    return [...events, ...spend].sort((a, b) => b.at - a.at);
   }
 
   scheduleDestination(request: ScheduleLookup) {
@@ -804,7 +795,7 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   private async scheduleKnowledge() {
-    const config = agentConfig(this.env);
+    const { config } = this;
     const seconds =
       config.CARL_MODE === "hosted" ? 60 : Math.ceil(60 / config.HISTORY_CALLS_PER_MINUTE);
     await this.ctx.blockConcurrencyWhile(async () => {
@@ -841,7 +832,7 @@ export class WorkspaceAgent extends Agent<Env> {
     reinstalledAt?: number,
   ) {
     const knowledge = this.knowledgeFor(workspace);
-    const config = agentConfig(this.env);
+    const { config } = this;
     const generation =
       config.CARL_MODE === "selfhost"
         ? await selfHostGeneration(config.SLACK_BOT_TOKEN)
@@ -1134,10 +1125,8 @@ export class WorkspaceAgent extends Agent<Env> {
     save: (now: number) => void,
   ) {
     const org = await this.settingsFor(workspace).currentOrg();
-    this.ctx.storage.transactionSync(() => {
-      save(Date.now());
-      this.audit.setting(org, setBy, detail);
-    });
+    save(Date.now());
+    this.audit.setting(org, setBy, detail);
   }
 
   /** Everything App Home shows this member; admin-only data only for admins. */
