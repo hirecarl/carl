@@ -915,3 +915,98 @@ hosted("uses no connection when the member picked none, whatever the prompt name
   });
   expect(schedules).toMatchObject([{ prompt, connectionId: null }]);
 });
+
+hosted("limits the audit log to admins and the selected workspace", async () => {
+  const a = await install("audit-a");
+  const b = await install("audit-b");
+  const caller = { workspaceId: a.team, orgId: a.org, memberId: installer };
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, a.team);
+  const other = await getAgentByName(env.WORKSPACE_AGENT, b.team);
+  const read = { ...caller, filter: "all" } as const;
+  slackAdmins = ["U_OTHER_ADMIN"];
+
+  await workspace.setWorkspaceInstructions({
+    workspaceId: a.team,
+    setBy: installer,
+    text: "Private instructions for workspace A",
+  });
+  await other.setDefaultMemberLimit({
+    workspaceId: b.team,
+    setBy: installer,
+    setting: { kind: "none" },
+  });
+  await workspace.setMemberLimit({
+    workspaceId: a.team,
+    setBy: installer,
+    memberId: memberId.parse("U_MEMBER"),
+    limit: 200_000,
+  });
+  await expect(
+    workspace.dashboardAudit({ ...read, memberId: "U_MEMBER" }),
+  ).resolves.toBeUndefined();
+  await expect(api().audit({ ...read, memberId: "U_MEMBER" })).resolves.toEqual({ role: "member" });
+  await expect(api().audit({ ...read, memberId: "U_GUEST" })).resolves.toEqual({
+    role: "ineligible",
+  });
+  await expect(api().audit({ ...read, orgId: b.org })).resolves.toEqual({ role: "ineligible" });
+  await expect(api().audit({ ...read, workspaceId: b.team, orgId: b.org })).resolves.toMatchObject({
+    role: "admin",
+    rows: [{ detail: { kind: "default_limit", setting: { kind: "none" } } }],
+  });
+
+  const result = await api().audit({ ...read, memberId: "U_OTHER_ADMIN", filter: "settings" });
+  expect(result).toMatchObject({
+    role: "admin",
+    rows: [
+      { actor: installer, detail: { kind: "member_limit", limit: 200_000 } },
+      { actor: installer, detail: { kind: "instructions", cleared: false } },
+    ],
+  });
+  expect(JSON.stringify(result)).not.toContain("Private instructions");
+  await expect(api().audit({ ...read, filter: "approvals" })).resolves.toEqual({
+    role: "admin",
+    rows: [],
+  });
+
+  const now = Date.now();
+  const db = env.DB;
+  if (!db) throw new Error("Expected D1");
+  const entry = db.prepare(`INSERT INTO ledger_entries
+    (id, org_id, kind, amount_micro_usd, spend_kind, member_id, idempotency_key, created_at)
+    VALUES (?, ?, ?, 123000, ?, ?, ?, ?)`);
+  await db.batch([
+    entry.bind("audit-topup", a.org, "topup", null, null, "topup:a", now + 1),
+    entry.bind("audit-workspace", a.org, "settle", "model", installer, "settle:here", now),
+    entry.bind(
+      "audit-other-workspace",
+      a.org,
+      "settle",
+      "tool",
+      installer,
+      "settle:elsewhere",
+      now,
+    ),
+    entry.bind("audit-old-org", b.org, "settle", "tool", installer, "settle:previous", now),
+  ]);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    for (const key of ["settle:here", "settle:previous"]) {
+      storage.sql.exec(
+        `INSERT INTO ledger_entries
+        (idempotency_key, kind, amount_micro_usd, reservation_id, member_id, task_id,
+          spend_kind, price_table_version, created_at)
+        VALUES (?, 'settle', 123000, ?, ?, 'audit-task', 'model', 'fixture', ?)`,
+        key,
+        key,
+        installer,
+        now,
+      );
+    }
+  });
+  await expect(api().audit({ ...read, filter: "spend" })).resolves.toMatchObject({
+    role: "admin",
+    rows: [
+      { actor: null, detail: { kind: "topup", amount: 123_000 } },
+      { actor: installer, detail: { kind: "settled", amount: 123_000, spendKind: "model" } },
+    ],
+  });
+});

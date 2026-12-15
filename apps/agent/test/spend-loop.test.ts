@@ -169,7 +169,7 @@ it("looks up member override, then workspace default, then configuration", async
   const other = workspaceId.parse("T_OTHER");
   await runInDurableObject(stub, (agent) => {
     expect(() => {
-      agent.setMemberLimit({ workspaceId: other, memberId: alice, setBy: admin, limit: 1 });
+      void agent.setMemberLimit({ workspaceId: other, memberId: alice, setBy: admin, limit: 1 });
     }).toThrow("Workspace spend does not match this agent");
   });
 

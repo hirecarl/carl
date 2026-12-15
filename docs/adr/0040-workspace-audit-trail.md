@@ -1,0 +1,22 @@
+# 0040: Record an audit trail of approvals and setting changes
+
+- Status: Proposed
+- Date: 2026-12-15
+
+## Context
+
+The dashboard's [Activity page](0039-web-dashboard.md) shows members their own tasks. Workspace admins need a record of who made approval decisions, who changed settings, and what usage settled.
+
+## Decision
+
+Write approval decisions and setting changes to an append-only SQLite table in the WorkspaceAgent. Store the Slack member ID, time, event type, and structured metadata. Include a Slack thread link for an approval when available. Keep the latest 1,000 entries for up to 90 days and clear them on uninstall.
+
+The hosted dashboard checks Slack membership and workspace admin access without a plan check. It reads settled charges for the selected workspace and top-ups for the organization that funds it from the existing billing ledgers.
+
+## Consequences
+
+The log starts collecting decisions and settings changes when this ships. Existing settled charges and top-ups can appear immediately. Instructions, prompts, messages, tool arguments, and credentials stay out of the audit table.
+
+## Alternatives considered
+
+Worker logs record some changes but lack consistent workspace scoping and retention for this page.

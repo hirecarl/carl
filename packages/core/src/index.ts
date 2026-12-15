@@ -7,6 +7,8 @@ export {
   withWorkspaceInstructions,
 } from "./agent/workspace-instructions.js";
 export * from "./billing.js";
+export * from "./audit.js";
+
 export * from "./chat.js";
 export * from "./code-host.js";
 export * from "./code-workspace.js";

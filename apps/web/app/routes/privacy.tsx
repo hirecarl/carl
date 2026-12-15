@@ -22,7 +22,7 @@ const mail = <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>;
 export default function Privacy() {
   return (
     <DocPage
-      eyebrow="last updated 8 december 2026"
+      eyebrow="last updated 15 december 2026"
       title="privacy policy."
       lede="This policy explains what data the hosted Carl service handles, why, and how you can have it deleted."
     >
@@ -71,6 +71,12 @@ export default function Privacy() {
         <li>
           <strong>Schedules and settings.</strong> Scheduled tasks, tool connections and workspace
           settings that admins configure.
+        </li>
+        <li>
+          <strong>Workspace activity log.</strong> Carl keeps up to 1,000 approval decisions and
+          settings changes for up to 90 days. Entries record who acted, when, what changed, and a
+          Slack thread link for approvals when available. Workspace admins can view these entries.
+          Carl deletes them on uninstall.
         </li>
         <li>
           <strong>Files.</strong> Files Carl produces are posted to the Slack thread. Our copies

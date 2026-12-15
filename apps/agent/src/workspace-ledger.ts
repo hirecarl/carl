@@ -1,4 +1,11 @@
-import { ValidationError, memberId, microUsd, reservationId, taskId } from "@carl/core";
+import {
+  ValidationError,
+  auditRowLimit,
+  memberId,
+  microUsd,
+  reservationId,
+  taskId,
+} from "@carl/core";
 import type { Ledger, LedgerAccount, LedgerEntry, LedgerFilter, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
@@ -76,6 +83,11 @@ export class WorkspaceLedger implements Ledger {
   balance(account: LedgerAccount) {
     this.checkAccount(account);
     return Promise.resolve(microUsd(0));
+  }
+
+  recentSettlements(since: number) {
+    return ledgerRow.array().parse(this.sql`SELECT * FROM ledger_rows WHERE kind = 'settle'
+      AND createdAt > ${since} ORDER BY createdAt DESC, id DESC LIMIT ${auditRowLimit}`);
   }
 
   private checkAccount(account: LedgerAccount) {

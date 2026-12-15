@@ -1,3 +1,4 @@
+import { auditSpend } from "@carl/billing";
 import {
   ConfigError,
   InsufficientFundsError,
@@ -8,6 +9,8 @@ import {
   SpendLimitError,
   ToolLimitError,
   ValidationError,
+  auditRetentionMs,
+  auditRowLimit,
   describeSchedule,
   mcpPreset,
   mcpPresets,
@@ -22,6 +25,8 @@ import {
   graceNudge,
 } from "@carl/core";
 import type {
+  AuditRow,
+  AuditSetting,
   DeferredStoppedCharge,
   Logger,
   McpActor,
@@ -119,6 +124,8 @@ import { generationId, lookupGeneration } from "./wiring/openrouter-stopped.js";
 import type { BillingAccount, WorkspaceBilling } from "./wiring/workspace.js";
 import { WorkspaceActivity, activityChange, activityScope } from "./workspace-activity.js";
 import type { ActivityChange } from "./workspace-activity.js";
+import { WorkspaceAudit, approvalAudit, auditRequest } from "./workspace-audit.js";
+import type { ApprovalAudit } from "./workspace-audit.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
 import {
@@ -193,6 +200,7 @@ export class WorkspaceAgent extends Agent<Env> {
   private knowledge?: KnowledgeRuntime;
   private viewed?: WorkspaceContext;
   private activity?: WorkspaceActivity;
+  private readonly audit = new WorkspaceAudit(this.ctx.storage);
   private schedules?: WorkspaceSchedules;
   private integrations?: WorkspaceMcp;
   private mcpState?: {
@@ -201,7 +209,11 @@ export class WorkspaceAgent extends Agent<Env> {
     baseUrl: string;
     oauthClients: McpOAuthClients;
   };
-  private settings?: { home: WorkspaceHome; admins: ReturnType<typeof workspaceAdmins> };
+  private settings?: {
+    home: WorkspaceHome;
+    admins: ReturnType<typeof workspaceAdmins>;
+    currentOrg: () => Promise<OrgId | undefined>;
+  };
   private autoTopUp?: WorkspaceAutoTopUp;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -221,6 +233,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity = new WorkspaceActivity(this.sql.bind(this), this.ctx.storage);
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), account, {
       logger,
+      audit: this.audit.setting,
       arm: async (payload) =>
         (
           await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
@@ -234,6 +247,7 @@ export class WorkspaceAgent extends Agent<Env> {
       },
     });
     const mode = modeServices(this.env, config);
+    const currentOrg = async () => (await mode.credentials(account)).orgId;
     const chat = new SlackChatPlatform(
       { botToken: async (workspace) => (await mode.credentials(workspace)).token },
       logger,
@@ -282,6 +296,7 @@ export class WorkspaceAgent extends Agent<Env> {
       storage,
       config,
       logger,
+      audit: this.audit.setting,
       install: () => mode.learningInstall(account),
       model: new KnowledgeModel({
         storage,
@@ -335,7 +350,8 @@ export class WorkspaceAgent extends Agent<Env> {
         crypto: cipher,
         logger,
         chat,
-        currentOrg: async () => (await mode.credentials(account)).orgId,
+        currentOrg,
+        audit: this.audit.setting,
         webUrl: config.CARL_MODE === "hosted" ? config.CARL_WEB_URL : undefined,
         client: new WorkspaceMcpClient(
           this.mcp,
@@ -353,6 +369,7 @@ export class WorkspaceAgent extends Agent<Env> {
     }
     this.settings = {
       admins,
+      currentOrg,
       home: new WorkspaceHome({
         workspace: account,
         hosted: config.CARL_MODE === "hosted",
@@ -381,7 +398,8 @@ export class WorkspaceAgent extends Agent<Env> {
           config.GITHUB_APP_PRIVATE_KEY &&
           config.GITHUB_APP_SLUG,
         ),
-        currentOrg: async () => (await mode.credentials(account)).orgId,
+        currentOrg,
+        audit: this.audit.setting,
         access: mode.access,
         sandboxDailyCap: config.CARL_MODE === "hosted" ? config.BYOK_SANDBOX_DAILY_CAP : undefined,
         feeBps: config.CARL_MODE === "hosted" ? config.CARL_FEE_BPS : undefined,
@@ -526,6 +544,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - claimTtlMs}`;
     this.viewed?.cleanup();
     this.activity?.cleanup();
+    this.audit.cleanup();
     return this.schedulesFor().cleanup(now);
   }
 
@@ -610,6 +629,45 @@ export class WorkspaceAgent extends Agent<Env> {
           : undefined;
       return { ...row, prompt };
     });
+  }
+
+  recordApprovalAudit(raw: ApprovalAudit) {
+    const { workspaceId, orgId, ...event } = approvalAudit.parse(raw);
+    this.settingsFor(workspaceId);
+    this.audit.record(orgId, event);
+  }
+
+  async dashboardAudit(raw: z.input<typeof auditRequest>): Promise<AuditRow[] | undefined> {
+    const {
+      workspaceId: workspace,
+      memberId: member,
+      orgId: org,
+      filter,
+    } = auditRequest.parse(raw);
+    const { admins, currentOrg } = this.settingsFor(workspace);
+    if (!(await admins.isAdmin(member)) || (await currentOrg()) !== org) return;
+    const events = filter === "spend" ? [] : this.audit.list(org, filter);
+    if (filter === "approvals" || filter === "settings") return events;
+    const since = Date.now() - auditRetentionMs;
+    const settlements = this.spendFor(workspace).ledger.recentSettlements(since);
+    const db = this.env.DB;
+    if (org && !db) throw new ConfigError(["DB"]);
+    const spend: AuditRow[] =
+      org && db
+        ? await auditSpend(
+            db,
+            org,
+            since,
+            settlements.map((row) => row.idempotencyKey),
+          )
+        : settlements.map(({ idempotencyKey, createdAt, memberId, amount, spendKind }) => ({
+            id: `spend:${idempotencyKey}`,
+            at: createdAt,
+            actor: memberId,
+            link: null,
+            detail: { kind: "settled", amount, spendKind },
+          }));
+    return [...events, ...spend].sort((a, b) => b.at - a.at).slice(0, auditRowLimit);
   }
 
   scheduleDestination(request: ScheduleLookup) {
@@ -788,11 +846,11 @@ export class WorkspaceAgent extends Agent<Env> {
       config.CARL_MODE === "selfhost"
         ? await selfHostGeneration(config.SLACK_BOT_TOKEN)
         : z.string().optional().parse(removedGeneration);
-    knowledge.clear(expectedOrgId.parse(org), z.int().nonnegative().parse(occurredAt), generation);
-    this.activity?.clear(
-      expectedOrgId.parse(org),
-      z.int().positive().optional().parse(reinstalledAt),
-    );
+    const removedOrg = expectedOrgId.parse(org);
+    const reinstall = z.int().positive().optional().parse(reinstalledAt);
+    knowledge.clear(removedOrg, z.int().nonnegative().parse(occurredAt), generation);
+    this.activity?.clear(removedOrg, reinstall);
+    this.audit.clear(removedOrg, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }
 
@@ -1050,12 +1108,36 @@ export class WorkspaceAgent extends Agent<Env> {
       limit,
       setBy,
     } = memberLimitChange.parse(change);
-    this.spendFor(workspace).limits.setMember(member, limit, setBy, Date.now());
+    const { limits } = this.spendFor(workspace);
+    return this.changeSpendLimit(
+      workspace,
+      setBy,
+      { kind: "member_limit", memberId: member, limit },
+      (now) => {
+        limits.setMember(member, limit, setBy, now);
+      },
+    );
   }
 
   setDefaultMemberLimit(change: z.input<typeof defaultLimitChange>) {
     const { workspaceId: workspace, setting, setBy } = defaultLimitChange.parse(change);
-    this.spendFor(workspace).limits.setDefault(setting, setBy, Date.now());
+    const { limits } = this.spendFor(workspace);
+    return this.changeSpendLimit(workspace, setBy, { kind: "default_limit", setting }, (now) => {
+      limits.setDefault(setting, setBy, now);
+    });
+  }
+
+  private async changeSpendLimit(
+    workspace: WorkspaceId,
+    setBy: MemberId,
+    detail: AuditSetting,
+    save: (now: number) => void,
+  ) {
+    const org = await this.settingsFor(workspace).currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      save(Date.now());
+      this.audit.setting(org, setBy, detail);
+    });
   }
 
   /** Everything App Home shows this member; admin-only data only for admins. */
@@ -1113,7 +1195,7 @@ export class WorkspaceAgent extends Agent<Env> {
 
   setWorkspaceInstructions(change: z.input<typeof instructionsChange>) {
     const parsed = instructionsChange.parse(change);
-    this.settingsFor(parsed.workspaceId).home.setInstructions(parsed);
+    return this.settingsFor(parsed.workspaceId).home.setInstructions(parsed);
   }
 
   /** Hosted only: switches between Carl's credits and the workspace's own key. */

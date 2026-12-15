@@ -1,0 +1,105 @@
+import { auditFilter, auditRow, formatUsd, mcpPresets } from "@carl/core";
+import type { AuditRow } from "@carl/core";
+import { modelName } from "@carl/slack";
+import { agentData } from "./dashboard-session.js";
+import type { Services } from "./dashboard-session.js";
+import { loadWorkspaceData } from "./dashboard-settings.js";
+
+type Detail = AuditRow["detail"];
+type Directory = ReadonlyMap<string, string>;
+
+function connectionName(connection: Extract<Detail, { kind: "connection" }>["connection"]) {
+  return connection.preset ? mcpPresets[connection.preset].name : connection.id;
+}
+
+function description({ actor, detail }: AuditRow, members: Directory, channels: Directory) {
+  const who = actor ? (members.get(actor) ?? actor) : "Carl";
+  switch (detail.kind) {
+    case "approval": {
+      const action = detail.decision === "approve" ? "approved" : "rejected";
+      const channel = channels.get(detail.channelId);
+      const where = channel
+        ? `#${channel}`
+        : detail.channelId.startsWith("D")
+          ? "a direct message"
+          : `channel ${detail.channelId}`;
+      return `${who} ${action} ${detail.tool ?? "a tool call"} in ${where}.`;
+    }
+    case "model":
+      return `${who} set the default model to ${modelName(detail.model)}.`;
+    case "model_key":
+      return `${who} ${detail.action} the model key for ${detail.provider}.`;
+    case "instructions":
+      return `${who} ${detail.cleared ? "cleared" : "edited"} the workspace instructions.`;
+    case "ai_mode":
+      return `${who} switched to ${detail.mode === "own" ? "the workspace’s own key" : "Carl’s credits"}.`;
+    case "member_limit": {
+      const member = members.get(detail.memberId) ?? detail.memberId;
+      return detail.limit === null
+        ? `${who} removed the spend limit override for ${member}.`
+        : `${who} set the monthly spend limit for ${member} to ${formatUsd(detail.limit)}.`;
+    }
+    case "default_limit": {
+      const { setting } = detail;
+      if (setting.kind === "limit")
+        return `${who} set the default monthly spend limit to ${formatUsd(setting.amount)}.`;
+      return setting.kind === "none"
+        ? `${who} turned off the default monthly spend limit.`
+        : `${who} restored the configured default spend limit.`;
+    }
+    case "connection":
+      return `${who} ${detail.action} the ${connectionName(detail.connection)} connection.`;
+    case "tool_policy": {
+      const policy = { off: "Off", ask: "Ask", auto: "Auto" };
+      return `${who} set ${detail.tool ?? "a tool"} in ${connectionName(detail.connection)} to ${policy[detail.policy]}.`;
+    }
+    case "schedule":
+      return `${who} ${detail.action} scheduled task ${detail.id}.`;
+    case "learning_channels":
+      return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
+    case "fact_forgotten":
+      return `${who} forgot fact #${String(detail.id)}.`;
+    case "settled": {
+      const kind = { model: "model use", sandbox: "sandbox time", tool: "tool use" };
+      return `${who} used ${formatUsd(detail.amount)} for ${kind[detail.spendKind]}.`;
+    }
+    case "topup":
+      return `${formatUsd(detail.amount)} added to the organization’s credits.`;
+  }
+}
+
+export async function auditPage(request: Request, services: Services) {
+  const filter = auditFilter.safeParse(new URL(request.url).searchParams.get("type")).data ?? "all";
+  const data = await loadWorkspaceData(request, services, async (binding, caller) => {
+    const result = await binding.audit({ ...caller, filter });
+    if (result.role !== "admin") return { role: result.role };
+    const entries = auditRow.array().parse(result.rows);
+    const [members, channels] = await Promise.all([
+      entries.some(({ actor }) => actor !== null)
+        ? agentData(() => binding.directory({ ...caller, kind: "members" }))
+        : undefined,
+      entries.some(({ detail }) => detail.kind === "approval")
+        ? agentData(() => binding.directory({ ...caller, kind: "channels" }))
+        : undefined,
+    ]);
+    const memberNames = new Map(members?.names.map(({ id, name }) => [id, name]));
+    const channelNames = new Map(channels?.names.map(({ id, name }) => [id, name]));
+    return {
+      role: result.role,
+      rows: entries.map((entry) => ({
+        id: entry.id,
+        at: entry.at,
+        link: entry.link,
+        summary: description(entry, memberNames, channelNames),
+      })),
+    };
+  });
+  if (data instanceof Response) return data;
+  const { team, notice, result } = data;
+  return {
+    team,
+    filter,
+    notice: result?.role === "member" ? "Only workspace admins can view the activity log." : notice,
+    rows: result?.rows,
+  };
+}

@@ -2,6 +2,8 @@ import {
   NotInstalledError,
   UpstreamError,
   ValidationError,
+  auditPermalink,
+  auditToolName,
   describePendingCall,
   planMessage,
   replyPrivately,
@@ -548,6 +550,33 @@ export class ThreadAgent extends Agent<Env> {
       return;
     }
     logger.info("approval.decided", { ...fields, taskId: row.task_id, decision: job.decision });
+    const permalink = taskLink(wiring.chat, row.thread, row.task_id);
+    this.ctx.waitUntil(
+      this.retry(
+        async () => {
+          const link = auditPermalink.safeParse(await permalink()).data ?? null;
+          await (
+            await wiring.workspace()
+          ).recordApprovalAudit({
+            workspaceId: job.workspaceId,
+            orgId: wiring.orgId,
+            id: row.id,
+            at: now,
+            actor: job.memberId,
+            link,
+            detail: {
+              kind: "approval",
+              decision: job.decision,
+              channelId: row.thread.channelId,
+              tool: auditToolName(row.call.tool),
+            },
+          });
+        },
+        { maxAttempts: 3 },
+      ).catch((error: unknown) => {
+        logger.warn("audit.approval_failed", { ...fields, code: errorCode(error) });
+      }),
+    );
     await this.updateCard(decided, wiring, {
       kind: approve ? "approved" : "rejected",
       by: job.memberId,

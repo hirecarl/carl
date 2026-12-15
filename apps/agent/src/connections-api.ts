@@ -1,4 +1,11 @@
-import { NotInstalledError, connectionId, memberId, orgId, workspaceId } from "@carl/core";
+import {
+  NotInstalledError,
+  auditFilter,
+  connectionId,
+  memberId,
+  orgId,
+  workspaceId,
+} from "@carl/core";
 import {
   SlackChannels,
   channelNames,
@@ -29,6 +36,7 @@ const create = caller.extend({ task: newTask });
 const directory = caller.extend({ kind: z.enum(["channels", "members"]) });
 const learned = caller.extend({ query: learnedFactSearch });
 const forget = caller.extend({ id: learnedFactId });
+const audit = caller.extend({ filter: auditFilter });
 type Caller = z.input<typeof caller>;
 
 /** Opening, saving and reloading a page in the same minute asks Slack for the names once. */
@@ -219,7 +227,19 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     const input = caller.parse(raw);
     const found = await this.#member(input);
     if (!found) return ineligible;
-    return { role: found.role, rows: await found.stub.dashboardActivity(input) };
+    const [rows, canAudit] = await Promise.all([
+      found.stub.dashboardActivity(input),
+      found.stub.isWorkspaceAdmin(input.workspaceId, input.memberId),
+    ]);
+    return { role: found.role, rows, canAudit };
+  }
+
+  async audit(raw: z.input<typeof audit>) {
+    const input = audit.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const rows = await found.stub.dashboardAudit(input);
+    return rows ? { role: "admin" as const, rows } : { role: "member" as const };
   }
 
   /** What the new-task form needs before the member fills it in. */

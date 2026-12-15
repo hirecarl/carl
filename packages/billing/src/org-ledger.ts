@@ -1,9 +1,16 @@
-import { ValidationError, memberId, microUsd, reservationId, taskId } from "@carl/core";
+import {
+  ValidationError,
+  auditRow,
+  auditRowLimit,
+  memberId,
+  microUsd,
+  reservationId,
+  taskId,
+} from "@carl/core";
 import type { MicroUsd, OrgId, TaskReceipt } from "@carl/core";
-import { ledgerEntries } from "@carl/db";
-import type { createDb } from "@carl/db";
+import { createDb, ledgerEntries } from "@carl/db";
 import { buildReceipt } from "@carl/metering";
-import { and, asc, desc, eq, gt, inArray, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 interface LedgerCursor {
@@ -49,6 +56,52 @@ const selection = {
   inputTokens: ledgerEntries.inputTokens,
   outputTokens: ledgerEntries.outputTokens,
 };
+
+/** Top-ups fund the whole org. A settlement must also be present in the selected workspace's ledger. */
+export async function auditSpend(
+  database: D1Database,
+  org: OrgId,
+  since: number,
+  workspaceKeys: readonly string[],
+) {
+  const {
+    id,
+    createdAt,
+    kind,
+    amount,
+    spendKind,
+    memberId: actor,
+    orgId,
+    idempotencyKey,
+  } = ledgerEntries;
+  const entries = await createDb(database)
+    .select({ id, at: createdAt, kind, amount, spendKind, actor })
+    .from(ledgerEntries)
+    .where(
+      and(
+        eq(orgId, org),
+        gt(createdAt, since),
+        or(
+          eq(kind, "topup"),
+          and(
+            eq(kind, "settle"),
+            sql`${idempotencyKey} IN (SELECT value FROM json_each(${JSON.stringify(workspaceKeys)}))`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(createdAt), desc(id))
+    .limit(auditRowLimit)
+    .all();
+  return auditRow.array().parse(
+    entries.map(({ kind, amount, spendKind, ...entry }) => ({
+      ...entry,
+      id: `spend:${entry.id}`,
+      link: null,
+      detail: kind === "topup" ? { kind, amount } : { kind: "settled", amount, spendKind },
+    })),
+  );
+}
 
 export async function orgLedger(
   db: ReturnType<typeof createDb>,

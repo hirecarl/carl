@@ -1,8 +1,9 @@
 import { UpstreamError, encodeBase64Url, nextFire } from "@carl/core";
-import type { Logger, WorkspaceId } from "@carl/core";
+import type { Logger, MemberId, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
+import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
   scheduleOccurrence,
@@ -140,6 +141,7 @@ export type WebhookAcceptance =
 
 interface ScheduleServices {
   logger: Logger;
+  audit: RecordSetting;
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
@@ -336,6 +338,11 @@ export class WorkspaceSchedules {
       )`;
     const schedule = this.get(id);
     if (!schedule) throw new UpstreamError("The saved schedule could not be read");
+    this.services.audit(draft.orgId ?? undefined, owner.memberId, {
+      kind: "schedule",
+      action: "created",
+      id,
+    });
     return schedule;
   }
 
@@ -350,11 +357,17 @@ export class WorkspaceSchedules {
     return row ? decode(row) : undefined;
   }
 
-  private async stop(schedule: ScheduleRecord, status: "paused" | "deleted") {
+  private async stop(schedule: ScheduleRecord, status: "paused" | "deleted", actor?: MemberId) {
     this.updateTimer(schedule.id, status, null, null);
     // A deleted schedule's queued webhook runs never start, so drop their payloads now.
     if (status === "deleted")
       this.sql`UPDATE schedule_runs SET payload = NULL WHERE schedule_id = ${schedule.id}`;
+    if (actor && schedule.status !== status)
+      this.services.audit(schedule.orgId ?? undefined, actor, {
+        kind: "schedule",
+        action: status,
+        id: schedule.id,
+      });
     if (schedule.timerId) await this.services.cancel(schedule.timerId);
   }
 
@@ -408,15 +421,21 @@ export class WorkspaceSchedules {
         }
         case "pause":
           if (schedule.status !== "done") {
-            await this.stop(schedule, "paused");
+            await this.stop(schedule, "paused", change.memberId);
             return "paused";
           }
           return "done";
         case "delete":
-          await this.stop(schedule, "deleted");
+          await this.stop(schedule, "deleted", change.memberId);
           return "deleted";
         case "resume": {
           const status = await this.armAfter(schedule, Date.now());
+          if (status === "active" && schedule.status !== "active")
+            this.services.audit(change.orgId, change.memberId, {
+              kind: "schedule",
+              action: "resumed",
+              id: schedule.id,
+            });
           const timer = this.get(schedule.id)?.timerId;
           if (schedule.timerId && schedule.timerId !== timer)
             await this.services.cancel(schedule.timerId);
