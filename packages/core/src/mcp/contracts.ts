@@ -6,6 +6,27 @@ export const connectionId = z.string().regex(/^c_[a-z2-7]{8}$/);
 export const mcpActor = z.object({ memberId, orgId: orgId.optional() });
 export type McpActor = z.output<typeof mcpActor>;
 
+export const mcpOwnApp = z.object({
+  clientId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .regex(/^[^\s\x00-\x1f\x7f]+$/),
+  clientSecret: z
+    .string()
+    .max(4096)
+    .regex(/^[^\x00-\x1f\x7f]*$/)
+    .optional(),
+  scopes: z
+    .string()
+    .trim()
+    .max(2048)
+    .regex(/^[\x21\x23-\x5b\x5d-\x7e ]*$/)
+    .optional(),
+});
+export type McpOwnApp = z.output<typeof mcpOwnApp>;
+
 export const mcpToolRequest = z.object({
   taskId,
   actor: mcpActor,

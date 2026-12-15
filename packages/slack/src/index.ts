@@ -16,6 +16,7 @@ export {
   memberLimitModal,
   modelKeyModal,
   noticeModal,
+  ownOAuthAppModal,
   readKeyModalMetadata,
   switchToOwnKeyModal,
 } from "./home/modals.js";

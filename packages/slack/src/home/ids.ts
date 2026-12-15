@@ -13,6 +13,7 @@ export const HOME_ACTIONS = Object.freeze({
   /** A link button. Slack still sends the click, which needs no handling. */
   addCredits: "home:auto-top-up:credits",
   manageConnections: "home:connections:web",
+  openOwnOAuthApp: "home:connections:oauth-app",
 });
 
 export const HOME_MODALS = Object.freeze({
@@ -23,6 +24,7 @@ export const HOME_MODALS = Object.freeze({
   /** Asked after a key is saved on Carl's AI: switch to the workspace's own key now. */
   switchToOwn: "home:switch-own:submit",
   instructions: "home:instructions:submit",
+  ownOAuthApp: "home:connections:oauth-app:submit",
 });
 
 /** Block and action ids of modal inputs, as they appear in `view.state.values`. */
@@ -35,4 +37,9 @@ export const HOME_INPUTS = Object.freeze({
   threshold: "threshold",
   monthlyCap: "monthlyCap",
   instructions: "instructions",
+  mcpUrl: "mcp_url",
+  mcpVisibility: "mcp_visibility",
+  clientId: "client_id",
+  clientSecret: "client_secret",
+  scopes: "scopes",
 });

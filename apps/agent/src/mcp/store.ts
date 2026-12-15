@@ -49,6 +49,7 @@ const staleRow = z.object({ connection_id: connectionId });
 const columnRow = z.object({ name: z.string() });
 
 const valueRow = z.object({ sealed: z.string() });
+type CredentialKind = "bearer" | "oauth-app";
 const schemaRow = z.object({ sql: z.string() });
 
 /** A private connection's name is unique per owner; see `migrateNames`. */
@@ -181,7 +182,14 @@ export class McpStore {
     );
   }
 
-  create(row: McpConnection) {
+  create(row: McpConnection, sealedApp?: string) {
+    this.storage.transactionSync(() => {
+      this.insert(row);
+      if (sealedApp) this.saveCredential(row.id, "oauth-app", sealedApp);
+    });
+  }
+
+  private insert(row: McpConnection) {
     const now = Date.now();
     this.sql.exec(
       `INSERT INTO mcp_connections
@@ -251,13 +259,29 @@ export class McpStore {
     });
   }
 
-  issueLink(id: string, nonce: string) {
+  issueLink(id: string, nonce: string | null) {
     this.sql.exec(
       `UPDATE mcp_connections SET link_nonce = ?, oauth_state = NULL, oauth_expires = NULL
       WHERE id = ?`,
       nonce,
       id,
     );
+  }
+
+  replaceOwnApp(row: McpConnection, sealed: string) {
+    this.storage.transactionSync(() => {
+      this.saveCredential(row.id, "oauth-app", sealed);
+      this.sql.exec(
+        `UPDATE mcp_connections SET auth = 'oauth', owner_member_id = ?,
+          origin_channel = ?, origin_thread_ts = ? WHERE id = ?`,
+        row.owner_member_id,
+        row.origin_channel,
+        row.origin_thread_ts,
+        row.id,
+      );
+      this.state(row, "pending");
+      this.issueLink(row.id, null);
+    });
   }
 
   checkLink(id: string, nonce: string, consume: boolean) {
@@ -290,20 +314,21 @@ export class McpStore {
     );
   }
 
-  saveBearer(id: string, sealed: string) {
+  saveCredential(id: string, kind: CredentialKind, sealed: string) {
     this.sql.exec(
       `INSERT INTO mcp_credentials (connection_id, kind, sealed, updated_at)
-      VALUES (?, 'bearer', ?, ?) ON CONFLICT (connection_id, kind) DO UPDATE SET
+      VALUES (?, ?, ?, ?) ON CONFLICT (connection_id, kind) DO UPDATE SET
       sealed = excluded.sealed, updated_at = excluded.updated_at`,
       id,
+      kind,
       sealed,
       Date.now(),
     );
   }
 
-  bearer(id: string) {
+  credential(id: string, kind: CredentialKind) {
     const row = this.sql
-      .exec("SELECT sealed FROM mcp_credentials WHERE connection_id = ? AND kind = 'bearer'", id)
+      .exec("SELECT sealed FROM mcp_credentials WHERE connection_id = ? AND kind = ?", id, kind)
       .toArray()[0];
     return row && valueRow.parse(row).sealed;
   }

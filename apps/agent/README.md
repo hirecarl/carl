@@ -130,6 +130,8 @@ To act on Linear events, create a webhook schedule as above, then paste the URL 
 
 Set `CARL_AGENT_URL` to the agent Worker's public HTTPS origin and add `MCP_TOKEN_ENCRYPTION_KEY` as a Worker secret in the same environment. Generate the dedicated key with `openssl rand -base64 32`. In local development you can set both values in `.dev.vars` and use `http://localhost:8787` or `http://127.0.0.1:8787` as the agent origin. Set `MCP_ALLOW_PRIVATE_HOSTS=true` only when testing against a local or private MCP server.
 
+If a custom MCP server requires an OAuth app registered in your tenant, open **Connections** and choose **Use your own OAuth app**. On hosted Carl, look under **Add any MCP server** in the dashboard. On a self-hosted deployment, use Carl's **Home** tab in Slack. Register the redirect URL shown in the form with your provider. Enter the client ID and, for a confidential client, the client secret. If the provider requires specific scopes, enter them separated by spaces. Save the app and follow the sign-in link. Carl encrypts the saved credentials and deletes them when you disconnect the server. Keep the client secret in the form and out of Slack messages.
+
 A Slack workspace admin or owner can run `@Carl connect <preset>` or `@Carl connect https://your-server.example/mcp as reports`. Add `private` to restrict access to your Slack account. Open Carl's DM link within 15 minutes. Carl posts workspace tool lists in the original thread and sends private tool lists by DM. App Home lists the presets that aren't connected yet.
 
 Each preset uses the vendor's official remote MCP server. Carl runs the read tools listed in `packages/core/src/mcp/presets.ts` without asking; every other tool asks a member to approve each call.

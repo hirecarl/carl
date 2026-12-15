@@ -1536,6 +1536,7 @@ it("lists and starts connections for the signed-in Slack member through the agen
       },
     ],
     notSetUp: ["gmail"],
+    ownAppRedirectUrl: "https://carl.example.test/mcp/callback",
   });
   const run = vi
     .fn<ConnectionsBinding["run"]>()
@@ -1543,7 +1544,8 @@ it("lists and starts connections for the signed-in Slack member through the agen
     .mockResolvedValueOnce({
       kind: "message",
       text: "Only a Slack workspace admin can use `connect`.",
-    });
+    })
+    .mockResolvedValueOnce({ kind: "redirect", url: "https://carl.example.test/mcp/connect/app" });
   const services = () =>
     webServices({ ...env, CARL_AGENT: { ...dashboardBinding(), list, run } }, Date.now);
   const page = (cookie: string, query = "") =>
@@ -1559,6 +1561,7 @@ it("lists and starts connections for the signed-in Slack member through the agen
     role: "admin",
     connected: "Linear",
     notSetUp: ["gmail"],
+    ownAppRedirectUrl: "https://carl.example.test/mcp/callback",
   });
   expect(shown.presets.map(({ preset }) => preset)).toContain("linear");
   // Personal data presets connect privately only, so the page offers no "Only me" choice.
@@ -1580,6 +1583,7 @@ it("lists and starts connections for the signed-in Slack member through the agen
       .map(({ preset }) => preset),
   );
   expect(connectable(asMember)).toContain("google-drive");
+  expect(asMember.ownAppRedirectUrl).toBeUndefined();
   expect(list).toHaveBeenCalledWith({
     workspaceId: "TCONNECT",
     memberId: "UWebConnect",
@@ -1626,6 +1630,23 @@ it("lists and starts connections for the signed-in Slack member through the agen
     notice: "Check the connection details and try again.",
   });
   expect(run).toHaveBeenCalledTimes(2);
+  const app = {
+    clientId: "customer-app",
+    clientSecret: "customer-secret",
+    scopes: "reports.read",
+  };
+  const target = "https://custom.example/mcp";
+  const ownAppForm = { intent: "connect-own-app", team: "TCONNECT", target, ...app };
+  await expect(submit(ownAppForm, "https://evil.example")).resolves.toMatchObject({ status: 403 });
+  const signin = await submit(ownAppForm);
+  if (!(signin instanceof Response)) throw new Error("Expected an OAuth setup link");
+  expect(signin.headers.get("Location")).toBe("https://carl.example.test/mcp/connect/app");
+  expect(run).toHaveBeenLastCalledWith({
+    workspaceId: "TCONNECT",
+    memberId: "UWebConnect",
+    orgId: owner.org,
+    action: { kind: "connect-own-app", target, private: false, app },
+  });
 });
 
 function dashboardBinding(): ConnectionsBinding {

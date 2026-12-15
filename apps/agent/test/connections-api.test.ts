@@ -11,6 +11,9 @@ import { ConnectionsApi } from "../src/connections-api.js";
 import worker from "../src/index.js";
 import { knowledgeAccount } from "../src/knowledge-schema.js";
 import { WorkspaceKnowledge } from "../src/workspace-knowledge.js";
+import { McpCrypto } from "../src/mcp/crypto.js";
+import { ownAppPurpose } from "../src/mcp/oauth.js";
+import { McpStore } from "../src/mcp/store.js";
 
 const network = setupNetwork();
 const tavilyUrl = "https://mcp.tavily.com/mcp/";
@@ -206,6 +209,63 @@ hosted("serves only the workspace's own organization", async () => {
   ).resolves.toEqual({ role: "ineligible", connections: [], notSetUp: [] });
 });
 
+hosted("keeps custom OAuth app credentials encrypted and scoped to the connection", async () => {
+  const { team, org } = await install("oauth-app");
+  const other = await install("oauth-other");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const member = { ...caller, memberId: memberId.parse("U_WEB_MEMBER") };
+  const foreign = { ...caller, orgId: other.org };
+  const app = { clientId: "fixture-customer-id", clientSecret: "fixture-customer-secret" };
+  const action = {
+    kind: "connect-own-app" as const,
+    target: "https://custom.example.test/mcp",
+    private: false,
+    app,
+  };
+  for (const denied of [member, foreign]) {
+    await expect(api().run({ ...denied, action })).resolves.toMatchObject({ kind: "message" });
+  }
+  expect((await api().list(caller)).connections).toEqual([]);
+  await expect(
+    api().run({ ...caller, action: { ...action, target: tavilyUrl } }),
+  ).resolves.toMatchObject({
+    kind: "message",
+  });
+  const result = await api().run({ ...caller, action });
+  expect(result.kind).toBe("redirect");
+  const listed = await api().list(caller);
+  expect(listed.ownAppRedirectUrl).toBe(`${env.CARL_AGENT_URL}/mcp/callback`);
+  const id = z.string().parse(listed.connections[0]?.id);
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const read = () =>
+    runInDurableObject(workspace, (_agent, state) =>
+      new McpStore(state.storage).credential(id, "oauth-app"),
+    );
+  const sealed = z.string().parse(await read());
+  expect(sealed).not.toContain(app.clientSecret);
+  const cipher = new McpCrypto(z.string().parse(env.MCP_TOKEN_ENCRYPTION_KEY));
+  await expect(cipher.open(team, id, ownAppPurpose(org), sealed)).resolves.toBe(
+    JSON.stringify(app),
+  );
+  await expect(cipher.open(team, id, ownAppPurpose(other.org), sealed)).rejects.toThrow();
+
+  const detail = (viewer: typeof caller) => api().detail({ ...viewer, id });
+  const saved = await detail(caller);
+  expect(saved).toMatchObject({ connection: { ownAppSaved: true } });
+  const memberDetail = await detail(member);
+  expect(memberDetail).toMatchObject({ role: "member", connection: { id } });
+  expect(memberDetail).not.toHaveProperty("connection.ownAppSaved");
+  expect(await detail(foreign)).toEqual({ role: "ineligible" });
+  const otherWorkspace = { ...caller, workspaceId: other.team, orgId: other.org };
+  expect(await detail(otherWorkspace)).toEqual({ role: "admin" });
+  expect(await api().list(member)).not.toHaveProperty("ownAppRedirectUrl");
+  const publicData = JSON.stringify([result, listed, saved, memberDetail]);
+  expect(publicData).not.toContain(app.clientId);
+  expect(publicData).not.toContain(app.clientSecret);
+  await api().run({ ...caller, action: { kind: "disconnect", id } });
+  expect(await read()).toBeUndefined();
+});
+
 hosted(
   "returns only the caller's Activity, even for admins, and checks Slack membership",
   async () => {
@@ -296,6 +356,7 @@ hosted(
       connections: [],
       // No vendor OAuth apps are set in tests, so the presets that need one can't connect.
       notSetUp: ["hubspot", "asana", "gmail", "google-calendar", "google-drive"],
+      ownAppRedirectUrl: `${env.CARL_AGENT_URL}/mcp/callback`,
     });
     const done = await startTavily(caller);
     const { connections } = await api().list(caller);

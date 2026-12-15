@@ -9,6 +9,8 @@ import {
   instructionsModal,
   memberLimitModal,
   modelKeyModal,
+  noticeModal,
+  ownOAuthAppModal,
   readKeyModalMetadata,
   switchToOwnKeyModal,
 } from "@carl/slack";
@@ -17,6 +19,8 @@ import { z } from "zod";
 import { publishHome } from "../home-tab.js";
 import { learningChannelIds } from "../knowledge-runtime.js";
 import { limitAmountHelp, readLimitAmount } from "../limit-amount.js";
+import { ownAppConnect } from "../mcp/commands.js";
+import { mcpSharedCallbackUrl } from "../mcp/oauth.js";
 import { saveCheckedModelKey } from "../model-key-save.js";
 import { slackPlatform } from "../wiring/slack.js";
 import { keyProvider, workspaceInstructionsInput } from "../workspace-settings.js";
@@ -71,6 +75,15 @@ async function handleAction(actor: Actor, payload: BlockActions) {
         payload.trigger_id,
         modelKeyModal(readField(keyProvider, action.value)),
       );
+    case HOME_ACTIONS.openOwnOAuthApp: {
+      const { config } = actor.context;
+      if (config.CARL_MODE !== "selfhost" || !config.mcp) return acknowledged();
+      return openModal(
+        actor,
+        payload.trigger_id,
+        ownOAuthAppModal(mcpSharedCallbackUrl(config.mcp.baseUrl)),
+      );
+    }
     case HOME_ACTIONS.removeKey: {
       const provider = readField(keyProvider, action.value);
       await (await workspaceOf(actor)).removeModelKey({ workspaceId, removedBy: member, provider });
@@ -161,6 +174,32 @@ async function saveKey(actor: Actor, view: ViewSubmission["view"]) {
   return undefined;
 }
 
+async function saveOwnOAuthApp(actor: Actor, view: ViewSubmission["view"]) {
+  const action = ownAppConnect.safeParse({
+    kind: "connect-own-app",
+    target: inputValue(view, HOME_INPUTS.mcpUrl)?.trim(),
+    private: inputValue(view, HOME_INPUTS.mcpVisibility) === "private",
+    app: {
+      clientId: inputValue(view, HOME_INPUTS.clientId),
+      clientSecret: inputValue(view, HOME_INPUTS.clientSecret),
+      scopes: inputValue(view, HOME_INPUTS.scopes),
+    },
+  });
+  if (!action.success)
+    return inputErrors({ [HOME_INPUTS.mcpUrl]: "Check the server URL and OAuth app details." });
+  const result = await (
+    await workspaceOf(actor)
+  ).mcpHomeConnect({
+    actor: { memberId: actor.member },
+    action: action.data,
+  });
+  if (result.kind === "message") return inputErrors({ [HOME_INPUTS.mcpUrl]: result.text });
+  refreshLater(actor);
+  return updateModal(
+    noticeModal("OAuth app saved", `<${result.url}|Sign in to connect the MCP server>`),
+  );
+}
+
 async function saveLimit(actor: Actor, view: ViewSubmission["view"], isDefault: boolean) {
   const limit = readLimitAmount(inputValue(view, HOME_INPUTS.amount) ?? "");
   if (limit === undefined) return inputErrors({ [HOME_INPUTS.amount]: limitAmountHelp });
@@ -233,6 +272,8 @@ async function handleSubmission(actor: Actor, { view }: ViewSubmission) {
     case HOME_MODALS.key:
       failed = await saveKey(actor, view);
       break;
+    case HOME_MODALS.ownOAuthApp:
+      return saveOwnOAuthApp(actor, view);
     case HOME_MODALS.limit:
       failed = await saveLimit(actor, view, false);
       break;

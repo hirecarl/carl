@@ -24,6 +24,7 @@ import type {
   McpActor,
   McpCatalogEntry,
   McpOAuthClients,
+  McpOwnApp,
   McpPreset,
   McpSearchRequest,
   McpSearchResult,
@@ -54,11 +55,12 @@ import {
   connectionCommand,
   customConnectionName,
   escapeSlack,
+  ownAppConnect,
   slackToolName,
 } from "./commands.js";
 import { linkTtlMs } from "./crypto.js";
 import type { McpCrypto } from "./crypto.js";
-import { mcpCallbackState } from "./oauth.js";
+import { mcpCallbackState, mcpSharedCallbackUrl, ownAppPurpose } from "./oauth.js";
 import { newConnectionId, toolAnnotations } from "./store.js";
 import type { McpConnection, McpStore, McpToolRow } from "./store.js";
 
@@ -75,6 +77,7 @@ function personalTarget(target: string) {
 
 type Command = z.input<typeof commandRequest>;
 type ConnectAction = Extract<Command["action"], { kind: "connect" }>;
+type ConnectionOrigin = Pick<ThreadRef, "channelId" | "threadTs">;
 interface CommandReply {
   readonly text: string;
   readonly acknowledgment?: string;
@@ -87,14 +90,11 @@ interface CommandReply {
  * summary by DM and returns the browser to the web app's Connections page.
  */
 const webOrigin = "web";
+const homeOrigin = "home";
 
 export const webCommandRequest = z.object({
   actor: mcpActor,
-  action: connectionCommand.refine(
-    ({ kind }) =>
-      ["connect", "reconnect", "disconnect", "enable", "disable", "allow", "deny"].includes(kind),
-    "That connection command is unavailable on the web.",
-  ),
+  action: z.union([connectionCommand.refine(({ kind }) => kind !== "connections"), ownAppConnect]),
 });
 export type WebCommandRequest = z.input<typeof webCommandRequest>;
 export type WebCommandResult =
@@ -114,6 +114,7 @@ export interface WebConnections {
   readonly connections: readonly WebConnection[];
   /** Presets this deployment can't sign in to, because their vendor's OAuth app isn't set. */
   readonly notSetUp: readonly McpPreset[];
+  readonly ownAppRedirectUrl?: string;
 }
 interface TaskRole {
   readonly expires: number;
@@ -170,6 +171,7 @@ export interface McpSelection {
 interface Services {
   readonly baseUrl: string;
   readonly allowPrivate: boolean;
+  readonly hosted: boolean;
   /** Pre-registered OAuth clients for vendors without dynamic registration. */
   readonly oauthClients: McpOAuthClients;
   readonly workspace: WorkspaceId;
@@ -293,7 +295,12 @@ export class WorkspaceMcp {
       status: row.status,
       private: row.visibility === "private",
     }));
-    return { role, connections, notSetUp };
+    return {
+      role,
+      connections,
+      notSetUp,
+      ...(role === "admin" && { ownAppRedirectUrl: mcpSharedCallbackUrl(this.services.baseUrl) }),
+    };
   }
 
   async webDetail(raw: McpActor, rawId: string) {
@@ -312,22 +319,28 @@ export class WorkspaceMcp {
         host: new URL(row.url).host,
         status: row.status,
         private: row.visibility === "private",
+        ...(role === "admin" && this.store.credential(id, "oauth-app") && { ownAppSaved: true }),
         tools: this.toolsFor(row).map(({ name, policy }) => ({ name, policy })),
       },
     };
   }
 
-  /** Manage a visible connection from the web, with the same rules as in Slack. */
-  async webCommand(raw: WebCommandRequest): Promise<WebCommandResult> {
+  /** Manage a connection from the dashboard or start an OAuth app connection from App Home. */
+  async formCommand(raw: WebCommandRequest, source: "web" | "home"): Promise<WebCommandResult> {
     const parsed = webCommandRequest.safeParse(raw);
     if (!parsed.success) return { kind: "message", text: "That change isn't available here." };
     const { actor, action } = parsed.data;
-    const reply = await this.executeCommand({
-      action,
-      actor,
-      channelId: webOrigin,
-      threadTs: webOrigin,
-    });
+    const ref = { channelId: source === "web" ? webOrigin : homeOrigin, threadTs: source };
+    let reply: CommandReply;
+    if (action.kind === "connect-own-app") {
+      if (!(await this.orgMatches(actor.orgId))) return { kind: "message", text: missing };
+      if ((await this.role(actor)) !== "admin") return { kind: "message", text: adminRequired };
+      reply = await this.startConnection(action, actor, ref, action.app);
+    } else if (source === "web") {
+      reply = await this.executeCommand({ action, actor, ...ref });
+    } else {
+      return { kind: "message", text: "That change isn't available here." };
+    }
     return reply.url ? { kind: "redirect", url: reply.url } : { kind: "message", text: reply.text };
   }
 
@@ -536,9 +549,10 @@ export class WorkspaceMcp {
   }
 
   private async startConnection(
-    { target, name: alias, private: isPrivate }: ConnectAction,
+    { target, name: alias, private: isPrivate }: Omit<ConnectAction, "kind">,
     actor: McpActor,
-    ref: Pick<ThreadRef, "channelId" | "threadTs">,
+    ref: ConnectionOrigin,
+    app?: McpOwnApp,
   ): Promise<CommandReply> {
     const preset = findMcpPreset(target);
     const candidate = preset ? mcpPresets[preset].url : target;
@@ -560,6 +574,7 @@ export class WorkspaceMcp {
           new URL(mcpPresets[name].url).href.replace(/\/$/, "") === url.href.replace(/\/$/, ""),
       );
     const definition = matching && mcpPresets[matching];
+    if (definition && app) return { text: "Use your own OAuth app with a custom MCP endpoint." };
     if (definition && alias)
       return { text: `Use the preset name ${definition.name} for this endpoint.` };
     const notSetUp = matching && presetNotSetUp(matching, this.services.oauthClients);
@@ -567,6 +582,22 @@ export class WorkspaceMcp {
     const hostname = url.hostname.replace(/^mcp\./, "");
     const name =
       definition?.name ?? customConnectionName(alias ?? hostname.split(".")[0] ?? hostname);
+    if (app && !isPrivate) {
+      const matches = (row: McpConnection) =>
+        this.belongs(row, actor.orgId) &&
+        row.visibility === "workspace" &&
+        row.url === url.href &&
+        (row.status === "failed" || row.status === "pending");
+      const candidates = this.store.list().filter(matches);
+      const retry = candidates.find((row) => row.name === name) ?? candidates[0];
+      if (retry) {
+        const reply = await this.withConnection(retry.id, async () => {
+          const row = this.store.get(retry.id);
+          if (row && matches(row)) return this.replaceOwnApp(row, actor, ref, app);
+        });
+        if (reply) return reply;
+      }
+    }
     if (!name) return { text: "Choose a distinct connection name with `connect <URL> as <name>`." };
     return this.inLane(name, () =>
       this.saveConnection(
@@ -578,14 +609,17 @@ export class WorkspaceMcp {
         },
         actor,
         ref,
+        app,
       ),
     );
   }
 
+  /** Runs in the connection name's lane, also used by `withConnection`. */
   private async saveConnection(
     connection: Pick<McpConnection, "name" | "preset" | "url" | "visibility">,
     actor: McpActor,
-    ref: Pick<ThreadRef, "channelId" | "threadTs">,
+    ref: ConnectionOrigin,
+    app: McpOwnApp | undefined,
   ): Promise<CommandReply> {
     if (!(await this.orgMatches(actor.orgId))) return { text: missing };
     const { name, preset, url, visibility } = connection;
@@ -618,6 +652,9 @@ export class WorkspaceMcp {
           acknowledgment: "I sent you a direct message.",
         };
       }
+      if (app && ["pending", "needs_auth", "failed"].includes(existing.status)) {
+        return this.replaceOwnApp(existing, actor, ref, app);
+      }
       return this.reissue(existing, ref);
     }
 
@@ -641,8 +678,41 @@ export class WorkspaceMcp {
       origin_channel: ref.channelId,
       origin_thread_ts: ref.threadTs,
     };
-    this.store.create(row);
+    const sealed = app && (await this.sealApp(row, app));
+    if (app && !(await this.orgMatches(actor.orgId))) return { text: missing };
+    this.store.create(row, sealed);
     return this.issueLink(row);
+  }
+
+  private async replaceOwnApp(
+    row: McpConnection,
+    actor: McpActor,
+    ref: ConnectionOrigin,
+    app: McpOwnApp,
+  ): Promise<CommandReply> {
+    if (!(await this.orgMatches(actor.orgId))) return { text: missing };
+    const sealed = await this.sealApp(row, app);
+    await this.services.client.remove(row);
+    if (!(await this.orgMatches(actor.orgId))) return { text: missing };
+    this.store.replaceOwnApp(
+      {
+        ...row,
+        owner_member_id: actor.memberId,
+        origin_channel: ref.channelId,
+        origin_thread_ts: ref.threadTs,
+      },
+      sealed,
+    );
+    return this.issueLink(row);
+  }
+
+  private sealApp(row: McpConnection, app: McpOwnApp) {
+    return this.services.crypto.seal(
+      row.workspace_id,
+      row.id,
+      ownAppPurpose(row.org_id),
+      JSON.stringify(app),
+    );
   }
 
   private async manage(
@@ -660,7 +730,7 @@ export class WorkspaceMcp {
         if (row.status !== "disabled") return notice(`${escapeSlack(row.name)} is ${row.status}.`);
         try {
           if (
-            (row.auth !== "bearer" || this.store.bearer(row.id)) &&
+            (row.auth !== "bearer" || this.store.credential(row.id, "bearer")) &&
             (await this.services.client.connect(row)).state === "ready"
           ) {
             this.store.state(row, "active");
@@ -691,7 +761,7 @@ export class WorkspaceMcp {
     }
   }
 
-  private reissue(row: McpConnection, ref: Pick<ThreadRef, "channelId" | "threadTs">) {
+  private reissue(row: McpConnection, ref: ConnectionOrigin) {
     if (row.status === "active" || row.status === "disabled") {
       return {
         text: `${escapeSlack(row.name)} is ${row.status}. Use \`connections\` to check its status.`,
@@ -701,7 +771,7 @@ export class WorkspaceMcp {
     return this.issueLink(row, ref);
   }
 
-  private async issueLink(row: McpConnection, ref?: Pick<ThreadRef, "channelId" | "threadTs">) {
+  private async issueLink(row: McpConnection, ref?: ConnectionOrigin) {
     const nonce = crypto.randomUUID();
     const token = await this.services.crypto.sign({
       workspaceId: row.workspace_id,
@@ -1032,7 +1102,11 @@ export class WorkspaceMcp {
       try {
         await this.services.client.close(row);
         if (secret)
-          this.store.saveBearer(row.id, await cipher.seal(workspace, row.id, "bearer", secret));
+          this.store.saveCredential(
+            row.id,
+            "bearer",
+            await cipher.seal(workspace, row.id, "bearer", secret),
+          );
         const result = await this.services.client.connect(row);
         if (result.state === "ready") return await this.connected(row);
         if (result.state === "failed") reason = result.phase;
@@ -1057,6 +1131,13 @@ export class WorkspaceMcp {
       } catch (error) {
         // Server and SDK errors can contain credentials. Log only the error class.
         reason = failureReason(error);
+      }
+      if (
+        !row.preset &&
+        !this.store.credential(row.id, "oauth-app") &&
+        this.services.client.registrationRefused(row)
+      ) {
+        return this.registrationRefused(row);
       }
       return this.failed(row, reason);
     });
@@ -1106,20 +1187,45 @@ export class WorkspaceMcp {
     return this.toWeb(row, "failed") ?? failedPage();
   }
 
+  private async registrationRefused(row: McpConnection) {
+    this.store.state(row, "failed", "registration_refused");
+    const where = this.services.hosted
+      ? "the dashboard under Connections → Add any MCP server"
+      : "Carl’s App Home under Connections";
+    const help = `This server refused automatic OAuth registration. Choose “Use your own OAuth app” in ${where}.`;
+    if (row.origin_channel !== webOrigin && row.origin_channel !== homeOrigin) {
+      try {
+        await this.services.chat.postPrivateMessage?.(
+          this.threadFor(row),
+          row.owner_member_id,
+          help,
+          "",
+        );
+      } catch {
+        this.services.logger.warn("mcp.registration.reply_failed", { connectionId: row.id });
+      }
+    }
+    return failedPage(help);
+  }
+
+  private threadFor(row: McpConnection): ThreadRef {
+    return {
+      workspaceId: row.workspace_id,
+      channelId: row.origin_channel,
+      threadTs: row.origin_thread_ts,
+    };
+  }
+
   private async connected(row: McpConnection, authorized = false) {
     if (!authorized && !row.preset && !(await this.services.client.hasOAuthGrant(row)))
       this.store.setAuth(row, "none");
     this.store.state(row, "active");
     const tools = this.toolsFor(row);
     const summary = connectedSummary(row, tools);
-    const ref = {
-      workspaceId: row.workspace_id,
-      channelId: row.origin_channel,
-      threadTs: row.origin_thread_ts,
-    };
+    const ref = this.threadFor(row);
     try {
-      // Started from the web app: no thread to post in, so the person who connected gets a DM.
-      if (row.origin_channel === webOrigin)
+      // Form submissions have no thread, so the person who connected gets a DM.
+      if (row.origin_channel === webOrigin || row.origin_channel === homeOrigin)
         await this.services.chat.postPrivateMessage?.(ref, row.owner_member_id, summary, "");
       else if (row.visibility === "private")
         await replyPrivately(

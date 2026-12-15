@@ -5,7 +5,7 @@ import {
   mcpPresets,
   presetNotSetUp,
 } from "@carl/core";
-import type { McpOAuthClient, McpOAuthClients, McpPreset } from "@carl/core";
+import type { McpOAuthClients, McpPreset, OrgId } from "@carl/core";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { z } from "zod";
 import type { McpCrypto } from "./crypto.js";
@@ -36,15 +36,17 @@ const clientInformation = z
   })
   .catchall(z.json()) satisfies z.ZodType<ClientInformation>;
 /**
- * A preset's pre-registered OAuth client, for vendors without dynamic registration. `client` is
- * undefined when the deployment hasn't set the vendor's variables.
+ * A pre-registered OAuth client supplied by the operator or a workspace admin.
  */
 export interface PreRegisteredSignIn {
-  readonly client: McpOAuthClient | undefined;
-  readonly notSetUp: string;
+  readonly client:
+    { readonly clientId: string; readonly clientSecret?: string | undefined } | undefined;
+  readonly notSetUp?: string | undefined;
   readonly scopes?: readonly string[] | undefined;
   readonly params?: Readonly<Record<string, string>> | undefined;
 }
+
+export const ownAppPurpose = (org: OrgId | null) => `oauth-app/${org ?? ""}`;
 
 /** How a preset signs in when its vendor has no dynamic registration, or undefined. */
 export function preRegisteredSignIn(
@@ -119,7 +121,7 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     clientMetadataUrl: string | undefined,
     private readonly cipher: McpCrypto,
     private readonly bearer: (id: string) => (() => Promise<string | undefined>) | undefined,
-    private readonly preRegistered: (id: string) => PreRegisteredSignIn | undefined,
+    private readonly preRegistered: (id: string) => Promise<PreRegisteredSignIn | undefined>,
   ) {
     super(storage, workspace, callback, clientMetadataUrl ? { clientMetadataUrl } : {});
   }
@@ -128,12 +130,16 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     return mcpClientMetadata(this.redirectUrl);
   }
 
+  get signInFirst() {
+    return new URL(this.redirectUrl).pathname === "/mcp/callback";
+  }
+
   /**
    * On the shared callback, the nonce names the workspace so the router can find it. The stored
    * state matches the SDK's own, which checks it on the callback.
    */
   override async state() {
-    if (new URL(this.redirectUrl).pathname !== "/mcp/callback") return super.state();
+    if (!this.signInFirst) return super.state();
     const random = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))).slice(0, 21);
     const nonce = `${this.clientName}~${random}`;
     if (!this.retired) {
@@ -200,28 +206,33 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     return this.save("tokens", tokens.parse(value));
   }
 
-  /** The vendor's pre-registered client, read from the environment and never stored. */
-  private preRegisteredClient() {
-    const signIn = this.preRegistered(this.serverId);
-    if (!signIn) return;
+  override async clientInformation(
+    context?: Parameters<DurableObjectOAuthClientProvider["clientInformation"]>[0],
+  ) {
+    if (this.retired) return;
+    if (!this.signInFirst) return this.read("client", clientInformation);
+    const generation = this.generation;
+    const signIn = await this.preRegistered(this.serverId);
     // Refuse before the redirect rather than try dynamic registration the vendor lacks.
-    if (!signIn.client) throw new ValidationError(signIn.notSetUp);
-    return { signIn, client: signIn.client };
-  }
-
-  override clientInformation() {
-    const preset = this.preRegisteredClient();
-    if (!preset) return this.read("client", clientInformation);
-    this.clientId = preset.client.clientId;
-    return Promise.resolve({
-      client_id: preset.client.clientId,
-      client_secret: preset.client.clientSecret,
-    });
+    if (!this.isCurrent(generation) || !signIn?.client)
+      throw new ValidationError(signIn?.notSetUp ?? "OAuth app is unavailable.");
+    const key = this.oauthKey("issuer");
+    const issuer = this.storage.kv.get<string | undefined>(key);
+    if (context && issuer && issuer !== context.issuer)
+      throw new ValidationError("The OAuth app's authorization server changed.");
+    if (context && !issuer) this.storage.kv.put(key, context.issuer);
+    const { clientId, clientSecret } = signIn.client;
+    this.clientId = clientId;
+    return {
+      client_id: clientId,
+      ...(clientSecret && { client_secret: clientSecret }),
+      ...(context && { issuer: context.issuer }),
+    };
   }
 
   override saveClientInformation(info: ClientInformation) {
     this.clientId = info.client_id;
-    if (this.preRegistered(this.serverId)) return Promise.resolve();
+    if (this.signInFirst) return Promise.resolve();
     return this.save("client", clientInformation.parse(info));
   }
 
@@ -254,10 +265,10 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
 
   override async redirectToAuthorization(url: URL) {
     if (this.bearer(this.serverId)) throw new ValidationError(keyRejected);
-    const preset = this.preRegisteredClient();
-    if (preset) {
-      // The preset's scopes replace every scope the server lists, such as Gmail's full access.
-      const { scopes, params } = preset.signIn;
+    const signIn = this.signInFirst ? await this.preRegistered(this.serverId) : undefined;
+    if (signIn) {
+      // Explicit scopes replace scopes advertised by the server.
+      const { scopes, params } = signIn;
       if (scopes) url.searchParams.set("scope", scopes.join(" "));
       for (const [name, value] of Object.entries(params ?? {})) url.searchParams.set(name, value);
     }

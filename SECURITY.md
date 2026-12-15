@@ -13,6 +13,8 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 ### Assets
 
 - Slack bot tokens and signing secrets; model API keys (BYOK and hosted); GitHub App private key and installation tokens; Stripe keys and webhook secret.
+- MCP OAuth tokens and client secrets. Carl encrypts customer-supplied OAuth app credentials at rest and deletes them when the connection is removed.
+- The App Home modal shows the MCP OAuth client secret as you type, and Slack includes it in the modal's submission state. The hosted dashboard masks the field.
 - Content Carl reads while working: Slack threads, tool results, repository code.
 - Each org's prepaid balance and ledger.
 

@@ -2,7 +2,6 @@ import {
   checkOutboundUrl,
   guardedMcpFetch,
   mcpInputSchema,
-  mcpPresets,
   mcpResultLimit,
   truncateUtf8,
 } from "@carl/core";
@@ -85,9 +84,6 @@ export class WorkspaceMcpClient {
     const authUrl = restoreFlow ? (saved?.auth_url ?? undefined) : undefined;
     const clientId = saved?.client_id ?? undefined;
     const url = checkOutboundUrl(row.url, { allowPrivate: this.allowPrivate });
-    // Google's servers answer `initialize` and `tools/list` without a token and refuse only tool
-    // calls. Treat that as a sign-in request, so a connection never becomes active unsigned.
-    const signInFirst = Boolean(row.preset && mcpPresets[row.preset].oauthClient);
     // The SDK also blocks private literals. For local development only, set the
     // live destination after its inert registration and before any handshake.
     let registrationUrl = url.href;
@@ -137,7 +133,8 @@ export class WorkspaceMcpClient {
             await response.body?.cancel();
             throw new BearerRejected(keyRejected);
           }
-          if (signInFirst && response.ok && unsignedServerCall(input, init, url)) {
+          // Some servers answer discovery unsigned. A configured app always starts with sign-in.
+          if (provider.signInFirst && response.ok && unsignedServerCall(input, init, url)) {
             await response.body?.cancel();
             return new Response(null, { status: 401 });
           }
@@ -213,6 +210,15 @@ export class WorkspaceMcpClient {
       connection?.connectionState === "authenticating" ||
       connection?.accessRefused === true ||
       (row.auth === "bearer" && connection?.connectionError?.includes(keyRejected) === true)
+    );
+  }
+
+  registrationRefused(row: McpConnection) {
+    const error = this.manager.mcpConnections[row.sdk_server_id]?.connectionError ?? "";
+    // The pinned SDK records a failure message instead of exposing the original error here.
+    return (
+      error.includes("does not support dynamic client registration") ||
+      /Dynamic Client Registration rejected \(HTTP 4\d\d\)/.test(error)
     );
   }
 

@@ -46,6 +46,8 @@ export interface ConnectionsHome {
   readonly github: boolean;
   /** Hosted only: the web app's Connections page. */
   readonly webUrl?: string | undefined;
+  /** Self-hosted only: App Home can open the custom OAuth connection form. */
+  readonly ownApp?: boolean;
 }
 
 export type BudgetView =

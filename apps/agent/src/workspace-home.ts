@@ -237,6 +237,7 @@ export class WorkspaceHome {
         mcp: connections(org, member, isAdmin),
         notSetUp: this.services.presetsNotSetUp,
         github,
+        ownApp: !this.services.hosted,
         ...(this.services.connectionsUrl ? { webUrl: this.services.connectionsUrl } : {}),
       },
       spend,

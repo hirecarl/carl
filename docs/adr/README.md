@@ -45,3 +45,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0037](0037-plan-gate-and-own-key.md) | The plan gate and the workspace's own AI key | Proposed |
 | [0038](0038-task-receipts.md) | Private task receipts | Proposed |
 | [0039](0039-web-dashboard.md) | Hosted web dashboard for workspace settings | Proposed |
+| [0041](0041-own-oauth-app-for-mcp.md) | Bring your own OAuth app for MCP servers without dynamic registration | Proposed |

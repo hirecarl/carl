@@ -1,5 +1,6 @@
 import type {
   McpPreset,
+  McpOwnApp,
   MemberId,
   MemberRole,
   MicroUsd,
@@ -38,6 +39,12 @@ export interface Connection {
 }
 export type Action =
   | { readonly kind: "connect"; readonly target: string; readonly private: boolean }
+  | {
+      readonly kind: "connect-own-app";
+      readonly target: string;
+      readonly private: boolean;
+      readonly app: McpOwnApp;
+    }
   | { readonly kind: "reconnect" | "disconnect" | "enable" | "disable"; readonly id: string }
   | { readonly kind: "allow" | "deny"; readonly id: string; readonly tool: string };
 
@@ -119,10 +126,12 @@ export interface ConnectionsBinding {
     readonly role: MemberRole;
     readonly connections: readonly (Connection & { readonly preset: McpPreset | null })[];
     readonly notSetUp: readonly McpPreset[];
+    readonly ownAppRedirectUrl?: string;
   }>;
   detail(caller: Caller & { readonly id: string }): Promise<{
     readonly role: MemberRole;
     readonly connection?: Connection & {
+      readonly ownAppSaved?: boolean;
       readonly tools: readonly { readonly name: string; readonly policy: ToolPolicy }[];
     };
   }>;
