@@ -25,7 +25,7 @@ export const analysisLimits = {
 };
 
 const description =
-  "Run Python 3 with pandas, numpy, matplotlib (Agg) and openpyxl, without network access. Inputs are written to ./in/. Write files to attach to ./out/ (png, jpg, svg, pdf, xlsx, csv, txt, json or md, up to 1 MiB each); Carl attaches them to the reply. Print a short summary to stdout. Files in the working directory last until the reply ends.";
+  "Run Python 3 with pandas, numpy, matplotlib (Agg), openpyxl and ReportLab, without network access. Inputs go in ./in/. Carl attaches files from ./out/ (png, jpg, svg, pdf, xlsx, csv, txt, json or md, up to 1 MiB each). For a PDF report, use `from carl_report import Report` and create `report = Report(title)`. Add content with `heading(text)`, `paragraph(text)`, `table(dataframe_or_rows)` (first row is the header), and `figure(matplotlib_fig)`, then call `report.save('out/report.pdf')`. Print a short summary to stdout. Files in the working directory last until the reply ends.";
 const analysisInstruction =
   "To compute, chart or build a spreadsheet or PDF, call run_python. Pass data from call_tool results as inputs by handle, or small data as content; the code has no network.";
 

@@ -11,7 +11,7 @@ The weekly pulse job ("pull numbers, analyse, chart, post") needs Carl to comput
 ## Decision
 Chat and MCP replies get a `run_python` tool that runs a script in the thread's existing sandbox. Files the script writes to `out/` are attached to the reply.
 
-- **Stack.** Python 3 with pandas, numpy, matplotlib (Agg) and openpyxl, from Debian's packages in `container/Dockerfile`. Nothing is installed at run time.
+- **Stack.** Python 3 with pandas, numpy, matplotlib (Agg), openpyxl and ReportLab, from Debian's packages in `container/Dockerfile`. The image includes `carl_report.Report` for PDF reports with text, tables and matplotlib figures. Nothing is installed at run time.
 - **Inputs.** The model passes up to 10 text files, 1 MiB in total. Each one is either inline content or a stored `call_tool` result passed by its `r_…` handle, so large tool results reach the script without the model copying them. They are written to `in/`.
 - **Outputs.** The tool returns the exit code and the last 16 KiB of stdout and stderr, labeled untrusted. The sandbox returns regular files from `out/` with an allowed type (png, jpg, svg, pdf, xlsx, csv, txt, json, md), at most 5 files, 1 MiB each and 4 MiB in total. It lists what it left out and why.
 - **Limits.** Each run gets 1 to 120 seconds, 60 by default, and never more than the task has left. The script runs as the unprivileged `carl` user (the same `setpriv` path as coding), in its own session, with `RLIMIT_AS` 2 GiB, `RLIMIT_FSIZE` 64 MiB, `RLIMIT_NPROC` 128 and a CPU limit. Its environment holds only locale, matplotlib and thread-count variables, so there are no secrets in it.
