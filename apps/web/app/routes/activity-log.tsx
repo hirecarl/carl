@@ -19,7 +19,7 @@ const labels = {
   spend: "Spend",
 } satisfies Record<AuditFilter, string>;
 
-export default function ActivityLog({ loaderData }: Route.ComponentProps) {
+export default function ActivityLog({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
   const { filter, notice, rows, team } = loaderData;
   return (
     <>

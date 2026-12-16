@@ -14,10 +14,12 @@ import { setupNetwork } from "@msw/cloudflare";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
-import { RouterContextProvider } from "react-router";
+import { createElement } from "react";
+import { renderToReadableStream } from "react-dom/server";
+import { RouterContextProvider, StaticRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
-import { loader as auditLoader } from "../app/routes/activity-log.js";
+import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
@@ -2181,6 +2183,17 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
         detail: { kind: "schedule", action, id: "abc234" },
       })),
       {
+        id: "connection-change",
+        at: 2,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: {
+          kind: "connection",
+          action: "changed",
+          connection: { id: "mcp-123", preset: null },
+        },
+      },
+      {
         id: "settled",
         at: 3,
         actor: memberId.parse("UAUDITOR"),
@@ -2203,7 +2216,9 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
   const url = `${origin}/app/activity-log?team=TAUDIT&type=all&memberId=UFORGED`;
   const request = new Request(url, { headers: { Cookie: owner.cookie } });
 
-  await expect(auditLoader({ request, context })).resolves.toMatchObject({
+  const loaderData = await auditLoader({ request, context });
+  if (loaderData instanceof Response) throw new Error("Expected activity log data");
+  expect(loaderData).toMatchObject({
     team: "TAUDIT",
     filter: "all",
     rows: [
@@ -2211,9 +2226,20 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
       { link: null, summary: "Ada created the webhook for scheduled task abc234." },
       { link: null, summary: "Ada rotated the webhook secret for scheduled task abc234." },
       { link: null, summary: "Ada removed the webhook for scheduled task abc234." },
+      { link: null, summary: "Ada changed the sign-in app for the mcp-123 connection." },
       { link: null, summary: "Ada spent $0.24 on a task." },
     ],
   });
+  const stream = await renderToReadableStream(
+    createElement(
+      StaticRouter,
+      { location: "/app/activity-log" },
+      createElement(ActivityLog, { loaderData }),
+    ),
+  );
+  expect(await new Response(stream).text()).toContain(
+    "<td>Ada changed the sign-in app for the mcp-123 connection.</td>",
+  );
   expect(audit).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "TAUDIT",
     orgId: owner.org,
