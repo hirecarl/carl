@@ -1,4 +1,5 @@
 import {
+  auditToolName,
   checkOutboundUrl,
   compactInput,
   connectionId,
@@ -19,6 +20,7 @@ import {
   truncateUtf8,
 } from "@carl/core";
 import type {
+  AuditSetting,
   ChatPlatform,
   Logger,
   McpActor,
@@ -39,6 +41,7 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import { z } from "zod";
+import type { RecordSetting } from "../workspace-audit.js";
 import {
   bearerForm,
   connectLinkExpired,
@@ -173,6 +176,7 @@ interface Services {
   /** Pre-registered OAuth clients for vendors without dynamic registration. */
   readonly oauthClients: McpOAuthClients;
   readonly workspace: WorkspaceId;
+  readonly audit: RecordSetting;
   readonly store: McpStore;
   readonly crypto: McpCrypto;
   readonly client: WorkspaceMcpClient;
@@ -499,6 +503,7 @@ export class WorkspaceMcp {
         this.store.state(row, "disabled");
         await this.services.client.remove(row);
         this.store.delete(row.id);
+        this.auditConnection(row, actor.memberId, "removed");
         return {
           text: `Disconnected ${escapeSlack(row.name)}.`,
           acknowledgment: "I sent you a direct message.",
@@ -642,6 +647,7 @@ export class WorkspaceMcp {
       origin_thread_ts: ref.threadTs,
     };
     this.store.create(row);
+    this.auditConnection(row, actor.memberId, "added");
     return this.issueLink(row);
   }
 
@@ -654,6 +660,7 @@ export class WorkspaceMcp {
     switch (action.kind) {
       case "disable":
         this.store.state(row, "disabled");
+        if (row.status !== "disabled") this.auditConnection(row, actor.memberId, "disabled");
         await this.services.client.close(row);
         return notice(`Disabled ${escapeSlack(row.name)}.`);
       case "enable":
@@ -664,6 +671,7 @@ export class WorkspaceMcp {
             (await this.services.client.connect(row)).state === "ready"
           ) {
             this.store.state(row, "active");
+            this.auditConnection(row, actor.memberId, "enabled");
             return notice(`Enabled ${escapeSlack(row.name)}.`);
           }
         } catch {
@@ -684,11 +692,33 @@ export class WorkspaceMcp {
           return notice("Carl refuses tools marked destructive or missing a usable input schema.");
         }
         this.store.setToolAccess(row.id, tool.name, actor.memberId, action.kind);
+        this.services.audit(actor.orgId, actor.memberId, {
+          kind: "tool_policy",
+          connection: this.auditConnectionRef(row),
+          tool: auditToolName(tool.name),
+          policy: allowed ? "auto" : "off",
+        });
         return notice(`${allowed ? "Allowed" : "Denied"} ${slackToolName(tool.name)}.`);
       }
       default:
         return { text: adminRequired };
     }
+  }
+
+  private auditConnectionRef(row: McpConnection) {
+    return { id: row.id, preset: row.visibility === "workspace" ? row.preset : null };
+  }
+
+  private auditConnection(
+    row: McpConnection,
+    actor: MemberId,
+    action: Extract<AuditSetting, { kind: "connection" }>["action"],
+  ) {
+    this.services.audit(row.org_id ?? undefined, actor, {
+      kind: "connection",
+      action,
+      connection: this.auditConnectionRef(row),
+    });
   }
 
   private reissue(row: McpConnection, ref: Pick<ThreadRef, "channelId" | "threadTs">) {

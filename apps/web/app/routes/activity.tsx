@@ -1,6 +1,8 @@
 import { formatUsd } from "@carl/core";
+import { Link } from "react-router";
 import { activityPage } from "../../src/activity.js";
 import { servicesContext } from "../context.js";
+import { dashboardLink } from "../dashboard-link.js";
 import { Badge, Empty, Notice, PageTitle, Panel } from "../dashboard-ui.js";
 import { dayAndTime, fullDay, timeOfDay } from "../dates.js";
 import type { Route } from "./+types/activity.js";
@@ -89,10 +91,15 @@ function History({ rows }: { readonly rows: readonly Row[] }) {
 }
 
 export default function Activity({ loaderData }: Route.ComponentProps) {
-  const { rows, notice } = loaderData;
+  const { rows, notice, team, canAudit } = loaderData;
   return (
     <>
       <PageTitle title="Activity">Your recent tasks in Slack.</PageTitle>
+      {canAudit && (
+        <p>
+          <Link to={dashboardLink("/app/activity-log", team)}>View workspace activity log</Link>
+        </p>
+      )}
       <Notice>{notice}</Notice>
       {rows && (
         <>

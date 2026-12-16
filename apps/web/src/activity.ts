@@ -39,9 +39,13 @@ export async function activityPage(request: Request, services: Services) {
       updatedAt: row.updatedAt,
       cost: charges.get(row.taskId),
     }));
-    return { role: result.role, rows };
+    return { role: result.role, rows, canAudit: result.canAudit };
   });
   if (data instanceof Response) return data;
   const { result, ...scope } = data;
-  return { ...scope, rows: result?.role !== "ineligible" ? result?.rows : undefined };
+  return {
+    ...scope,
+    rows: result?.role !== "ineligible" ? result?.rows : undefined,
+    canAudit: result?.role !== "ineligible" && result?.canAudit,
+  };
 }

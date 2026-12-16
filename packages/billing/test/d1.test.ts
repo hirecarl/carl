@@ -17,6 +17,7 @@ import Stripe from "stripe";
 import { expect, it } from "vitest";
 import {
   D1LedgerRepository,
+  auditSpend,
   dailyOrgSpend,
   HostedBillingGate,
   handleStripeWebhook,
@@ -316,6 +317,26 @@ it("pages an organization ledger by time and ID without exposing another org", a
   if (!second.newer) throw new Error("Expected a newer page");
   const back = await orgLedger(db, local, { limit: 2, after: second.newer });
   expect(back).toEqual(first);
+});
+
+it("filters zero-cost settlements and limits audit spend after grouping", async () => {
+  const org = await seed("audit-spend");
+  await env.DB.prepare(
+    `INSERT INTO ledger_entries
+    (id, org_id, kind, amount_micro_usd, member_id, task_id, spend_kind, idempotency_key, created_at)
+    VALUES
+      ('one', ?1, 'settle', 40, 'member', 'task', 'model', 'one', 10),
+      ('two', ?1, 'settle', 20, 'member', 'task', 'tool', 'two', 20),
+      ('free', ?1, 'settle', 0, 'member', 'free-task', 'model', 'free', 30),
+      ('topup', ?1, 'topup', 100, NULL, NULL, NULL, 'topup', 5)`,
+  )
+    .bind(org)
+    .run();
+
+  await expect(auditSpend(env.DB, org, 0, ["one", "two", "free"], 2)).resolves.toMatchObject([
+    { at: 20, actor: "member", detail: { kind: "settled", amount: 60, spendKind: null } },
+    { at: 5, actor: null, detail: { kind: "topup", amount: 100 } },
+  ]);
 });
 
 it("pages forward through the ledger with an after cursor", async () => {

@@ -1,6 +1,7 @@
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
-import { microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
+import { memberId, microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
+import type { AuditRow } from "@carl/core";
 import { createDb } from "@carl/db";
 import {
   signStripeWebhook,
@@ -16,6 +17,7 @@ import { HttpResponse, http } from "msw";
 import { RouterContextProvider } from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
+import { loader as auditLoader } from "../app/routes/activity-log.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
@@ -1638,6 +1640,7 @@ function dashboardBinding(): ConnectionsBinding {
     changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
     activity: () => Promise.resolve({ role: "ineligible" }),
+    audit: () => Promise.resolve({ role: "ineligible" }),
     taskDefaults: () => Promise.resolve({ role: "ineligible" }),
     createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
     learnedFacts: () => Promise.resolve(undefined),
@@ -2121,4 +2124,91 @@ it("keeps every ready-made prompt within the agent's limit and to one tool", () 
     // A task that only reads says so, because some connections can also make changes.
     if (tools.length) expect(prompt).toContain("Only read, don’t");
   }
+});
+
+it("loads Activity log for the signed-in workspace and omits rows for members", async () => {
+  const owner = await signIn("WebAudit");
+  mockSlackInstall("TAUDIT", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const link = "https://example.slack.com/archives/C_AUDIT/p123456";
+  const webhookActions: Extract<AuditRow["detail"], { kind: "schedule" }>["action"][] = [
+    "webhook_created",
+    "webhook_rotated",
+    "webhook_removed",
+  ];
+  const audit = vi.fn<ConnectionsBinding["audit"]>().mockResolvedValue({
+    role: "admin",
+    rows: [
+      {
+        id: "approval",
+        at: 1,
+        actor: memberId.parse("UAUDITOR"),
+        link,
+        detail: {
+          kind: "approval",
+          decision: "approve",
+          tool: "create_issue",
+          channelId: "C_AUDIT",
+        },
+      },
+      ...webhookActions.map((action): AuditRow => ({
+        id: action,
+        at: 2,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: { kind: "schedule", action, id: "abc234" },
+      })),
+      {
+        id: "settled",
+        at: 3,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: { kind: "settled", amount: microUsd(240_000), spendKind: null },
+      },
+    ],
+  });
+  const directory = vi.fn<ConnectionsBinding["directory"]>().mockImplementation(({ kind }) =>
+    Promise.resolve({
+      names: [
+        kind === "members" ? { id: "UAUDITOR", name: "Ada" } : { id: "C_AUDIT", name: "eng" },
+      ],
+      partial: false,
+    }),
+  );
+  const binding = { ...dashboardBinding(), audit, directory };
+  const context = new RouterContextProvider();
+  context.set(servicesContext, () => webServices({ ...env, CARL_AGENT: binding }, Date.now));
+  const url = `${origin}/app/activity-log?team=TAUDIT&type=all&memberId=UFORGED`;
+  const request = new Request(url, { headers: { Cookie: owner.cookie } });
+
+  await expect(auditLoader({ request, context })).resolves.toMatchObject({
+    team: "TAUDIT",
+    filter: "all",
+    rows: [
+      { link, summary: "Ada approved create_issue in #eng." },
+      { link: null, summary: "Ada created the webhook for scheduled task abc234." },
+      { link: null, summary: "Ada rotated the webhook secret for scheduled task abc234." },
+      { link: null, summary: "Ada removed the webhook for scheduled task abc234." },
+      { link: null, summary: "Ada spent $0.24 on a task." },
+    ],
+  });
+  expect(audit).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "TAUDIT",
+    orgId: owner.org,
+    memberId: "UWebAudit",
+    filter: "all",
+  });
+  audit.mockResolvedValueOnce({ role: "member" });
+  directory.mockClear();
+  await expect(auditLoader({ request, context })).resolves.toMatchObject({
+    notice: "Only workspace admins can view the activity log.",
+    rows: undefined,
+  });
+  expect(directory).not.toHaveBeenCalled();
+
+  await expect(auditLoader({ request: new Request(url), context })).resolves.toMatchObject({
+    status: 302,
+  });
+  expect(audit).toHaveBeenCalledTimes(2);
 });

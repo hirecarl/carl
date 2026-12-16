@@ -1003,6 +1003,30 @@ it("creates, rotates and removes a webhook, sending its URL only privately", asy
   expect((await hook(f.team, second)).status).toBe(404);
   await post(f.team, { text: `schedule webhook delete ${saved.id}` });
   expect(latestPost()).toBe(`Schedule ${saved.id} has no webhook.`);
+
+  const changes = await storedRows(
+    f,
+    `SELECT actor, detail, link FROM audit_events
+    WHERE kind = 'schedule' AND json_extract(detail, '$.action') LIKE 'webhook_%'
+    ORDER BY rowid`,
+  );
+  expect(changes).toEqual([
+    {
+      actor: creator,
+      detail: JSON.stringify({ kind: "schedule", action: "webhook_created", id: saved.id }),
+      link: null,
+    },
+    {
+      actor: admin,
+      detail: JSON.stringify({ kind: "schedule", action: "webhook_rotated", id: saved.id }),
+      link: null,
+    },
+    {
+      actor: creator,
+      detail: JSON.stringify({ kind: "schedule", action: "webhook_removed", id: saved.id }),
+      link: null,
+    },
+  ]);
 });
 
 it("runs a webhook-only schedule on each POST with its payload as untrusted data", async () => {

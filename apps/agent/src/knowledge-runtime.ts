@@ -21,6 +21,7 @@ import {
 } from "./knowledge-query.js";
 import { day, extraction, hour, ideaOutput, knowledgeAccount } from "./knowledge-schema.js";
 import { syncKnowledge } from "./knowledge-sync.js";
+import type { RecordSetting } from "./workspace-audit.js";
 import { WorkspaceKnowledge } from "./workspace-knowledge.js";
 import type { KnowledgeStore } from "./workspace-knowledge.js";
 import { errorCode } from "./wiring/config.js";
@@ -47,6 +48,7 @@ const busyBackoffMs = 15 * 60_000;
 const userFailureTtl = 5 * 60_000;
 
 interface RuntimeOptions {
+  readonly audit: RecordSetting;
   readonly workspace: WorkspaceId;
   readonly storage: DurableObjectStorage;
   readonly config: ReturnType<typeof agentConfig>;
@@ -119,6 +121,10 @@ export class KnowledgeRuntime {
     const session = await this.begin();
     if (!session) return false;
     session.store.choose(channels, chosenBy, Date.now());
+    this.options.audit(session.install.orgId, chosenBy, {
+      kind: "learning_channels",
+      count: channels.length,
+    });
     return true;
   }
 
@@ -290,6 +296,7 @@ export class KnowledgeRuntime {
     if (!ready || !(await this.canRead(org, channel, user))) return false;
     if (ready.current()?.generation !== generation || !forgetFact(ready, id, Date.now()))
       return false;
+    this.options.audit(org, user, { kind: "fact_forgotten", id });
     this.options.logger.info("knowledge.forgotten", {
       workspaceId: this.options.workspace,
       memberId: user,

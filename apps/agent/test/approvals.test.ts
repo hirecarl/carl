@@ -28,7 +28,7 @@ const other = memberId.parse("U_OTHER");
 const channel = "C_APPROVE";
 const threadTs = "300.001";
 const permalink = (channel: string, ts: string) =>
-  `https://example.slack.com/archives/${channel}/p${ts}`;
+  `https://example.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
 const network = setupNetwork();
 const slack: { method: string; fields: Record<string, string> }[] = [];
 const toolCalls: { name: string | undefined; arguments: unknown }[] = [];
@@ -410,6 +410,19 @@ it("runs the call once for a double click and a duplicate queue delivery", async
   expect(toolCalls.map(({ name }) => name)).toEqual(["get_report", "list_reports"]);
   expect(model.doStreamCalls).toHaveLength(3);
   expect(sent("chat.update")).toHaveLength(1);
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await vi.waitFor(async () => {
+    await expect(
+      workspace.dashboardAudit({ workspaceId: team, memberId: admin, filter: "approvals" }),
+    ).resolves.toMatchObject([
+      {
+        id: row.id,
+        actor: requester,
+        link: permalink(channel, threadTs),
+        detail: { kind: "approval", decision: "approve", tool: "list_reports" },
+      },
+    ]);
+  });
 }, 20_000);
 
 it("refuses a click from someone else, then accepts an admin's", async () => {

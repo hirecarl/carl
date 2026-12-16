@@ -9,3 +9,5 @@ Carl uses Slack data to provide these features to the workspace that authorized 
 Carl deletes channel knowledge when Slack reports an uninstall or bot token revocation. Billing records keep usage and charge metadata.
 
 Carl keeps a 30-day list of when and where each member asked him for something, without the message text, and deletes the list on uninstall.
+
+Carl keeps up to 1,000 approval decisions and settings changes per workspace for up to 90 days. Each entry records who acted, when, what changed, and a Slack thread link for approvals when available. The log excludes messages, instructions, prompts, tool arguments, and credentials. Carl clears these entries on uninstall. Workspace admins can view them alongside recent settled charges and organization credit top-ups in the hosted dashboard.

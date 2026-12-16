@@ -1,9 +1,8 @@
-import { ValidationError, memberId, microUsd, reservationId, taskId } from "@carl/core";
+import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
 import type { MicroUsd, OrgId, TaskReceipt } from "@carl/core";
-import { ledgerEntries } from "@carl/db";
-import type { createDb } from "@carl/db";
+import { createDb, ledgerEntries } from "@carl/db";
 import { buildReceipt } from "@carl/metering";
-import { and, asc, desc, eq, gt, inArray, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 interface LedgerCursor {
@@ -49,6 +48,66 @@ const selection = {
   inputTokens: ledgerEntries.inputTokens,
   outputTokens: ledgerEntries.outputTokens,
 };
+
+/** Top-ups fund the whole org. A settlement must also be present in the selected workspace's ledger. */
+export async function auditSpend(
+  database: D1Database,
+  org: OrgId,
+  since: number,
+  workspaceKeys: readonly string[],
+  limit: number,
+) {
+  const {
+    id,
+    createdAt,
+    kind,
+    amount,
+    spendKind,
+    taskId: task,
+    memberId: actor,
+    orgId,
+    idempotencyKey,
+  } = ledgerEntries;
+  const byTask = sql`${kind} = 'settle' AND ${task} IS NOT NULL`;
+  const rowId = sql<string>`CASE WHEN ${byTask} THEN 'task:' || json_array(${task}, ${actor})
+    ELSE 'spend:' || ${id} END`;
+  const at = sql<number>`max(${createdAt})`;
+  const entries = await createDb(database)
+    .select({
+      id: rowId,
+      at,
+      kind,
+      actor,
+      amount: sql<number>`sum(${amount})`,
+      spendKind: sql`CASE WHEN ${byTask} THEN NULL ELSE ${spendKind} END`,
+    })
+    .from(ledgerEntries)
+    .where(
+      and(
+        eq(orgId, org),
+        gt(createdAt, since),
+        or(
+          eq(kind, "topup"),
+          and(
+            eq(kind, "settle"),
+            gt(amount, 0),
+            sql`${idempotencyKey} IN (SELECT value FROM json_each(${JSON.stringify(workspaceKeys)}))`,
+          ),
+        ),
+      ),
+    )
+    .groupBy(rowId, kind, actor)
+    .orderBy(desc(at), desc(rowId))
+    .limit(limit)
+    .all();
+  return auditRow.array().parse(
+    entries.map(({ kind, amount, spendKind, ...entry }) => ({
+      ...entry,
+      link: null,
+      detail: kind === "topup" ? { kind, amount } : { kind: "settled", amount, spendKind },
+    })),
+  );
+}
 
 export async function orgLedger(
   db: ReturnType<typeof createDb>,
