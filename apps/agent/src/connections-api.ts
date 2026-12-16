@@ -190,8 +190,8 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
         return { notice: "Choose public channels that aren't shared with another company." };
       }
     }
-    const notice = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
-    return { notice };
+    const result = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
+    return typeof result === "string" ? { notice: result } : result;
   }
 
   async learnedFacts(raw: z.input<typeof learned>) {

@@ -1,5 +1,6 @@
 import { memberId } from "@carl/core";
 import type { Logger, MemberId, WorkspaceId } from "@carl/core";
+import { providerKeySavedNotice } from "@carl/slack";
 import { z } from "zod";
 import { learningChannelIds } from "./knowledge-runtime.js";
 import { limitAmountHelp, readLimitAmount } from "./limit-amount.js";
@@ -60,16 +61,16 @@ export async function changeSettings(
       };
       return messages[result.kind];
     }
-    case "save-key":
-      return (
-        (await saveCheckedModelKey(
-          action,
-          workspaceId,
-          logger,
-          (input) => store.saveModelKey({ ...by, input }),
-          "Model key storage is unavailable. Ask whoever runs Carl to enable it.",
-        )) ?? "Provider key saved."
+    case "save-key": {
+      const error = await saveCheckedModelKey(
+        action,
+        workspaceId,
+        logger,
+        (input) => store.saveModelKey({ ...by, input }),
+        "Model key storage is unavailable. Ask whoever runs Carl to enable it.",
       );
+      return error ?? { notice: providerKeySavedNotice, keySaved: true as const };
+    }
     case "remove-key":
       return (await store.removeModelKey({
         workspaceId,

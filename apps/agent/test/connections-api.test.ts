@@ -1,5 +1,5 @@
 import { memberId, orgId, taskId, workspaceId } from "@carl/core";
-import { D1SlackInstallations, importTokenKey } from "@carl/slack";
+import { D1SlackInstallations, importTokenKey, providerKeySavedNotice } from "@carl/slack";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
 import { applyD1Migrations, createExecutionContext, runInDurableObject } from "cloudflare:test";
@@ -661,10 +661,11 @@ hosted("checks provider keys, keeps them secret, and requires a key in own-key m
   try {
     const rejected = await save();
     expect(rejected.notice).toContain("That key didn't work.");
+    expect(rejected).not.toHaveProperty("keySaved");
     expect(JSON.stringify(rejected)).not.toContain(key);
     status = 200;
     const saved = await save();
-    expect(saved).toEqual({ notice: "Provider key saved." });
+    expect(saved).toEqual({ notice: providerKeySavedNotice, keySaved: true });
     expect(checked).toHaveBeenCalledTimes(2);
     await expect(own()).resolves.toEqual({ notice: "AI mode saved." });
     await expect(remove()).resolves.toEqual({

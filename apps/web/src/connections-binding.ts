@@ -148,7 +148,9 @@ export interface ConnectionsBinding {
   directory(
     request: Caller & { readonly kind: "channels" | "members" },
   ): Promise<SlackNames | undefined>;
-  changeSettings(request: Caller & { readonly action: SettingsChange }): Promise<Notice>;
+  changeSettings(
+    request: Caller & { readonly action: SettingsChange },
+  ): Promise<Notice & { readonly keySaved?: true }>;
   learnedFacts(request: Caller & { readonly query: string }): Promise<LearnedFacts | undefined>;
   forgetLearnedFact(request: Caller & { readonly id: number }): Promise<Notice>;
   schedules(
