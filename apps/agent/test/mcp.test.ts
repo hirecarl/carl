@@ -128,13 +128,16 @@ function mockMcp(
   offered: readonly FixtureTool[] = tools,
   beforeToolCall?: () => Promise<void>,
 ) {
+  const { origin, pathname, search } = new URL(url);
+  const endpoint = origin + pathname;
   network.use(
-    http.get(url, () => {
+    http.get(endpoint, () => {
       mcpRequests++;
       return new HttpResponse(null, { status: 405 });
     }),
-    http.post(url, async ({ request }) => {
+    http.post(endpoint, async ({ request }) => {
       mcpRequests++;
+      expect(new URL(request.url).search).toBe(search);
       const denied = authorize(request);
       if (denied) return denied;
       const { id, method, params } = rpc.parse(await request.json());
@@ -801,7 +804,9 @@ function mockOAuthMcp(url: string, offered: readonly FixtureTool[]) {
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
   const pkce = { challenge: null as string | null };
   network.use(
-    http.get(resource, () => HttpResponse.json({ resource: url, authorization_servers: [issuer] })),
+    http.get(resource, () =>
+      HttpResponse.json({ resource: origin + pathname, authorization_servers: [issuer] }),
+    ),
     http.get(`${issuer}/.well-known/oauth-authorization-server`, () =>
       HttpResponse.json({
         issuer,
@@ -1194,6 +1199,38 @@ it("connects Close by its key and selects it by name with CRM, never the verb", 
     ["create_lead", "ask"],
     ["submit_feedback", "ask"],
   ]);
+  const id = z.string().parse(chosen.tools[0]?.connectionId);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+}, 25_000);
+
+it("connects the Cloudflare preset with its fixed query and keeps curated reads in a large catalog", async () => {
+  const url = "https://mcp.cloudflare.com/mcp?codemode=false";
+  const inputSchema: JSONSchema7 = { type: "object" };
+  const pkce = mockOAuthMcp(url, [
+    { name: "dns_records_create", inputSchema },
+    ...Array.from({ length: 500 }, (_, i) => ({ name: `other_tool_${String(i)}`, inputSchema })),
+    { name: "dns_records_list", inputSchema },
+  ]);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const connect = (target: string) =>
+    stub.mcpCommand({
+      actor: admin,
+      ...anchor,
+      action: { kind: "connect", target, private: false },
+    });
+  const custom = await connect(`${url}&extra=1`);
+  expect(custom.text).toContain("Use an endpoint URL without a query or fragment");
+  const bare = await connect("https://mcp.cloudflare.com/mcp");
+  expect(() => connectUrl(bare.text)).not.toThrow();
+  const start = await connect("cloudflare");
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect((await browser(callback.href)).status).toBe(200);
+  const chosen = await stub.mcpTools({ actor: member, text: "show me the Cloudflare DNS records" });
+  expect(chosen.private).toBe(false);
+  expect(chosen.tools).toHaveLength(500);
+  const policies = new Map(chosen.tools.map(({ name, policy }) => [name, policy]));
+  expect(policies.get("dns_records_list")).toBe("auto");
+  expect(policies.get("dns_records_create")).toBe("ask");
   const id = z.string().parse(chosen.tools[0]?.connectionId);
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);

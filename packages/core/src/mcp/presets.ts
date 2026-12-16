@@ -31,6 +31,7 @@ export const mcpPreset = z.enum([
   "pipedrive",
   "fireflies",
   "calendly",
+  "cloudflare",
 ]);
 export type McpPreset = z.output<typeof mcpPreset>;
 
@@ -1067,6 +1068,28 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
       "notetaker-list_recaps",
       "notetaker-get_recap",
       "notetaker-get_recap_transcript",
+    ]),
+  },
+  cloudflare: {
+    name: "Cloudflare",
+    // OAuth with dynamic registration or a client metadata document, checked on 2026-12-15:
+    // https://mcp.cloudflare.com/.well-known/oauth-protected-resource/mcp
+    // https://mcp.cloudflare.com/.well-known/oauth-authorization-server
+    url: "https://mcp.cloudflare.com/mcp?codemode=false",
+    auth: "oauth",
+    docs: "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+    capabilities: "look up accounts, DNS records, Worker names and Cloudflare docs",
+    // Native tool names checked on 2026-12-15 in the docs above and Cloudflare's generated tools:
+    // https://github.com/cloudflare/mcp/tree/main/src/generated/forge-mcp
+    // Zone details can include verification keys. They ask, as do raw logs, Worker source,
+    // tools that return credentials, and every write.
+    readOnly: new Set([
+      "docs",
+      "accounts_list",
+      "accounts_get",
+      "dns_records_list",
+      "dns_records_get",
+      "workers_scripts_search",
     ]),
   },
 };

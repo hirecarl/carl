@@ -1,6 +1,7 @@
 import { mcpPreset, memberId } from "@carl/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { ONBOARDING_ACTIONS, sendWelcomeDm, welcomeMessage } from "./index.js";
+import { connectLaterText } from "./onboarding.js";
 
 const welcome = {
   botToken: "xoxb-fixture",
@@ -56,4 +57,8 @@ it("offers a public channel picker, one button per preset connection and a skip"
   const without = JSON.stringify(welcomeMessage({ ...welcome, channelLearning: false }));
   expect(without).not.toContain("onboarding:channels");
   expect(without).toContain(ONBOARDING_ACTIONS.skip);
+});
+
+it("includes Cloudflare in the connect commands sent after skipping setup", () => {
+  expect(connectLaterText()).toContain("`connect cloudflare`");
 });
