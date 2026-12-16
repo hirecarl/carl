@@ -113,7 +113,43 @@ function Connected({
   );
 }
 
-function CustomServer({ team }: { readonly team: string }) {
+function OAuthAppFields({ redirectUrl }: { readonly redirectUrl: string }) {
+  return (
+    <div className="stack">
+      <label className="stack">
+        Redirect URL to register with your provider
+        <input className="field mono" value={redirectUrl} readOnly />
+      </label>
+      <label className="stack">
+        Client ID
+        <input className="field" name="clientId" required maxLength={512} autoComplete="off" />
+      </label>
+      <label className="stack">
+        Client secret (optional for public clients)
+        <input
+          className="field"
+          name="clientSecret"
+          type="password"
+          maxLength={4096}
+          autoComplete="new-password"
+        />
+      </label>
+      <label className="stack">
+        Scopes (optional, separated by spaces)
+        <input className="field" name="scopes" maxLength={2048} />
+      </label>
+    </div>
+  );
+}
+
+function CustomServer({
+  team,
+  redirectUrl,
+}: {
+  readonly team: string;
+  readonly redirectUrl: string | undefined;
+}) {
+  const [ownApp, setOwnApp] = useState(false);
   return (
     <Panel
       id="custom"
@@ -132,7 +168,12 @@ function CustomServer({ team }: { readonly team: string }) {
             placeholder="https://mcp.example.com/mcp"
             maxLength={2048}
           />
-          <button className="btn" type="submit" name="intent" value="connect">
+          <button
+            className="btn"
+            type="submit"
+            name="intent"
+            value={ownApp ? "connect-own-app" : "connect"}
+          >
             Connect
           </button>
         </div>
@@ -140,6 +181,21 @@ function CustomServer({ team }: { readonly team: string }) {
           <input type="checkbox" name="private" />
           Only me
         </label>
+        {redirectUrl && (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={ownApp}
+                onChange={() => {
+                  setOwnApp((selected) => !selected);
+                }}
+              />
+              Use your own OAuth app
+            </label>
+            {ownApp && <OAuthAppFields redirectUrl={redirectUrl} />}
+          </>
+        )}
       </form>
     </Panel>
   );
@@ -220,7 +276,9 @@ function Catalog({ data }: { readonly data: Data }) {
           <Empty>No services match. Try another name.</Empty>
         </div>
       )}
-      {role === "admin" && <CustomServer team={team} />}
+      {role === "admin" && (
+        <CustomServer key={team} team={team} redirectUrl={data.ownAppRedirectUrl} />
+      )}
     </>
   );
 }

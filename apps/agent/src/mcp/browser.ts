@@ -32,12 +32,8 @@ export const notSetUpPage = (reason: string) =>
   page("Not set up on this deployment", html`<p>${reason}</p>`, 400);
 export const connectedPage = () =>
   page("Connected", html`<p>Return to Slack for the tool list.</p>`);
-export const failedPage = () =>
-  page(
-    "Connection failed",
-    html`<p>Return to Slack and ask Carl for a new connection link.</p>`,
-    400,
-  );
+export const failedPage = (help = "Return to Slack and ask Carl for a new connection link.") =>
+  page("Connection failed", html`<p>${help}</p>`, 400);
 
 interface KeyPreset {
   readonly name: string;

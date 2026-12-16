@@ -14,6 +14,7 @@ import {
   describeSchedule,
   mcpPreset,
   mcpPresets,
+  mcpOwnApp,
   memberId,
   microUsd,
   oauthClientsFor,
@@ -65,6 +66,7 @@ import {
   mcpCallbackUrl,
   mcpClientUrl,
   mcpSharedCallbackUrl,
+  ownAppPurpose,
   preRegisteredSignIn,
 } from "./mcp/oauth.js";
 import { McpStore } from "./mcp/store.js";
@@ -346,6 +348,7 @@ export class WorkspaceAgent extends Agent<Env> {
         workspace: account,
         baseUrl,
         allowPrivate,
+        hosted: config.CARL_MODE === "hosted",
         oauthClients,
         store,
         crypto: cipher,
@@ -360,7 +363,8 @@ export class WorkspaceAgent extends Agent<Env> {
           allowPrivate,
           (row) =>
             this.createMcpOAuthProvider(
-              row.preset && mcpPresets[row.preset].oauthClient
+              (row.preset && mcpPresets[row.preset].oauthClient) ||
+                store.credential(row.id, "oauth-app")
                 ? mcpSharedCallbackUrl(baseUrl)
                 : mcpCallbackUrl(baseUrl, account),
             ),
@@ -437,13 +441,25 @@ export class WorkspaceAgent extends Agent<Env> {
       (id) =>
         state.store.get(id)?.auth === "bearer"
           ? async () => {
-              const sealed = state.store.bearer(id);
+              const sealed = state.store.credential(id, "bearer");
               return sealed === undefined
                 ? undefined
                 : state.crypto.open(this.name, id, "bearer", sealed);
             }
           : undefined,
-      (id) => preRegisteredSignIn(state.store.get(id)?.preset, state.oauthClients),
+      async (id) => {
+        const row = state.store.get(id);
+        if (!row) return;
+        if (row.preset) return preRegisteredSignIn(row.preset, state.oauthClients);
+        const sealed = state.store.credential(id, "oauth-app");
+        if (!sealed) return;
+        const client = mcpOwnApp.parse(
+          JSON.parse(
+            await state.crypto.open(row.workspace_id, id, ownAppPurpose(row.org_id), sealed),
+          ),
+        );
+        return { client, scopes: client.scopes ? client.scopes.split(/ +/) : undefined };
+      },
     );
   }
 
@@ -464,8 +480,17 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async mcpWebCommand(request: WebCommandRequest): Promise<WebCommandResult> {
     return (
-      (await this.integrations?.webCommand(request)) ?? { kind: "message", text: mcpSetupRequired }
+      (await this.integrations?.formCommand(request, "web")) ?? {
+        kind: "message",
+        text: mcpSetupRequired,
+      }
     );
+  }
+
+  async mcpHomeConnect(request: WebCommandRequest): Promise<WebCommandResult> {
+    if (agentConfig(this.env).CARL_MODE === "selfhost" && this.integrations)
+      return this.integrations.formCommand(request, "home");
+    return { kind: "message", text: mcpSetupRequired };
   }
 
   async mcpCommand(request: z.input<typeof commandRequest>) {

@@ -35,7 +35,7 @@ const policies = {
 type Connection = NonNullable<Route.ComponentProps["loaderData"]["connection"]>;
 
 function Manage({
-  connection: { id, name, status },
+  connection: { id, name, status, ownAppSaved },
   admin,
   team,
 }: {
@@ -47,6 +47,7 @@ function Manage({
   return (
     <Panel id="manage" title="Manage connection">
       <div className="panel-body">
+        {admin && ownAppSaved && <p className="fine">OAuth app saved</p>}
         <form method="post" className="row">
           <TeamField team={team} />
           <input type="hidden" name="id" value={id} />

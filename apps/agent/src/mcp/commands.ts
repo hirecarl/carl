@@ -4,6 +4,7 @@ import {
   connectionId,
   findMcpPreset,
   mcpActor,
+  mcpOwnApp,
   mcpPresetWords,
   toolAccess,
 } from "@carl/core";
@@ -26,8 +27,19 @@ const alias = z
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/i)
   .max(32);
 const toolName = z.string().min(1).max(128);
+const connect = z.object({
+  kind: z.literal("connect"),
+  target,
+  name: alias.optional(),
+  private: z.boolean(),
+});
+/** Available only to the dashboard and App Home forms. */
+export const ownAppConnect = connect.extend({
+  kind: z.literal("connect-own-app"),
+  app: mcpOwnApp,
+});
 export const connectionCommand = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("connect"), target, name: alias.optional(), private: z.boolean() }),
+  connect,
   z.object({ kind: z.literal("connections") }),
   z.object({ kind: connectionAction, id: connectionId }),
   z.object({ kind: toolAccess, id: connectionId, tool: toolName }),

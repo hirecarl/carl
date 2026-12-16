@@ -12,6 +12,7 @@ import {
   memberLimitModal,
   modelKeyModal,
   noticeModal,
+  ownOAuthAppModal,
   readKeyModalMetadata,
   switchToOwnKeyModal,
 } from "./modals.js";
@@ -35,7 +36,7 @@ function state(overrides: Partial<HomeState> = {}): HomeState {
         { provider: "openrouter", status: "unset" },
       ],
     },
-    connections: { mcp: [{ name: "Linear <ops>", status: "active" }], github: true },
+    connections: { mcp: [{ name: "Linear <ops>", status: "active" }], github: true, ownApp: true },
     spend: {
       member: {
         spent: microUsd(1_250_000),
@@ -61,6 +62,16 @@ const view = (home: HomeState) => homeView(homeSections(home, mascot));
 const json = (blocks: readonly AnyHomeTabBlock[]) => JSON.stringify(blocks);
 const headers = (blocks: readonly AnyHomeTabBlock[]) =>
   blocks.flatMap((block) => (block.type === "header" ? [block.text.text] : []));
+
+it("warns that the OAuth client secret is visible in Slack", () => {
+  const { blocks } = ownOAuthAppModal("https://carl.example.test/mcp/callback");
+  expect(blocks.find((block) => block.block_id === HOME_INPUTS.clientSecret)).toMatchObject({
+    hint: {
+      type: "plain_text",
+      text: "Slack shows the secret as you type. The hosted dashboard masks it.",
+    },
+  });
+});
 
 /** Every interactive element in a view: action blocks, inputs and accessory controls. */
 function controls(blocks: readonly AnyHomeTabBlock[]) {
@@ -94,6 +105,7 @@ it("starts with the unchanged intro and lists every settings section for admins"
     "actions",
     "button",
     "button",
+    "actions",
     "actions",
     "button",
   ]);

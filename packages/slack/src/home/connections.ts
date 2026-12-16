@@ -35,12 +35,10 @@ function presetHint(
   );
 }
 
-export function connectionsSection({
-  mcp,
-  notSetUp,
-  github,
-  webUrl,
-}: ConnectionsHome): HomeSection {
+export function connectionsSection(
+  { mcp, notSetUp, github, webUrl, ownApp }: ConnectionsHome,
+  admin: boolean,
+): HomeSection {
   let mcpText = "*MCP:* not set up on this deployment.";
   if (mcp?.length === 0) mcpText = "*MCP:* no connections yet.";
   else if (mcp) {
@@ -57,6 +55,9 @@ export function connectionsSection({
     section(`*GitHub:* ${github ? "configured" : "not configured"}`),
     ...(mcp && webUrl
       ? [actions({ ...button("Manage in browser", HOME_ACTIONS.manageConnections), url: webUrl })]
+      : []),
+    ...(mcp && admin && ownApp
+      ? [actions(button("Use your own OAuth app", HOME_ACTIONS.openOwnOAuthApp))]
       : []),
     context(
       "Manage MCP connections with `@Carl connect` and `@Carl connections`." +

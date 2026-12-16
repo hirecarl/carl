@@ -1,4 +1,4 @@
-import { connectionId, mcpPreset, mcpPresets, workspaceId } from "@carl/core";
+import { connectionId, mcpOwnApp, mcpPreset, mcpPresets, workspaceId } from "@carl/core";
 import type { McpPreset, MemberRole } from "@carl/core";
 import { redirect } from "react-router";
 import { z } from "zod";
@@ -21,6 +21,11 @@ const form = z.discriminatedUnion("intent", [
   z.object({
     intent: z.literal("connect"),
     target: z.union([mcpPreset, z.url({ protocol: /^https$/ }).max(2_048)]),
+    private: z.literal("on").optional(),
+  }),
+  mcpOwnApp.extend({
+    intent: z.literal("connect-own-app"),
+    target: z.url({ protocol: /^https$/ }).max(2_048),
     private: z.literal("on").optional(),
   }),
   z.object({ intent: z.enum(["reconnect", "enable", "disable"]), id: connectionId }),
@@ -79,6 +84,7 @@ export async function connectionsPage(request: Request, services: Services) {
       role: "ineligible" as const,
       connections: [],
       notSetUp: Array<McpPreset>(),
+      ownAppRedirectUrl: undefined,
       connected: undefined,
       failed: undefined,
     };
@@ -100,6 +106,7 @@ export async function connectionsPage(request: Request, services: Services) {
       )
       .toSorted((a, b) => Number(b.status === "active") - Number(a.status === "active")),
     notSetUp: listed.notSetUp,
+    ownAppRedirectUrl: listed.role === "admin" ? listed.ownAppRedirectUrl : undefined,
     connected: listed.connections.some((row) => row.id === connected && row.status === "active")
       ? named(connected)
       : undefined,
@@ -144,14 +151,26 @@ export async function connectionsAction(request: Request, services: Services) {
   const binding = services.connections;
   if (!binding) return { notice: dashboardUnavailable };
   if (!caller) return { notice: fullMemberRequired };
-  const action: Action =
-    data.intent === "connect"
-      ? { kind: "connect", target: data.target, private: data.private === "on" }
-      : "tool" in data
-        ? { kind: data.intent, id: data.id, tool: data.tool }
-        : { kind: data.intent, id: data.id };
+  const action = connectionChange(data);
   const result = await agentData(() => binding.run({ ...caller, action }));
   if (!result) return { notice: dashboardUnavailable };
   if (result.kind === "redirect") return redirect(result.url, 303);
   return { notice: plainText(result.text) };
+}
+
+function connectionChange(data: z.output<typeof form>): Action {
+  if (data.intent === "connect-own-app") {
+    const { clientId, clientSecret, scopes, target } = data;
+    return {
+      kind: data.intent,
+      target,
+      private: data.private === "on",
+      app: { clientId, clientSecret, scopes },
+    };
+  }
+  if (data.intent === "connect")
+    return { kind: data.intent, target: data.target, private: data.private === "on" };
+  return "tool" in data
+    ? { kind: data.intent, id: data.id, tool: data.tool }
+    : { kind: data.intent, id: data.id };
 }

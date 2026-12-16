@@ -36,6 +36,7 @@ const oauthToken = "fixture-linear-access";
 const oauthRefresh = "fixture-linear-refresh";
 const clientSecret = "fixture-client-secret";
 const admin = { memberId: memberId.parse("U_ADMIN") };
+const otherAdmin = { memberId: memberId.parse("U_OTHER_ADMIN") };
 const member = { memberId: memberId.parse("U_MEMBER") };
 const anchor = { channelId: "C_MCP", threadTs: "130.001" };
 const network = setupNetwork();
@@ -78,7 +79,9 @@ beforeEach(() => {
       if (params.method === "users.info") {
         return HttpResponse.json({
           ok: true,
-          user: { is_admin: field("user") === admin.memberId },
+          user: {
+            is_admin: [admin.memberId, otherAdmin.memberId].some((id) => id === field("user")),
+          },
         });
       }
       if (params.method === "conversations.open") {
@@ -802,7 +805,7 @@ const issuer = "https://issuer.example.test";
 function mockOAuthMcp(url: string, offered: readonly FixtureTool[]) {
   const { origin, pathname } = new URL(url);
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
-  const pkce = { challenge: null as string | null };
+  const pkce = { challenge: null as string | null, registered: 0 };
   network.use(
     http.get(resource, () =>
       HttpResponse.json({ resource: origin + pathname, authorization_servers: [issuer] }),
@@ -820,6 +823,7 @@ function mockOAuthMcp(url: string, offered: readonly FixtureTool[]) {
       }),
     ),
     http.post(`${issuer}/register`, async ({ request }) => {
+      pkce.registered++;
       const meta = z.object({ redirect_uris: z.url().array() }).parse(await request.json());
       return HttpResponse.json({
         ...meta,
@@ -1306,12 +1310,13 @@ it("accepts preset aliases in connect and keeps them out of custom names", () =>
 interface PreRegisteredServer {
   readonly url: string;
   readonly issuer: string;
-  readonly client: { readonly id: string; readonly secret: string };
+  readonly client: { readonly id: string; readonly secret?: string };
   readonly authMethods: readonly string[];
   readonly scopes: readonly string[];
   readonly offered: readonly FixtureTool[];
   /** Google answers `initialize` and `tools/list` without a token; others return 401. */
   readonly answersUnsigned?: boolean;
+  readonly advertisesRegistration?: boolean;
 }
 
 /** A vendor without dynamic registration: any registration attempt fails the test. */
@@ -1333,6 +1338,7 @@ function mockPreRegisteredMcp(server: PreRegisteredServer) {
         issuer: vendor,
         authorization_endpoint: `${vendor}/authorize`,
         token_endpoint: `${vendor}/token`,
+        ...(server.advertisesRegistration && { registration_endpoint: `${vendor}/register` }),
         response_types_supported: ["code"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: authMethods,
@@ -1346,12 +1352,13 @@ function mockPreRegisteredMcp(server: PreRegisteredServer) {
       const data = new URLSearchParams(new TextDecoder().decode(await request.arrayBuffer()));
       const basic = request.headers.get("authorization");
       if (authMethods.includes("client_secret_basic")) {
-        expect(basic).toBe(`Basic ${btoa(`${client.id}:${client.secret}`)}`);
+        const secret = z.string().parse(client.secret);
+        expect(basic).toBe(`Basic ${btoa(`${client.id}:${secret}`)}`);
       } else {
         expect(basic).toBeNull();
         expect([data.get("client_id"), data.get("client_secret")]).toEqual([
           client.id,
-          client.secret,
+          client.secret ?? null,
         ]);
       }
       expect(data.get("code")).toBe("fixture-authorization-code");
@@ -1397,6 +1404,137 @@ function approveVendor(begin: Response, vendor: string, seen: { challenge: strin
 }
 
 const readArgs: JSONSchema7 = { type: "object", properties: { query: { type: "string" } } };
+
+it.each([
+  { client: { id: "custom-client", secret: "custom-secret" }, methods: ["client_secret_post"] },
+  { client: { id: "custom-public" }, methods: ["none"] },
+])("uses an admin's stored OAuth app for $client.id", async ({ client, methods }) => {
+  const host = `${client.id}.example.test`;
+  const target = `https://${host}/mcp`;
+  const vendor = "https://customer-auth.example.test";
+  const seen = mockPreRegisteredMcp({
+    url: target,
+    issuer: vendor,
+    client,
+    authMethods: methods,
+    scopes: ["reports.write"],
+    offered: [],
+    advertisesRegistration: true,
+  });
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpHomeConnect({
+    actor: admin,
+    action: {
+      kind: "connect-own-app",
+      target,
+      private: false,
+      app: {
+        clientId: client.id,
+        clientSecret: client.secret,
+        scopes: "reports.read offline_access",
+      },
+    },
+  });
+  if (start.kind !== "redirect") throw new Error(start.text);
+  const { authorize, callback } = approveVendor(await browser(start.url), vendor, seen);
+  expect(authorize.searchParams.get("client_id")).toBe(client.id);
+  expect(authorize.searchParams.get("scope")).toBe("reports.read offline_access");
+  expect(authorize.searchParams.has("client_secret")).toBe(false);
+  expect(callback.origin + callback.pathname).toBe(`${root}/mcp/callback`);
+  await restart(stub);
+  const resumed = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(seen.registered).toBe(0);
+  expect(seen.signed).toBeGreaterThan(0);
+  const { connections } = await resumed.mcpWebConnections(admin);
+  const id = z.string().parse(connections.find((row) => row.host === host)?.id);
+  await resumed.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("retries an aliased Slack connection in App Home and DMs the admin who saves it", async () => {
+  const target = "https://manual.example.test/mcp";
+  const vendor = "https://manual-auth.example.test";
+  const seen = mockPreRegisteredMcp({
+    url: target,
+    issuer: vendor,
+    client: { id: "manual-app" },
+    authMethods: ["none"],
+    scopes: [],
+    offered: [],
+  });
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const action = { kind: "connect", target, private: false } as const;
+  const start = await stub.mcpCommand({
+    actor: otherAdmin,
+    ...anchor,
+    action: { ...action, name: "manual-reports" },
+  });
+  const failure = await browser(connectUrl(start.text));
+  expect(failure.status).toBe(400);
+  expect(await failure.text()).toContain("Use your own OAuth app");
+  expect(messages.find(({ text }) => text.includes("Use your own OAuth app"))?.channel).toBe(
+    "D_MCP",
+  );
+  const { connections } = await stub.mcpWebConnections(admin);
+  const id = z.string().parse(connections.find(({ name }) => name === "manual-reports")?.id);
+  await stub.mcpCommand({
+    actor: otherAdmin,
+    ...anchor,
+    action: { ...action, private: true },
+  });
+  const retry = await stub.mcpHomeConnect({
+    actor: admin,
+    action: { ...action, kind: "connect-own-app", app: { clientId: "manual-app" } },
+  });
+  if (retry.kind !== "redirect") throw new Error(retry.text);
+  const rows = await runInDurableObject(stub, (_agent, state) =>
+    new McpStore(state.storage).list().filter((row) => row.url === target),
+  );
+  expect(rows).toMatchObject([
+    {
+      name: "manual",
+      status: "pending",
+      visibility: "private",
+      owner_member_id: otherAdmin.memberId,
+      origin_channel: anchor.channelId,
+    },
+    {
+      id,
+      name: "manual-reports",
+      status: "pending",
+      visibility: "workspace",
+      origin_channel: "home",
+      origin_thread_ts: "home",
+    },
+  ]);
+  const { callback } = approveVendor(await browser(retry.url), vendor, seen);
+  messages.length = 0;
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(messages.filter(({ method }) => method === "conversations.open")).toMatchObject([
+    { user: admin.memberId },
+  ]);
+  expect(messages.filter(({ text }) => text.includes("manual-reports is connected"))).toMatchObject(
+    [{ channel: "D_MCP", thread: "" }],
+  );
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("uses dynamic registration for a custom URL without an OAuth app", async () => {
+  const target = "https://dynamic.example.test/mcp";
+  const pkce = mockOAuthMcp(target, []);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target, private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect(callback.pathname).toBe("/mcp/callback/T_MCP_OAUTH");
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(pkce.registered).toBe(1);
+  const id = z.string().parse(callback.searchParams.get("state")?.split(".")[1]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
 
 it("signs in to Gmail with the pre-registered Google client and keeps it private", async () => {
   const google = "https://accounts.google.example.test";
@@ -1703,7 +1841,7 @@ it("moves connections to per-owner names and keeps their tools and credentials",
     return {
       connections: store.list().map(({ id, owner_member_id }) => [id, owner_member_id]),
       tools: store.tools(legacy).map(({ name }) => name),
-      bearer: store.bearer(legacy),
+      bearer: store.credential(legacy, "bearer"),
     };
   });
   expect(after).toEqual({

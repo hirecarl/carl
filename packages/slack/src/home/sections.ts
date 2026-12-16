@@ -31,7 +31,7 @@ export function homeSections(
     modelSection(state.model, isAdmin, ownKeys, aiMode !== undefined),
     ...(modelKeys && !aiMode ? [modelKeySection(modelKeys, isAdmin)] : []),
     instructionsSection(state.instructions, isAdmin),
-    connectionsSection(state.connections),
+    connectionsSection(state.connections, isAdmin),
     spendSection(state.spend, isAdmin),
     ...(isAdmin && state.autoTopUp ? [autoTopUpSection(state.autoTopUp)] : []),
     ...(state.receipts ? [receiptsSection(state.receipts)] : []),

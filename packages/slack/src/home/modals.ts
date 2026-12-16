@@ -1,4 +1,5 @@
 import type { ModalView } from "slack-web-api-client";
+import { escapeSlack } from "../escape.js";
 import { HOME_INPUTS, HOME_MODALS } from "./ids.js";
 import { KEY_NAMES, KEY_PROVIDERS, keyLink } from "./keys.js";
 import type { KeyProvider } from "./types.js";
@@ -132,6 +133,47 @@ export function memberLimitModal(): ModalView {
     },
     amountInput("Monthly limit"),
   ]);
+}
+
+export function ownOAuthAppModal(redirectUrl: string): ModalView {
+  const everyone = { text: plain("Whole workspace"), value: "workspace" };
+  const input = (id: string, label: string, maxLength: number, optional = false) =>
+    ({
+      type: "input",
+      block_id: id,
+      label: plain(label),
+      optional,
+      element: { type: "plain_text_input", action_id: id, max_length: maxLength },
+    }) satisfies ModalView["blocks"][number];
+  return {
+    ...modal("Your own OAuth app", HOME_MODALS.ownOAuthApp, [
+      section(`Register this redirect URL with your provider.\n\`${escapeSlack(redirectUrl)}\``),
+      input(HOME_INPUTS.mcpUrl, "MCP server URL", 2048),
+      input(HOME_INPUTS.clientId, "Client ID", 512),
+      {
+        ...input(
+          HOME_INPUTS.clientSecret,
+          "Client secret (optional for public clients)",
+          3000,
+          true,
+        ),
+        hint: plain("Slack shows the secret as you type. The hosted dashboard masks it."),
+      },
+      input(HOME_INPUTS.scopes, "Scopes (separated by spaces)", 2048, true),
+      {
+        type: "input",
+        block_id: HOME_INPUTS.mcpVisibility,
+        label: plain("Who can use this connection"),
+        element: {
+          type: "static_select",
+          action_id: HOME_INPUTS.mcpVisibility,
+          options: [everyone, { text: plain("Only me"), value: "private" }],
+          initial_option: everyone,
+        },
+      },
+    ]),
+    submit: plain("Save and connect"),
+  };
 }
 
 export function defaultLimitModal(): ModalView {

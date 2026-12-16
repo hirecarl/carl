@@ -136,6 +136,31 @@ it("requires a valid Slack signature", async () => {
   expect(requests).toEqual([]);
 });
 
+it("opens the custom OAuth form for admins and returns only a sign-in link after saving", async () => {
+  const team = newTeam();
+  const open = { action_id: "home:connections:oauth-app" };
+  await interact(action(team, member, open));
+  expect(methods()).not.toContain("views.open");
+  await interact(action(team, admin, open));
+  const modal = requests.find(({ method }) => method === "views.open")?.body.get("view");
+  expect(modal).toContain(`${root}/mcp/callback`);
+  const values = {
+    mcp_url: text("https://customer.example.test/mcp"),
+    client_id: text("fixture-oauth-client"),
+    client_secret: text("fixture-oauth-secret"),
+    scopes: text("reports.read"),
+    mcp_visibility: { type: "static_select", selected_option: { value: "private" } },
+  };
+  const send = (user: string) =>
+    interact(submission(team, user, "home:connections:oauth-app:submit", values));
+  expect(await (await send(member)).text()).toContain("Only workspace admins");
+  const updated = await (await send(admin)).text();
+  expect(updated).toContain("OAuth app saved");
+  expect(updated).toContain(`${root}/mcp/connect/`);
+  expect(updated).not.toContain("fixture-oauth-");
+  expect(publishedView().view).toContain("customer");
+});
+
 it.each([
   ["malformed JSON", "payload=%7Bnot-json"],
   ["no payload field", "token=abc"],
