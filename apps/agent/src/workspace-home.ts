@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { McpCrypto } from "./mcp/crypto.js";
 import { modelChoices, ownKeyDefault, sameModel } from "./model-choices.js";
 import { errorCode } from "./wiring/config.js";
+import type { RecordSetting } from "./workspace-audit.js";
 import type { WorkspaceMemory } from "./workspace-memory.js";
 import { keyProvider, modelKeyInput, workspaceInstructionsInput } from "./workspace-settings.js";
 import type { WorkspaceSettings } from "./workspace-settings.js";
@@ -80,6 +81,7 @@ interface HomeServices {
   /** Hosted only: the web app's Connections page for this workspace. */
   readonly connectionsUrl?: string | undefined;
   readonly currentOrg: () => Promise<OrgId | undefined>;
+  readonly audit: RecordSetting;
   /** Hosted only: the workspace's own-key switch. */
   readonly access?: HostedAccess | undefined;
   /** Hosted only: coding server jobs a day on the workspace's own key. */
@@ -246,10 +248,12 @@ export class WorkspaceHome {
   }
 
   async setModel({ value, setBy }: z.output<typeof modelChange>) {
-    const ownKey = await this.isOwnKey(await this.services.currentOrg());
+    const org = await this.services.currentOrg();
+    const ownKey = await this.isOwnKey(org);
     const chosen = this.choices(ownKey).find((spec) => modelOptionValue(spec) === value);
     if (!chosen) return false;
     this.services.settings.setModel(chosen, setBy, Date.now());
+    this.services.audit(org, setBy, { kind: "model", model: chosen });
     this.services.logger.info("settings.model_changed", {
       memberId: setBy,
       provider: chosen.provider,
@@ -260,9 +264,11 @@ export class WorkspaceHome {
   async saveKey({ input, setBy }: z.output<typeof modelKeyChange>) {
     const { crypto, settings, workspace, logger } = this.services;
     if (!crypto) return false;
+    const org = await this.services.currentOrg();
     const { provider, key } = input;
     const sealed = await crypto.seal(workspace, provider, purpose(provider), key);
     settings.setSealedKey(provider, sealed, setBy, Date.now());
+    this.services.audit(org, setBy, { kind: "model_key", action: "saved", provider });
     logger.info("settings.model_key_saved", { memberId: setBy, provider });
     return true;
   }
@@ -272,8 +278,10 @@ export class WorkspaceHome {
   }
 
   /** Saves or clears the workspace instructions. Callers check the actor is an admin. */
-  setInstructions({ text, setBy }: z.output<typeof instructionsChange>) {
+  async setInstructions({ text, setBy }: z.output<typeof instructionsChange>) {
+    const org = await this.services.currentOrg();
     this.services.settings.setInstructions(text, setBy, Date.now());
+    this.services.audit(org, setBy, { kind: "instructions", cleared: text.length === 0 });
     this.services.logger.info("settings.instructions_changed", {
       memberId: setBy,
       characters: text.length,
@@ -288,11 +296,13 @@ export class WorkspaceHome {
     return this.changeAi(async () => {
       const { settings, logger } = this.services;
       if (settings.sealedKey(provider) === undefined) return false;
+      const org = await this.services.currentOrg();
       const others = keyProvider.options.filter((each) => each !== provider && this.stored(each));
-      if (others.length === 0 && (await this.isOwnKey(await this.services.currentOrg()))) {
+      if (others.length === 0 && (await this.isOwnKey(org))) {
         return false;
       }
       settings.removeSealedKey(provider);
+      this.services.audit(org, removedBy, { kind: "model_key", action: "removed", provider });
       logger.info("settings.model_key_removed", { memberId: removedBy, provider });
       return true;
     });
@@ -313,18 +323,17 @@ export class WorkspaceHome {
       // Own-key mode with no key saved would leave the workspace unable to run anything.
       if (mode === "own" && !this.hasStoredKey()) return { kind: "no_key" };
       await access.setOwnKey(org, this.services.workspace, mode === "own", setBy, Date.now());
+      this.services.audit(org, setBy, { kind: "ai_mode", mode });
       logger.info("settings.ai_mode_changed", { memberId: setBy, mode });
       return { kind: "saved" };
     });
   }
 
   async deleteFact({ channelId, id, deletedBy }: z.output<typeof memoryDeletion>) {
-    const deleted = this.services.memory.deleteAsAdmin(
-      await this.services.currentOrg(),
-      channelId,
-      id,
-    );
+    const org = await this.services.currentOrg();
+    const deleted = this.services.memory.deleteAsAdmin(org, channelId, id);
     if (deleted) {
+      this.services.audit(org, deletedBy, { kind: "fact_forgotten", id });
       this.services.logger.info("memory.deleted_by_admin", {
         memberId: deletedBy,
         channelId,

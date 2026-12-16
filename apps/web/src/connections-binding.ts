@@ -1,4 +1,6 @@
 import type {
+  AuditFilter,
+  AuditRow,
   McpPreset,
   McpOwnApp,
   MemberId,
@@ -155,11 +157,19 @@ export interface ConnectionsBinding {
     | { readonly role: "ineligible" }
     | { readonly role: "admin" | "member"; readonly schedules: readonly DashboardSchedule[] }
   >;
-  activity(
-    caller: Caller,
-  ): Promise<
+  activity(caller: Caller): Promise<
     | { readonly role: "ineligible" }
-    | { readonly role: "admin" | "member"; readonly rows: readonly ActivityRow[] }
+    | {
+        readonly role: "admin" | "member";
+        readonly rows: readonly ActivityRow[];
+        readonly canAudit?: boolean;
+      }
+  >;
+  audit(
+    request: Caller & { readonly filter: AuditFilter },
+  ): Promise<
+    | { readonly role: "ineligible" | "member" }
+    | { readonly role: "admin"; readonly rows: readonly AuditRow[] }
   >;
   taskDefaults(caller: Caller): Promise<
     | { readonly role: "ineligible" }

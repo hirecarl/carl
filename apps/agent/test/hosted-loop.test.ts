@@ -1282,7 +1282,9 @@ function analysisModel() {
     inputTokens: { total: 9, noCache: 9, cacheRead: undefined, cacheWrite: undefined },
     outputTokens: { total: 4, text: 4, reasoning: undefined },
   };
-  const input = JSON.stringify({ code: "import pandas as pd\nprint('ok')" });
+  const input = JSON.stringify({
+    code: "from carl_report import Report\nReport('Revenue').save('out/revenue.pdf')",
+  });
   const steps = [
     [
       { type: "tool-call" as const, toolCallId: "py", toolName: "run_python", input },
@@ -1294,7 +1296,7 @@ function analysisModel() {
     ],
     [
       { type: "text-start" as const, id: "text" },
-      { type: "text-delta" as const, id: "text", delta: "Revenue rose 12%. Chart attached." },
+      { type: "text-delta" as const, id: "text", delta: "Revenue rose 12%. Report attached." },
       { type: "text-end" as const, id: "text" },
       { type: "finish" as const, finishReason: { unified: "stop" as const, raw: "stop" }, usage },
     ],
@@ -1312,25 +1314,25 @@ function analysisModel() {
   });
 }
 
-it("runs Python in the thread's sandbox, charges its time and uploads the chart", async () => {
+it("runs Python in the thread's sandbox, charges its time and uploads the PDF report", async () => {
   const team = workspaceId.parse("T_analysis");
   const org = orgId.parse("analysis-org");
   if (env.DB) await seed(team, org, 100_000);
-  const chart = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const pdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
   const sandbox = {
     run: vi.fn<AnalysisSandbox["run"]>().mockResolvedValue({
       exitCode: 0,
       stdout: "ok",
       stderr: "",
       truncated: false,
-      files: [{ name: "revenue.png", bytes: chart }],
+      files: [{ name: "revenue.pdf", bytes: pdf }],
       skipped: [],
     }),
     dispose: vi.fn<AnalysisSandbox["dispose"]>().mockResolvedValue(undefined),
   };
   const sandboxThreads: string[] = [];
   const model = analysisModel();
-  const { handlers, upload, complete } = slackFileUpload();
+  const { handlers, ticket, upload, complete } = slackFileUpload();
   network.use(...handlers);
 
   const eventId = "Ev_analysis";
@@ -1357,10 +1359,12 @@ it("runs Python in the thread's sandbox, charges its time and uploads the chart"
     expect.any(AbortSignal),
   );
   expect(sandbox.dispose).toHaveBeenCalledOnce();
-  expect(upload).toHaveBeenCalledExactlyOnceWith(chart, "application/octet-stream");
+  expect(ticket.mock.calls[0]?.[0].get("filename")).toBe("revenue.pdf");
+  expect(ticket.mock.calls[0]?.[0].get("length")).toBe(String(pdf.byteLength));
+  expect(upload).toHaveBeenCalledExactlyOnceWith(pdf, "application/pdf");
   expect(complete.mock.calls[0]?.[0].get("thread_ts")).toBe(ts);
   const stop = requests.find(({ method }) => method === "chat.stopStream");
-  expect(stop?.body.get("markdown_text")).toBe("Revenue rose 12%. Chart attached.");
+  expect(stop?.body.get("markdown_text")).toBe("Revenue rose 12%. Report attached.");
   if (env.DB) {
     const sandboxEntries = (await ledger.entries(org, {})).filter(
       (entry) => "spendKind" in entry && entry.spendKind === "sandbox",

@@ -61,6 +61,7 @@ describe("MCP presets", () => {
       pipedrive: ["oauth", "https://mcp.pipedrive.ai/mcp"],
       fireflies: ["oauth", "https://api.fireflies.ai/mcp"],
       calendly: ["oauth", "https://mcp.calendly.com"],
+      cloudflare: ["oauth", "https://mcp.cloudflare.com/mcp?codemode=false"],
     });
   });
 
@@ -125,6 +126,11 @@ describe("MCP presets", () => {
     expect(mcpPresets.calendly.private).toBe(true);
     expect(mcpPresets.granola.private).toBe(true);
     expect(mcpPresets.fireflies.private).toBe(true);
+  });
+
+  it("lets workspace admins share Cloudflare account access", () => {
+    expect(mcpPresets.cloudflare.private).toBeUndefined();
+    expect(presetNotSetUp("cloudflare", {})).toBeUndefined();
   });
 });
 
@@ -265,6 +271,11 @@ describe("preset tool policy defaults", () => {
     ["calendly", "availability-list_user_busy_times", "auto"],
     ["calendly", "meetings-cancel_event", "ask"],
     ["calendly", "meetings-list_event_invitees", "ask"],
+    ["cloudflare", "accounts_list", "auto"],
+    ["cloudflare", "dns_records_list", "auto"],
+    ["cloudflare", "dns_records_create", "ask"],
+    ["cloudflare", "zones_get", "ask"],
+    ["cloudflare", "execute", "ask"],
   ] as const)("%s %s is %s", (preset, name, expected) => {
     expect(decideToolPolicy({ ...tool, name }, { preset }, clean)).toBe(expected);
   });

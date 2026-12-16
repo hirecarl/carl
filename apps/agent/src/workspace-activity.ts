@@ -2,6 +2,7 @@ import { memberId, orgId, taskId, workspaceId } from "@carl/core";
 import type { MemberId, OrgId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
+import { clearWorkspaceHistory } from "./workspace-history.js";
 
 const day = 86_400_000;
 const retention = 30 * day;
@@ -146,14 +147,8 @@ export class WorkspaceActivity {
     this.sql`DELETE FROM activity WHERE started_at <= ${this.now() - retention}`;
   }
 
-  /**
-   * Deletes a removed install's tasks, and refuses late writes about them. A wipe can be retried
-   * after the workspace reinstalls, so tasks started since `reinstalledAt` stay.
-   */
   clear(org: OrgId | undefined, reinstalledAt?: number) {
-    const until = reinstalledAt === undefined ? this.now() : reinstalledAt - 1;
-    this.storage.transactionSync(() => {
-      this.storage.kv.put(clearedKey(org), until);
+    clearWorkspaceHistory(this.storage, clearedKey(org), this.now(), reinstalledAt, (until) => {
       this.sql`DELETE FROM activity WHERE org_id IS ${org ?? null} AND started_at <= ${until}`;
     });
   }

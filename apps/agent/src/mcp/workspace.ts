@@ -1,4 +1,5 @@
 import {
+  auditToolName,
   checkOutboundUrl,
   compactInput,
   connectionId,
@@ -19,6 +20,7 @@ import {
   truncateUtf8,
 } from "@carl/core";
 import type {
+  AuditSetting,
   ChatPlatform,
   Logger,
   McpActor,
@@ -40,6 +42,7 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import { z } from "zod";
+import type { RecordSetting } from "../workspace-audit.js";
 import {
   bearerForm,
   connectLinkExpired,
@@ -175,6 +178,7 @@ interface Services {
   /** Pre-registered OAuth clients for vendors without dynamic registration. */
   readonly oauthClients: McpOAuthClients;
   readonly workspace: WorkspaceId;
+  readonly audit: RecordSetting;
   readonly store: McpStore;
   readonly crypto: McpCrypto;
   readonly client: WorkspaceMcpClient;
@@ -233,6 +237,8 @@ function destructive(annotations: string) {
     return true;
   }
 }
+
+const withoutSlash = (url: URL) => (url.origin + url.pathname).replace(/\/$/, "");
 
 export class WorkspaceMcp {
   private readonly lanes = new Map<string, Promise<void>>();
@@ -512,6 +518,7 @@ export class WorkspaceMcp {
         this.store.state(row, "disabled");
         await this.services.client.remove(row);
         this.store.delete(row.id);
+        this.auditConnection(row, actor.memberId, "removed");
         return {
           text: `Disconnected ${escapeSlack(row.name)}.`,
           acknowledgment: "I sent you a direct message.",
@@ -559,20 +566,23 @@ export class WorkspaceMcp {
     let url: URL;
     try {
       url = checkOutboundUrl(candidate, { allowPrivate: this.services.allowPrivate });
-      if (url.search || url.hash)
-        return {
-          text: "Use an endpoint URL without a query or fragment. Enter API keys in the browser.",
-        };
     } catch {
       return { text: `Use a public HTTPS MCP endpoint or one of these presets: ${presetList}.` };
     }
     // The official endpoint and its preset use the same verified policy.
     const matching =
       preset ??
-      mcpPreset.options.find(
-        (name) =>
-          new URL(mcpPresets[name].url).href.replace(/\/$/, "") === url.href.replace(/\/$/, ""),
-      );
+      mcpPreset.options.find((name) => {
+        const endpoint = new URL(mcpPresets[name].url);
+        if (url.search || url.hash) return endpoint.href === url.href;
+        // A bare endpoint also selects a preset whose URL adds a fixed query.
+        return withoutSlash(endpoint) === withoutSlash(url);
+      });
+    // Only a preset's fixed query is allowed. Custom URLs could contain credentials.
+    if (!matching && (url.search || url.hash))
+      return {
+        text: "Use an endpoint URL without a query or fragment. Enter API keys in the browser.",
+      };
     const definition = matching && mcpPresets[matching];
     if (definition && app) return { text: "Use your own OAuth app with a custom MCP endpoint." };
     if (definition && alias)
@@ -681,6 +691,7 @@ export class WorkspaceMcp {
     const sealed = app && (await this.sealApp(row, app));
     if (app && !(await this.orgMatches(actor.orgId))) return { text: missing };
     this.store.create(row, sealed);
+    this.auditConnection(row, actor.memberId, "added");
     return this.issueLink(row);
   }
 
@@ -724,6 +735,7 @@ export class WorkspaceMcp {
     switch (action.kind) {
       case "disable":
         this.store.state(row, "disabled");
+        if (row.status !== "disabled") this.auditConnection(row, actor.memberId, "disabled");
         await this.services.client.close(row);
         return notice(`Disabled ${escapeSlack(row.name)}.`);
       case "enable":
@@ -734,6 +746,7 @@ export class WorkspaceMcp {
             (await this.services.client.connect(row)).state === "ready"
           ) {
             this.store.state(row, "active");
+            this.auditConnection(row, actor.memberId, "enabled");
             return notice(`Enabled ${escapeSlack(row.name)}.`);
           }
         } catch {
@@ -754,11 +767,33 @@ export class WorkspaceMcp {
           return notice("Carl refuses tools marked destructive or missing a usable input schema.");
         }
         this.store.setToolAccess(row.id, tool.name, actor.memberId, action.kind);
+        this.services.audit(actor.orgId, actor.memberId, {
+          kind: "tool_policy",
+          connection: this.auditConnectionRef(row),
+          tool: auditToolName(tool.name),
+          policy: allowed ? "auto" : "off",
+        });
         return notice(`${allowed ? "Allowed" : "Denied"} ${slackToolName(tool.name)}.`);
       }
       default:
         return { text: adminRequired };
     }
+  }
+
+  private auditConnectionRef(row: McpConnection) {
+    return { id: row.id, preset: row.visibility === "workspace" ? row.preset : null };
+  }
+
+  private auditConnection(
+    row: McpConnection,
+    actor: MemberId,
+    action: Extract<AuditSetting, { kind: "connection" }>["action"],
+  ) {
+    this.services.audit(row.org_id ?? undefined, actor, {
+      kind: "connection",
+      action,
+      connection: this.auditConnectionRef(row),
+    });
   }
 
   private reissue(row: McpConnection, ref: ConnectionOrigin) {
