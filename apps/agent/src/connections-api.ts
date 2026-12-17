@@ -63,6 +63,7 @@ const scheduleResult = {
   queued: "Run queued.",
   pending: "Run saved. Carl will retry sending it to the queue.",
   "already queued": "A run is already queued for this minute.",
+  "github only": "This task runs when it receives a matching GitHub event.",
   active: "Schedule resumed.",
   done: "This schedule has no future runs.",
   expired: "This schedule's end date has passed.",

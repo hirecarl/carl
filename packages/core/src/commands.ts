@@ -22,6 +22,7 @@ export const commandUsage = {
   recurring: "every Monday at 9 post a summary",
   recurringWithEnd: "every weekday at 9am until Jan 31, post a summary",
   webhook: "on webhook summarize the Linear issue in the payload",
+  githubSchedule: "on github issue opened in owner/repo label bug: summarize the issue",
   schedules: "schedules",
   manageSchedule: `schedule ${scheduleAction.options.join("|")} <id>`,
   setScheduleEnd: "schedule <id> until <date>",

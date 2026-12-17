@@ -83,7 +83,7 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a reminder, webhook or recurring task for confirmation. Example: \`${commandUsage.recurringWithEnd}\`.`,
+  create_schedule: `Draft a reminder, webhook, GitHub event or recurring task to confirm. Example: \`${commandUsage.recurringWithEnd}\`.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
     "Run, pause, resume or delete a schedule by ID. Delete needs approval. Use set_end_date with endDate (e.g. Jan 31, or null to clear).",

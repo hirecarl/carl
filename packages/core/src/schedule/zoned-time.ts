@@ -14,6 +14,18 @@ export const scheduleZone = z.string().refine((zone) => {
   }
 }, "Expected an IANA time zone");
 
+export const githubScheduleEvent = z.enum(["issue_opened", "issue_labeled", "pr_opened"]);
+export const githubScheduleRepo = z
+  .string()
+  .regex(/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i)
+  .refine((repo) => !repo.endsWith("/.") && !repo.endsWith("/.."));
+const githubScheduleRule = z.object({
+  kind: z.literal("github"),
+  repo: githubScheduleRepo,
+  event: githubScheduleEvent,
+  label: z.string().trim().min(1).max(100).optional(),
+});
+
 export const scheduleRule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("once"), date: isoDate, time: wallTime }),
   z.object({
@@ -22,6 +34,7 @@ export const scheduleRule = z.discriminatedUnion("kind", [
     time: wallTime,
   }),
   z.object({ kind: z.literal("webhook") }),
+  githubScheduleRule,
 ]);
 export type ScheduleRule = z.infer<typeof scheduleRule>;
 
@@ -133,8 +146,8 @@ export function nextFire(
   after: number,
   endAt: number | null = null,
 ): number | undefined {
-  // A webhook-only schedule has no timer.
-  if (rule.kind === "webhook") return;
+  // Webhook and GitHub event schedules have no timer.
+  if (rule.kind === "webhook" || rule.kind === "github") return;
   const format = wallFormatter(tz);
   if (rule.kind === "once") {
     const instant = resolveWall(rule.date, rule.time, format);
@@ -150,10 +163,19 @@ export function nextFire(
 }
 
 const displayDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const githubEvents = {
+  issue_opened: "issue opened",
+  issue_labeled: "issue labeled",
+  pr_opened: "pull request opened",
+};
 
 export function describeSchedule(rule: ScheduleRule): string {
   if (rule.kind === "once") return "One time";
   if (rule.kind === "webhook") return "On webhook";
+  if (rule.kind === "github") {
+    const label = rule.label ? ` with label “${rule.label}”` : "";
+    return `On GitHub ${githubEvents[rule.event]} in ${rule.repo}${label}`;
+  }
   if (rule.days.length === 7) return `Every day at ${rule.time}`;
   if (rule.days.join(",") === "1,2,3,4,5") return `Every weekday at ${rule.time}`;
   return `Every ${rule.days.map((day) => displayDays[day]).join(" and ")} at ${rule.time}`;

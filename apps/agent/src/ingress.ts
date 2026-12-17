@@ -3,6 +3,7 @@ import type { WorkspaceId } from "@carl/core";
 import { parseSlackEvent, readSlackRetry, verifySignature } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
+import { githubWebhooks } from "./github-webhooks.js";
 import { mascotUrl, publishHome } from "./home-tab.js";
 import { routeInteraction } from "./interactivity/router.js";
 import { isCodingMessage, queueJob, threadAgentName, withinAckBudget } from "./job.js";
@@ -19,6 +20,7 @@ export const ingress = new Hono<{ Bindings: Env }>();
 ingress.route("/", setup);
 ingress.route("/", mcpRoutes);
 ingress.route("/", scheduleWebhooks);
+ingress.route("/", githubWebhooks);
 
 async function readSignedBody(request: Request, secret: string) {
   const body = new TextDecoder().decode(await request.arrayBuffer());

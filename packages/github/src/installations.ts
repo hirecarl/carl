@@ -1,6 +1,6 @@
-import { CarlError, orgId } from "@carl/core";
+import { CarlError, orgId, workspaceId } from "@carl/core";
 import type { OrgId } from "@carl/core";
-import { createDb, githubInstallations } from "@carl/db";
+import { createDb, githubInstallations, slackInstallations } from "@carl/db";
 import { and, eq } from "drizzle-orm";
 
 export class GitHubInstallationConflictError extends CarlError<"installation_conflict"> {
@@ -56,6 +56,19 @@ export class D1GitHubInstallations {
       .where(eq(githubInstallations.installationId, installationId))
       .get();
     return row && orgId.parse(row.orgId);
+  }
+
+  async workspacesFor(installationId: number) {
+    const rows = await this.db
+      .select({ workspaceId: slackInstallations.teamId, orgId: githubInstallations.orgId })
+      .from(githubInstallations)
+      .innerJoin(slackInstallations, eq(slackInstallations.orgId, githubInstallations.orgId))
+      .where(eq(githubInstallations.installationId, installationId))
+      .all();
+    return rows.map((row) => ({
+      workspaceId: workspaceId.parse(row.workspaceId),
+      orgId: orgId.parse(row.orgId),
+    }));
   }
 
   async remove(installationId: number, org: OrgId): Promise<void> {

@@ -197,4 +197,46 @@ describe("parseSchedule", () => {
       ),
     ).toEqual({ error: "That date does not exist in the schedule's time zone." });
   });
+
+  it.each([
+    ["on github issue opened in acme/api summarize", "issue_opened", undefined],
+    ["<@UCARL> On GitHub issue opened in acme/api label bug: summarize", "issue_opened", "bug"],
+    ["on github issue opened in acme/api label bug, summarize", "issue_opened", "bug"],
+    [
+      'on github issue opened in acme/api label "needs triage" summarize',
+      "issue_opened",
+      "needs triage",
+    ],
+    [
+      'on github issue opened in acme/api label "needs triage", summarize',
+      "issue_opened",
+      "needs triage",
+    ],
+    ["on github issue labeled needs triage in acme/api summarize", "issue_labeled", "needs triage"],
+    ["on github pr opened in acme/api, summarize", "pr_opened", undefined],
+  ])("parses %s as a GitHub trigger", (command, event, label) => {
+    expect(parse(command)).toEqual({
+      prompt: "summarize",
+      rule: { kind: "github", repo: "acme/api", event, label },
+    });
+  });
+
+  it.each(["label the issue by area", "label bug reports", 'label "bug: summarize'])(
+    "keeps %s as the GitHub schedule prompt",
+    (prompt) => {
+      expect(parse(`on github issue opened in acme/api ${prompt}`)).toEqual({
+        prompt,
+        rule: { kind: "github", repo: "acme/api", event: "issue_opened" },
+      });
+    },
+  );
+
+  it.each([
+    "on github issue opened in acme: summarize",
+    "on github issue opened in acme/../api: summarize",
+    "on github pr opened in acme/api",
+    "on github issue closed in acme/api: summarize",
+  ])("refuses %s", (command) => {
+    expect(parse(command)).toHaveProperty("error");
+  });
 });

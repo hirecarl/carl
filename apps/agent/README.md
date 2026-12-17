@@ -51,7 +51,7 @@ pnpm deploy:sandbox
 The command reads the Worker name from the root `wrangler.jsonc` and checks that the queues match. If the Deploy button renamed your queues, copy the root `queues` block to `env.sandbox.queues` in `apps/agent/wrangler.jsonc`. For Deploy button installs, set the Workers Builds deploy command to `pnpm deploy:sandbox` so future builds keep the sandbox binding.
 
 1. Open `/setup`, select **Create GitHub App**, then register the private app on GitHub. Keep it private. Carl trusts every installation of the app you configure.
-2. Download the secrets file from the confirmation page. From the repository root for your deployment, run `npx wrangler secret bulk carl-github-secrets.json`, using the path to the downloaded file. You can also save the three values together as secrets under your Worker's **Settings → Variables and Secrets**. Delete the file after saving the secrets.
+2. Download the secrets file from the confirmation page. From the repository root for your deployment, run `npx wrangler secret bulk carl-github-secrets.json`, using the path to the downloaded file. You can also save the values as secrets under your Worker's **Settings → Variables and Secrets**. Delete the file after saving the secrets.
 3. Follow the install link. Select only repositories where you want Carl to open pull requests. Any member of the Slack workspace can request a PR on those repositories. Slack Connect guests can also mention Carl in shared channels. In GitHub App settings, upload [Carl's icon](public/brand/carl.png) as the app logo. GitHub's manifest has no logo field.
 4. Mention Carl with a GitHub repository or issue URL. Carl re-checks repository access, opens a pull request automatically on a new branch, and posts the link and test result in the thread. Default-branch writes and merges are blocked.
 
@@ -130,7 +130,17 @@ Webhooks need `CARL_AGENT_URL` set to the agent Worker's public HTTPS origin. St
 
 Each `POST` with `Content-Type: application/json` and a body of up to 16 KiB starts a run. A schedule accepts up to 10 runs an hour. Carl returns `202` when it queues a run, `404` for an unknown URL, `409` while the schedule is paused, and `429` with `Retry-After` over the limit. The run gets the body as untrusted data, never as instructions, so every write tool needs the creator's approval by DM. Runs are charged to the creator and count toward the creator's limits.
 
-To act on Linear events, create a webhook schedule as above, then paste the URL into Linear under **Settings → API → Webhooks** and choose the events. Other apps that post JSON webhooks work the same way. Carl doesn't check app-specific signature headers such as `Linear-Signature`, so treat the URL as the credential and replace it if it leaks.
+To act on Linear events, create a webhook schedule as above, then paste the URL into Linear under **Settings → API → Webhooks** and choose the events. Other apps that post JSON webhooks work the same way. Generic webhook schedules authenticate requests with the URL. Replace it if it leaks.
+
+### GitHub event triggers
+
+Once the [GitHub App webhook](#github-app-setup) is set up, send one of these requests in Slack for a repository the installation can access.
+
+- `@carl on github issue opened in acme/api label bug: summarize the issue`
+- `@carl on github issue labeled needs triage in acme/api: summarize the issue`
+- `@carl on github pr opened in acme/api: summarize the pull request`
+
+To filter new issues by label, use `label bug:` or `label bug,` before the task, or wrap the label in double quotes, as in `label "needs triage"`. Issue-labeled requests match the label just added. Reply `confirm` to save the schedule. The first run waits for a matching event. Each schedule accepts up to 10 runs an hour and charges its creator. Carl passes the event as untrusted data, so writes require the creator's approval. If you rename or transfer the repository, recreate the schedule with its new `owner/repo`.
 
 ## Connect services with MCP
 
@@ -242,3 +252,5 @@ openssl pkcs8 -topk8 -nocrypt -in github-app.pem -out github-app-pkcs8.pem
 ```
 
 Link the installation from the dashboard before sending a coding request. Carl re-checks access before opening a pull request automatically and posts its link and test result in the Slack thread.
+
+New self-hosted apps created through `/setup` already subscribe to **Issues** and **Pull requests**. For an existing app, edit its GitHub App settings. Under **Webhook**, turn on **Active**, set the URL to the agent Worker's public HTTPS origin followed by `/github/webhook`, and set a webhook secret. Under **Permissions & events**, subscribe to **Issues** and **Pull requests** and save. Set the same secret as `GITHUB_WEBHOOK_SECRET` on the agent Worker. Hosted deployments can use the agent's `workers.dev` URL. [GitHub App settings](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration)

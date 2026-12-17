@@ -27,7 +27,8 @@ const failed = "Carl couldn't run that command. Try again in a moment.";
 
 /** The schedule commands' dependencies for one workspace and member. */
 export function scheduleCommands(wiring: ThreadWiring, message: InboundMessage): ScheduleCommands {
-  const { workspace, chat, deps, mcp, orgId, model, maxOutputTokens, agentUrl } = wiring;
+  const { workspace, chat, deps, mcp, orgId, model, maxOutputTokens, agentUrl, githubSchedules } =
+    wiring;
   const { workspaceId, channelId, threadTs, userId } = message;
   return {
     store: workspace,
@@ -35,6 +36,16 @@ export function scheduleCommands(wiring: ThreadWiring, message: InboundMessage):
     logger: deps.logger,
     orgId,
     clock: deps.clock,
+    ...(githubSchedules && {
+      githubAccess: (repo: string) => {
+        const [owner = "", name = ""] = repo.split("/");
+        return githubSchedules.host.resolveRepoAccess({
+          owner,
+          repo: name,
+          orgId: githubSchedules.orgId,
+        });
+      },
+    }),
     ...(mcp && {
       route: (text: string) => mcp.scheduleRoute({ actor: { memberId: userId, orgId }, text }),
     }),

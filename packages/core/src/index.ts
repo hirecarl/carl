@@ -35,6 +35,8 @@ export {
   formatScheduleEnd,
   nextFire,
   scheduleRule,
+  githubScheduleEvent,
+  githubScheduleRepo,
   scheduleZone,
 } from "./schedule/zoned-time.js";
 export * from "./mcp/contracts.js";

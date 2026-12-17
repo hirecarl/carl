@@ -12,6 +12,7 @@ import {
   auditRetentionMs,
   auditRowLimit,
   describeSchedule,
+  githubScheduleRepo,
   mcpPreset,
   mcpPresets,
   mcpOwnApp,
@@ -87,6 +88,7 @@ import {
   scheduleChange,
   scheduleEndDateChange,
   scheduleFinish,
+  scheduleGitHubCall,
   scheduleList,
   scheduleLookup,
   scheduleNotes,
@@ -104,6 +106,7 @@ import type {
   ScheduleChange,
   ScheduleEndDateChange,
   ScheduleFinish,
+  ScheduleGitHubCall,
   ScheduleList,
   ScheduleLookup,
   ScheduleNotes,
@@ -235,7 +238,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
     this.activity = new WorkspaceActivity(this.sql.bind(this), this.ctx.storage);
-    this.schedules = new WorkspaceSchedules(this.sql.bind(this), account, {
+    this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
       arm: async (payload) =>
@@ -745,6 +748,17 @@ export class WorkspaceAgent extends Agent<Env> {
   acceptScheduleWebhook(call: ScheduleWebhookCall) {
     const parsed = scheduleWebhookCall.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptWebhook(parsed);
+  }
+
+  acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {
+    const parsed = scheduleGitHubCall.parse(call);
+    return this.schedulesFor(parsed.workspaceId).acceptGitHub(parsed);
+  }
+
+  hasSelfHostedGitHubSchedule(workspace: WorkspaceId, repo: string) {
+    return this.schedulesFor(workspaceId.parse(workspace)).hasSelfHostedGitHubSchedule(
+      githubScheduleRepo.parse(repo),
+    );
   }
 
   private schedulesFor(workspace = workspaceId.parse(this.name)) {

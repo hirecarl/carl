@@ -14,7 +14,14 @@ import {
   scheduleWebhookBodyLimit,
   scheduleZone,
 } from "@carl/core";
-import type { InboundMessage, Logger, MemberProfiles, MicroUsd, OrgId } from "@carl/core";
+import type {
+  InboundMessage,
+  Logger,
+  MemberProfiles,
+  MicroUsd,
+  OrgId,
+  RepoAccess,
+} from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import type { RouteResult } from "./mcp/workspace.js";
 import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
@@ -47,6 +54,7 @@ export interface ScheduleCommands {
   readonly orgId: OrgId | undefined;
   readonly clock: () => number;
   readonly quote: (prompt: string, webhook: boolean) => MicroUsd;
+  readonly githubAccess?: (repo: string) => Promise<RepoAccess>;
   readonly route?: (prompt: string) => Promise<RouteResult>;
   /** The agent's public origin. Schedule webhooks need it. */
   readonly agentUrl: string | undefined;
@@ -57,7 +65,8 @@ export interface ScheduleCommands {
 }
 
 export const scheduleHelp =
-  `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\` or \`${commandUsage.webhook}\`. ` +
+  `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
+  "For a new issue's label filter, put a colon or comma after the label, or put the label in double quotes. " +
   `Use \`${commandUsage.schedules}\` to list schedules, \`${commandUsage.manageSchedule}\` to manage them, ` +
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
@@ -132,6 +141,8 @@ function changeReply(
       return `Saved the run for schedule ${id}. Carl will retry sending it to the queue.`;
     case "already queued":
       return `Schedule ${id} already has a run for this minute.`;
+    case "github only":
+      return `Schedule ${id} runs when it receives a matching GitHub event.`;
     case "active":
       return `Resumed schedule ${id}.`;
     case "done":
@@ -164,6 +175,8 @@ async function savedReply(
   { schedule, secret }: SavedSchedule,
 ) {
   const { id, rule, nextFireAt, tz } = schedule;
+  if (rule.kind === "github")
+    return `Saved schedule ${id}. It will run on matching GitHub events. Carl skips the test run because it needs an event.`;
   // A one-off's test would repeat its only run and charge twice.
   if (rule.kind !== "once") deps.testRun?.(schedule);
   if (nextFireAt !== null) return `Saved schedule ${id}. Next run ${formatLocal(nextFireAt, tz)}.`;
@@ -322,6 +335,8 @@ export async function changeWebhook(
       return `Schedule ${id} has no webhook.`;
     case "webhook only":
       return `Schedule ${id} runs only on its webhook. Use \`schedule webhook ${id}\` for a new URL, or \`schedule delete ${id}\` to delete the schedule.`;
+    case "github only":
+      return `Schedule ${id} uses the GitHub App webhook.`;
     case "deleted":
       return `Removed the webhook from schedule ${id}. Its URL no longer works.`;
     case "created":
@@ -345,9 +360,16 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
   if ("error" in parsed) return parsed.error;
   const { prompt, rule, endAt = null } = parsed;
   const webhook = rule.kind === "webhook";
+  const github = rule.kind === "github";
   if (webhook && !deps.agentUrl) return webhookSetup;
+  if (github) {
+    if (!deps.githubAccess) return "Ask an admin to set up the GitHub App and its webhook.";
+    if ((await deps.githubAccess(rule.repo)).kind !== "ok")
+      return `The workspace's GitHub App installation cannot access ${escapeSlack(rule.repo)}. Ask an admin to add the repository to the installation.`;
+  }
   const next = nextFire(rule, tz, now, endAt);
-  if (next === undefined && !webhook) return "That time has passed. Choose a future time.";
+  if (next === undefined && !webhook && !github)
+    return "That time has passed. Choose a future time.";
 
   const route = await deps.route?.(prompt);
   if (route?.kind === "refused") return route.message;
@@ -358,7 +380,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
 
   let cost: string;
   try {
-    const micros = deps.quote(prompt, webhook);
+    const micros = deps.quote(prompt, webhook || github);
     cost = formatUsd(microUsd(Math.ceil(micros / 10_000) * 10_000));
   } catch (error) {
     if (error instanceof ModelPriceUnavailableError) return error.message;
@@ -391,13 +413,19 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
       ? ["Its results post only in this DM because the connection is private."]
       : []),
     next === undefined
-      ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."
+      ? webhook
+        ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."
+        : `${escapeSlack(describeSchedule(rule))}.`
       : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
     ...endLine(endAt, tz),
     ...(zone.success ? [] : ["I couldn't find a valid Slack profile time zone, so I'm using UTC."]),
     `Estimated cost up to ${cost} per run.`,
-    ...(rule.kind === "once" ? [] : ["Confirming runs a test now at the same estimated cost."]),
-    ...(parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
+    ...(github
+      ? ["Carl charges each run to you."]
+      : rule.kind === "once"
+        ? []
+        : ["Confirming runs a test now at the same estimated cost."]),
+    ...(!github && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
     "People in the destination channel and workspace admins and owners can see part of this prompt in `schedules`.",
     "Reply `confirm` in this thread to save it, or `cancel`.",
   ].join("\n");

@@ -22,6 +22,7 @@ const sealedSecrets = z.object({
     GITHUB_APP_ID: z.string(),
     GITHUB_APP_SLUG: z.string(),
     GITHUB_APP_PRIVATE_KEY: z.string(),
+    GITHUB_WEBHOOK_SECRET: z.string().min(1),
   }),
 });
 

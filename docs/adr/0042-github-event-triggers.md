@@ -1,0 +1,28 @@
+# 0042: GitHub event triggers for scheduled tasks
+
+- Status: Proposed
+- Date: 2026-12-17
+- Deciders: Ikem
+- Builds on: [0025](0025-scheduled-tasks.md), [0034](0034-schedule-test-runs-notes-history-webhooks.md), [0023](0023-coding-pilot-tool-loop-and-github.md), [0012](0012-approvals-and-security.md)
+
+## Context
+
+Carl already has a GitHub App and can run a task when an outside sender posts to a schedule's webhook URL. A member who wants Carl to triage issues should be able to name the repository and event in Slack.
+
+## Decision
+
+The agent accepts signed GitHub App requests at `POST /github/webhook` when `GITHUB_WEBHOOK_SECRET` is set. It verifies the signature on the raw body, capped at 1 MiB. In hosted mode, the installation ID maps to Slack workspaces in the linked org. A self-hosted agent verifies the repository's installation with GitHub and uses its Slack workspace.
+
+A GitHub schedule stores the repository, event and optional label filter. The pilot handles new issues, labels added to issues and new pull requests. Carl checks repository access before previewing a draft and starts listening after the creator confirms. The first run waits for an event.
+
+Matching schedules use the webhook run queue and recovery. Each accepts up to 10 runs in a rolling hour. Carl keeps the GitHub delivery ID with the run to deduplicate redeliveries. The chat or MCP runner gets a trimmed event in a separate user message labeled untrusted. Writes ask the creator for approval, and the payload is cleared when the run finishes. The schedule uses the existing destination, creator billing, spend limits and hosted org check.
+
+## Consequences
+
+New apps registered through setup subscribe to Issues and Pull requests. Existing apps need the webhook enabled and its secret set on the agent. The app keeps its existing permissions. Members can see GitHub runs in schedule history. When a repository is renamed or transferred, the creator must recreate the schedule with its new `owner/repo`.
+
+## Alternatives
+
+- The generic webhook URL from 0034 still works for senders that can use a per-schedule URL. GitHub App events share one verified endpoint across installations.
+- Linear webhooks can use the generic endpoint. Its MCP connection cannot register webhooks.
+- Polling would add GitHub API calls and delay runs until the next poll.

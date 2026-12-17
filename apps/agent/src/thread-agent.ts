@@ -334,7 +334,10 @@ export class ThreadAgent extends Agent<Env> {
             testRun: false,
             ...(run.payload === null
               ? { noPayload: rule.kind === "webhook" }
-              : { payload: run.payload }),
+              : {
+                  payload: run.payload,
+                  ...(run.trigger === "github" && { githubPayload: true }),
+                }),
           },
         );
         const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
@@ -938,7 +941,9 @@ export class ThreadAgent extends Agent<Env> {
     const { mcp, orgId, coding } = wiring;
     const { route, scheduleId } = options;
     const reference =
-      coding && startsCodingTask(task) ? parseGitHubReference(task.text) : undefined;
+      coding && !task.schedule?.githubPayload && startsCodingTask(task)
+        ? parseGitHubReference(task.text)
+        : undefined;
     const { ref, memberId, id } = task;
     const trigger = task.trigger && (await this.withViewedChannel(task.trigger));
     const routed = trigger ? { ...task, trigger } : task;
