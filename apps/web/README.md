@@ -54,7 +54,9 @@ pnpm --filter @carl/web exec wrangler secret put EDGE_SHARED_SECRET
 
 ## GitHub App setup
 
-Register a GitHub App with read and write access to Contents and Pull requests, and read access to Issues and Metadata. Set the setup URL to `<web>/github/setup`, enable **Redirect on update**, and set the callback URL to `<web>/github/callback`. Leave the webhook disabled for the pilot.
+Register a GitHub App with read and write access to Contents and Pull requests, and read access to Issues and Metadata. Set the setup URL to `<web>/github/setup`, enable **Redirect on update**, and set the callback URL to `<web>/github/callback`.
+
+For GitHub event schedules, enable the app webhook at `<agent>/github/webhook` and subscribe to **Issues** and **Pull requests**. Set the same webhook secret in GitHub and as `GITHUB_WEBHOOK_SECRET` on the agent Worker. [Agent setup](../agent/README.md#github-app-setup)
 
 Grant the app read access to the organization-level Members permission so Carl can verify that the person linking it is a GitHub organization owner.
 

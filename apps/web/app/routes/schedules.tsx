@@ -25,6 +25,13 @@ export function action({ request, context }: Route.ActionArgs) {
 }
 
 const status = { active: "Active", paused: "Paused", done: "Complete", deleted: "Deleted" };
+const triggers = {
+  timer: "Timer",
+  manual: "Manual",
+  webhook: "Webhook",
+  github: "GitHub",
+  test: "Test",
+};
 const outcome = {
   done: "Complete",
   waiting: "Waiting for approval",
@@ -49,6 +56,7 @@ function Runs({ runs, tz }: { readonly runs: DashboardSchedule["runs"]; readonly
           <thead>
             <tr>
               <th scope="col">When</th>
+              <th scope="col">Trigger</th>
               <th scope="col">Result</th>
               <th scope="col" className="num">
                 Cost
@@ -62,6 +70,7 @@ function Runs({ runs, tz }: { readonly runs: DashboardSchedule["runs"]; readonly
             {runs.map((run, index) => (
               <tr key={`${String(run.occurrence)}-${run.trigger}-${String(index)}`}>
                 <td className="when">{formatLocal(run.occurrence, tz)}</td>
+                <td>{triggers[run.trigger]}</td>
                 <td>
                   <Badge tone={tones[run.outcome]}>{outcome[run.outcome]}</Badge>
                 </td>
@@ -137,7 +146,10 @@ function ScheduleCard({
   );
 }
 
-export default function Schedules({ loaderData, actionData }: Route.ComponentProps) {
+export default function Schedules({
+  loaderData,
+  actionData,
+}: Pick<Route.ComponentProps, "loaderData" | "actionData">) {
   const { team, schedules, added, notice } = loaderData;
   return (
     <>

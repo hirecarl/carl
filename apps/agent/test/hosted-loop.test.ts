@@ -23,7 +23,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { z } from "zod";
 import worker from "../src/index.js";
 import { messageJob, threadAgentName } from "../src/job.js";
-import { wireCoding } from "../src/wiring/coding.js";
+import { wireCoding, wireGitHubAccess } from "../src/wiring/coding.js";
 import { agentConfig } from "../src/wiring/config.js";
 import { wireThread } from "../src/wiring/thread.js";
 import { WorkspaceLedger } from "../src/workspace-ledger.js";
@@ -764,11 +764,10 @@ it.skipIf(Boolean(env.DB))(
     const bindings = { ...env, ...githubSettings };
     const config = agentConfig(bindings);
     const logger = createLogger(vi.fn());
-    const base = { ...bindings };
-    delete base.CODE_SANDBOX;
-    expect(wireCoding(base, config, undefined, logger)).toBeUndefined();
-    expect(wireCoding(bindings, agentConfig(env), undefined, logger)).toBeUndefined();
-    expect(wireCoding(bindings, config, undefined, logger)).toMatchObject({
+    const github = wireGitHubAccess(bindings, config, undefined, logger);
+    expect(wireCoding(undefined, github)).toBeUndefined();
+    expect(wireCoding(bindings.CODE_SANDBOX, undefined)).toBeUndefined();
+    expect(wireCoding(bindings.CODE_SANDBOX, github)).toMatchObject({
       orgId: "selfhost",
       installUrl: "https://github.com/apps/carl-fixture/installations/new",
     });

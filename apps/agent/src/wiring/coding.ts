@@ -12,37 +12,44 @@ export interface CodingOverrides {
 
 const selfHostOrg = orgId.parse("selfhost");
 
-export function wireCoding(
+export function wireGitHubAccess(
   env: Env,
   config: ReturnType<typeof parseAgentEnv>,
   linkedOrg: OrgId | undefined,
   logger: Logger,
   overrides?: CodingOverrides,
 ) {
-  const sandbox = env.CODE_SANDBOX;
   const {
     GITHUB_APP_ID: appId,
     GITHUB_APP_PRIVATE_KEY: privateKey,
     GITHUB_APP_SLUG: slug,
   } = config;
-  if (!sandbox || !appId || !privateKey || !slug) return;
+  if (!appId || !privateKey || !slug) return;
 
   const app = new GitHubApp({ appId, privateKey }, overrides?.githubFetch);
-  const coding = {
-    workspace: overrides?.workspace ?? ((name: string) => codeWorkspace(sandbox.getByName(name))),
-    quoteSandbox: quoteSandboxCost,
-  };
   if (config.CARL_MODE === "selfhost") {
     const host = new SelfHostCodeHost(app, slug, logger);
-    return { ...coding, orgId: selfHostOrg, host, installUrl: host.installUrl };
+    return { orgId: selfHostOrg, host, installUrl: host.installUrl };
   }
   if (!env.DB || !linkedOrg) return;
   const host = new GitHubCodeHost(app, new D1GitHubInstallations(env.DB), slug, logger);
   return {
-    ...coding,
     orgId: linkedOrg,
     host,
     installUrl: host.installUrl,
     ...(config.CARL_WEB_URL && { webUrl: config.CARL_WEB_URL }),
+  };
+}
+
+export function wireCoding(
+  sandbox: Env["CODE_SANDBOX"],
+  github: ReturnType<typeof wireGitHubAccess>,
+  overrides?: CodingOverrides,
+) {
+  if (!sandbox || !github) return;
+  return {
+    ...github,
+    workspace: overrides?.workspace ?? ((name: string) => codeWorkspace(sandbox.getByName(name))),
+    quoteSandbox: quoteSandboxCost,
   };
 }

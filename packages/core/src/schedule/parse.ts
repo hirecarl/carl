@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { addDays, localDate, weekday, zonedToUtc } from "./zoned-time.js";
+import { addDays, localDate, scheduleRule, weekday, zonedToUtc } from "./zoned-time.js";
 import type { ScheduleRule } from "./zoned-time.js";
 
 export const schedulePrompt = z.string().min(1).max(2_000);
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const reminder = /^remind\s+me\b/i;
 const webhook = /^on\s+webhook\b[,:]?\s*/i;
+const github = /^on\s+github\s+(?=(?:issue|pr)\b)/i;
 const recurring = /^every\s+(.+?)(?:\s+at\b\s*|$)/i;
 const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|\.(?:\s|$)|$)/i;
 const extraTime = /^(?:and|or)\s+(?:at\s+)?(?:\d|noon\b|midnight\b)/i;
@@ -18,7 +19,12 @@ export function chatCommand(text: string): string {
 }
 
 export function isScheduleRequest(command: string): boolean {
-  return reminder.test(command) || webhook.test(command) || readRecurrence(command) !== undefined;
+  return (
+    reminder.test(command) ||
+    webhook.test(command) ||
+    github.test(command) ||
+    readRecurrence(command) !== undefined
+  );
 }
 
 function readTime(value: string) {
@@ -73,6 +79,40 @@ function oneOffDate(day: string | undefined, time: string, now: number, tz: stri
 
 type ParseResult = { prompt: string; rule: ScheduleRule } | { error: string } | undefined;
 
+function readGitHub(command: string): Exclude<ParseResult, undefined> {
+  const tail = command.replace(github, "");
+  const opened = /^(issue|pr)\s+opened\s+in\s+([^\s,:]+)(?=$|[\s,:])/i.exec(tail);
+  const labeled = /^issue\s+labeled\s+("[^"]+"|[^",:]+?)\s+in\s+([^\s,:]+)(?=$|[\s,:])/i.exec(tail);
+  const head = opened ?? labeled;
+  const rest = tail.slice(head?.[0].length ?? 0);
+  const filter =
+    opened?.[1]?.toLowerCase() === "issue"
+      ? /^\s+label\s+("[^"]+"(?=$|[\s,:])|[^\s",:]+(?=\s*[,:]))/i.exec(rest)
+      : undefined;
+  const label = labeled?.[1] ?? filter?.[1];
+  const rule = scheduleRule.safeParse({
+    kind: "github",
+    repo: head?.[2],
+    event: labeled
+      ? "issue_labeled"
+      : opened?.[1]?.toLowerCase() === "pr"
+        ? "pr_opened"
+        : "issue_opened",
+    label: label?.replace(/^"|"$/g, ""),
+  });
+  if (!rule.success)
+    return {
+      error: "Use `on github issue opened in owner/repo: <task>` with a GitHub repository name.",
+    };
+  const prompt = rest
+    .slice(filter?.[0].length ?? 0)
+    .replace(/^\s*[,:]?\s*/, "")
+    .trim();
+  return schedulePrompt.safeParse(prompt).success
+    ? { rule: rule.data, prompt }
+    : { error: promptHelp };
+}
+
 export function parseSchedule(text: string, creator: string, now: number, tz: string): ParseResult {
   const command = chatCommand(text);
   let rule: ScheduleRule;
@@ -92,6 +132,8 @@ export function parseSchedule(text: string, creator: string, now: number, tz: st
   } else if (webhook.test(command)) {
     prompt = command.replace(webhook, "").trim();
     rule = { kind: "webhook" };
+  } else if (github.test(command)) {
+    return readGitHub(command);
   } else {
     const recurrence = readRecurrence(command);
     if (!recurrence) return;

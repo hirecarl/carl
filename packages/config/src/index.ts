@@ -205,6 +205,7 @@ const agentFields = {
   CARL_PROACTIVE_IDEAS: z.union([z.boolean(), z.stringbool()]).default(true),
   CARL_ADMIN_USER_ID: optionalSecret,
   SLACK_SIGNING_SECRET: secret,
+  GITHUB_WEBHOOK_SECRET: optionalSecret,
   MAX_OUTPUT_TOKENS: envInteger(1, Number.MAX_SAFE_INTEGER).default(DEFAULT_MAX_OUTPUT_TOKENS),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 };

@@ -30,8 +30,9 @@ export interface TaskInput {
 export interface ScheduledRun {
   /** What earlier runs saved for this one. Empty when there are none. */
   readonly notes: string;
-  /** The JSON body of the webhook request that started this run. */
+  /** The JSON data from the webhook that started this run. */
   readonly payload?: string | undefined;
+  readonly githubPayload?: boolean | undefined;
   /** A webhook-only schedule's run without a payload, such as its test run. */
   readonly noPayload?: boolean | undefined;
   /** The run after `confirm`: tools that change other systems are refused and notes aren't saved. */

@@ -47,6 +47,8 @@ GITHUB_APP_ID=
 GITHUB_APP_PRIVATE_KEY=
 # URL slug of the GitHub App.
 GITHUB_APP_SLUG=
+# Optional. Use the same secret in the GitHub App webhook settings.
+GITHUB_WEBHOOK_SECRET=
 
 # Optional MCP connections and schedule webhooks (both modes).
 # Public HTTPS origin of the agent Worker. Needed for MCP connections and schedule webhooks.

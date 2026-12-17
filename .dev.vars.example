@@ -4,6 +4,8 @@ ANTHROPIC_API_KEY=
 # Optional. Set only if you plan to use OpenRouter.
 OPENROUTER_API_KEY=
 CARL_AGENT_URL=
+# Optional. Use the same secret in the GitHub App webhook settings.
+GITHUB_WEBHOOK_SECRET=
 MCP_TOKEN_ENCRYPTION_KEY=
 MCP_ALLOW_PRIVATE_HOSTS=
 # Optional pre-registered OAuth clients, one pair per vendor without dynamic registration.

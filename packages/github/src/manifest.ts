@@ -14,6 +14,7 @@ const conversion = z.object({
   html_url: z.url().refine((value) => new URL(value).origin === "https://github.com"),
   owner: z.object({ login, type: z.enum(["User", "Organization"]) }),
   pem: z.string(),
+  webhook_secret: z.string().min(1),
 });
 const registration = z.object({ name: z.string().trim().min(1).max(34), org: login.optional() });
 
@@ -31,11 +32,11 @@ export function githubAppRegistration(origin: string, input: { name: string; org
     manifest: {
       name: fields.data.name,
       url: origin,
-      hook_attributes: { url: `${origin}/github/webhook`, active: false },
+      hook_attributes: { url: `${origin}/github/webhook`, active: true },
       redirect_url: `${origin}/github/created`,
       public: false,
       default_permissions: { ...tokenPermissions.read, ...tokenPermissions.write },
-      default_events: [],
+      default_events: ["issues", "pull_request"],
       description: "Carl prepares pull requests from Slack.",
     },
   };
@@ -84,12 +85,15 @@ export function convertManifestCode(code: string, fetcher = globalThis.fetch) {
       },
     );
     if (response.status !== 201) throw new UpstreamError("GitHub rejected the manifest code.");
-    const { id, slug, html_url, pem, owner } = conversion.parse(await response.json());
+    const { id, slug, html_url, pem, owner, webhook_secret } = conversion.parse(
+      await response.json(),
+    );
     return {
       secrets: {
         GITHUB_APP_ID: String(id),
         GITHUB_APP_SLUG: slug,
         GITHUB_APP_PRIVATE_KEY: toPkcs8(pem),
+        GITHUB_WEBHOOK_SECRET: webhook_secret,
       },
       appUrl: html_url,
       settingsUrl: appSettings(slug, owner.type === "Organization" ? owner.login : undefined),

@@ -45,7 +45,9 @@ const prepare: MiddlewareHandler<SetupEnv> = async (context, next) => {
 };
 
 setup.use("/setup/*", prepare);
-setup.use("/github/*", prepare);
+setup.use("/github/new", prepare);
+setup.use("/github/created", prepare);
+setup.use("/github/secrets.json", prepare);
 setup.onError((error, context) => {
   agentLogger().error("setup.request.failed", { code: errorCode(error) });
   return context.html(
@@ -99,6 +101,13 @@ function githubRecoveryPage(settingsUrl = "https://github.com/settings/apps") {
         In your Worker's <strong>Settings → Variables and Secrets</strong>, add the app ID as
         <code>GITHUB_APP_ID</code>, the app slug as <code>GITHUB_APP_SLUG</code>, and the contents
         of <code>key-pkcs8.pem</code> as <code>GITHUB_APP_PRIVATE_KEY</code>.
+      </p>
+      <p>
+        For event schedules, open <strong>Webhook</strong> in your GitHub App settings. Turn on
+        <strong>Active</strong> and set a new webhook secret. Under
+        <strong>Permissions &amp; events</strong>, subscribe to <strong>Issues</strong> and
+        <strong>Pull requests</strong> and save. Set the same secret as
+        <code>GITHUB_WEBHOOK_SECRET</code> on the agent Worker.
       </p>
     </section>`,
   );

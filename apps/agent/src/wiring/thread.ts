@@ -32,7 +32,7 @@ import type { ScheduleRouteRequest, Selection } from "../mcp/workspace.js";
 import { relevantFacts } from "../memory-commands.js";
 import type { MemoryChange } from "../workspace-memory.js";
 import { workspaceAdmins } from "./admins.js";
-import { wireCoding } from "./coding.js";
+import { wireCoding, wireGitHubAccess } from "./coding.js";
 import type { CodingOverrides } from "./coding.js";
 import { agentConfig, agentLogger } from "./config.js";
 import { modeServices } from "./mode.js";
@@ -153,7 +153,8 @@ export async function wireThread(
       sandbox: overrides?.analysis?.(threadName) ?? analysisSandbox(sandbox.getByName(threadName)),
       quote: quoteSandboxCost,
     }));
-  const coding = wireCoding(env, config, orgId, logger, overrides);
+  const github = wireGitHubAccess(env, config, orgId, logger, overrides);
+  const coding = wireCoding(sandbox, github, overrides);
   const verifyWorkspace = async () => {
     if ((await services.credentials(workspaceId)).orgId !== orgId) throw new NotInstalledError();
   };
@@ -187,6 +188,7 @@ export async function wireThread(
     model,
     analysis,
     coding: coding && { ...coding, verifyWorkspace },
+    githubSchedules: config.GITHUB_WEBHOOK_SECRET ? github : undefined,
     maxOutputTokens: config.MAX_OUTPUT_TOKENS,
     agentUrl: config.agentUrl,
   };

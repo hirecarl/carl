@@ -13,6 +13,7 @@ function conversionWith(pem: string) {
         html_url: "https://github.com/apps/carl-fixture",
         owner: { type: "Organization", login: "acme" },
         pem,
+        webhook_secret: "fixture-webhook-secret",
       },
       { status: 201 },
     ),

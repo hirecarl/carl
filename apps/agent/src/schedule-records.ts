@@ -11,6 +11,7 @@ import {
   workspaceId,
 } from "@carl/core";
 import { z } from "zod";
+import { githubDeliveryId, githubEvent } from "./github-events.js";
 
 const channel = z.string().min(1);
 const timestamp = z.string().min(1);
@@ -64,7 +65,7 @@ export const scheduleRecord = storedDraft.extend({
 export type ScheduleRecord = z.infer<typeof scheduleRecord>;
 
 /** What started a run: its timer, `schedule run`, its webhook, or the test after `confirm`. */
-export const scheduleTrigger = z.enum(["timer", "manual", "webhook", "test"]);
+export const scheduleTrigger = z.enum(["timer", "manual", "webhook", "github", "test"]);
 export type ScheduleTrigger = z.infer<typeof scheduleTrigger>;
 const historyOutcome = z.enum(["done", "waiting", "failed", "limited"]);
 /** A run's history fields: the settled cost of its task and a link to its thread. */
@@ -123,6 +124,12 @@ export const scheduleWebhookCall = scheduleLookup.extend({
   payload: z.string().max(scheduleWebhookBodyLimit),
 });
 export type ScheduleWebhookCall = z.infer<typeof scheduleWebhookCall>;
+
+export const scheduleGitHubCall = scheduleScope.extend({
+  deliveryId: githubDeliveryId,
+  event: githubEvent,
+});
+export type ScheduleGitHubCall = z.infer<typeof scheduleGitHubCall>;
 
 /** One finished run, as `schedule runs` lists it. */
 export const scheduleHistoryRow = z.object({

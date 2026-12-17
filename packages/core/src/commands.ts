@@ -21,6 +21,7 @@ export const commandUsage = {
   reminder: "remind me tomorrow at 9am to send the invoice",
   recurring: "every Monday at 9 post a summary",
   webhook: "on webhook summarize the Linear issue in the payload",
+  githubSchedule: "on github issue opened in owner/repo label bug: summarize the issue",
   schedules: "schedules",
   manageSchedule: `schedule ${scheduleAction.options.join("|")} <id>`,
   scheduleRuns: "schedule runs <id>",

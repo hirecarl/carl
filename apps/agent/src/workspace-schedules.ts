@@ -3,6 +3,7 @@ import type { Logger, MemberId, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
+import { githubRunPayload } from "./github-events.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -18,6 +19,7 @@ import type {
   ScheduleAnchor,
   ScheduleChange,
   ScheduleFinish,
+  ScheduleGitHubCall,
   ScheduleList,
   ScheduleNotes,
   ScheduleOccurrence,
@@ -111,6 +113,7 @@ type ChangeResult =
   | "missing"
   | "forbidden"
   | "paused"
+  | "github only"
   | "queued"
   | "pending"
   | "already queued"
@@ -134,7 +137,7 @@ type ConfirmResult =
 type CreateResult = { kind: "elapsed" } | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
-  | { kind: "missing" | "forbidden" | "none" | "webhook only" | "deleted" }
+  | { kind: "missing" | "forbidden" | "none" | "webhook only" | "github only" | "deleted" }
   | { kind: "created"; secret: string; rotated: boolean };
 export type WebhookAcceptance =
   { kind: "missing" | "paused" | "accepted" } | { kind: "limited"; retryAfterSeconds: number };
@@ -170,8 +173,8 @@ async function newWebhook() {
   return { secret, hash: await webhookHash(secret) };
 }
 
-/** Webhook keys avoid timer keys (whole seconds) and manual keys (a minute plus 1 ms). */
-function webhookOccurrence(after: number) {
+/** Incoming event runs avoid timer keys (whole seconds) and manual keys (a minute plus 1 ms). */
+function eventOccurrence(after: number) {
   let occurrence = after;
   while (occurrence % 1_000 === 0 || occurrence % 60_000 === 1) occurrence++;
   return occurrence;
@@ -182,6 +185,7 @@ export class WorkspaceSchedules {
 
   constructor(
     private readonly sql: Agent<Env>["sql"],
+    storage: DurableObjectStorage,
     private readonly workspaceId: WorkspaceId,
     private readonly services: ScheduleServices,
   ) {
@@ -227,18 +231,33 @@ export class WorkspaceSchedules {
     if (!runColumns.has("trigger"))
       sql`ALTER TABLE schedule_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'timer'`;
     if (!runColumns.has("payload")) sql`ALTER TABLE schedule_runs ADD COLUMN payload TEXT`;
+    if (!runColumns.has("github_delivery"))
+      sql`ALTER TABLE schedule_runs ADD COLUMN github_delivery TEXT`;
+    sql`CREATE UNIQUE INDEX IF NOT EXISTS schedule_runs_by_github_delivery
+      ON schedule_runs (schedule_id, github_delivery) WHERE github_delivery IS NOT NULL`;
     // What members see in `schedule runs`; schedule_runs stays the delivery state machine.
-    sql`CREATE TABLE IF NOT EXISTS schedule_history (
-      schedule_id TEXT NOT NULL,
-      occurrence INTEGER NOT NULL,
-      trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'test')),
-      outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
-      cost_micro_usd INTEGER NOT NULL,
-      permalink TEXT,
-      finished_at INTEGER NOT NULL
-    )`;
-    sql`CREATE INDEX IF NOT EXISTS schedule_history_by_schedule
-      ON schedule_history (schedule_id, finished_at)`;
+    storage.transactionSync(() => {
+      const legacy =
+        sql`SELECT name FROM sqlite_schema
+        WHERE name = 'schedule_history' AND instr(sql, 'github') = 0`.length > 0;
+      if (legacy) sql`ALTER TABLE schedule_history RENAME TO schedule_history_legacy`;
+      sql`CREATE TABLE IF NOT EXISTS schedule_history (
+        schedule_id TEXT NOT NULL,
+        occurrence INTEGER NOT NULL,
+        trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'github', 'test')),
+        outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
+        cost_micro_usd INTEGER NOT NULL,
+        permalink TEXT,
+        finished_at INTEGER NOT NULL
+      )`;
+      if (legacy) {
+        sql`INSERT INTO schedule_history
+          SELECT * FROM schedule_history_legacy ORDER BY rowid`;
+        sql`DROP TABLE schedule_history_legacy`;
+      }
+      sql`CREATE INDEX IF NOT EXISTS schedule_history_by_schedule
+        ON schedule_history (schedule_id, finished_at)`;
+    });
   }
 
   private serialize<T>(operation: () => T | Promise<T>) {
@@ -289,7 +308,7 @@ export class WorkspaceSchedules {
       const now = Date.now();
       const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
       const next = nextFire(draft.rule, draft.tz, now) ?? null;
-      if (next === null && !webhook) {
+      if (next === null && !webhook && draft.rule.kind !== "github") {
         this.dropDraft(owner);
         return { kind: "elapsed" };
       }
@@ -382,7 +401,7 @@ export class WorkspaceSchedules {
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
-    if (schedule.rule.kind === "webhook") {
+    if (schedule.rule.kind === "webhook" || schedule.rule.kind === "github") {
       this.updateTimer(schedule.id, "active", null, null);
       return "active";
     }
@@ -412,6 +431,7 @@ export class WorkspaceSchedules {
       switch (change.action) {
         case "run": {
           if (schedule.status === "paused") return "paused";
+          if (schedule.rule.kind === "github") return "github only";
           // Computed fire times are whole seconds. Offset manual keys by one millisecond.
           const occurrence = Math.floor(Date.now() / 60_000) * 60_000 + 1;
           if (!this.insertRun(schedule.id, occurrence, "manual")) return "already queued";
@@ -450,6 +470,7 @@ export class WorkspaceSchedules {
     return this.serialize(async () => {
       const schedule = this.changeable(change);
       if (typeof schedule === "string") return { kind: schedule };
+      if (schedule.rule.kind === "github") return { kind: "github only" };
       if (change.action === "delete") {
         if (!schedule.webhook) return { kind: "none" };
         // Without its webhook, a webhook-only schedule could never run.
@@ -494,24 +515,77 @@ export class WorkspaceSchedules {
       if (!crypto.subtle.timingSafeEqual(expected, actual)) return { kind: "missing" };
       if (schedule.status === "paused") return { kind: "paused" };
 
-      const now = Date.now();
-      const { runs, oldest } = countRow.parse(
-        this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
-          WHERE schedule_id = ${scheduleId} AND trigger = 'webhook'
-            AND occurrence > ${now - webhookWindowMs}`[0],
-      );
-      if (runs >= webhookRunsPerWindow) {
-        const retryAfterMs = (oldest ?? now) + webhookWindowMs - now;
-        return { kind: "limited", retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1_000)) };
-      }
-      let occurrence = webhookOccurrence(now);
-      while (!this.insertRun(scheduleId, occurrence, "webhook", payload)) {
-        occurrence = webhookOccurrence(occurrence + 1);
-      }
-      // A failed send leaves the run queued; the hourly cleanup sends it again.
-      await this.enqueue({ scheduleId, occurrence });
-      return { kind: "accepted" };
+      return this.enqueueEvent(scheduleId, "webhook", payload);
     });
+  }
+
+  hasSelfHostedGitHubSchedule(repo: string) {
+    return (
+      this.sql`SELECT 1 FROM schedules WHERE org_id IS NULL
+        AND status = 'active' AND json_extract(rule, '$.kind') = 'github'
+        AND lower(json_extract(rule, '$.repo')) = ${repo.toLowerCase()} LIMIT 1`.length > 0
+    );
+  }
+
+  acceptGitHub({ orgId, event, deliveryId }: ScheduleGitHubCall) {
+    return this.serialize(async () => {
+      const repo = event.repo.toLowerCase();
+      const labels = new Set(
+        (event.addedLabel === undefined ? event.labels : [event.addedLabel]).map((label) =>
+          label.toLowerCase(),
+        ),
+      );
+      const schedules = this.sql`SELECT * FROM schedules WHERE org_id IS ${orgId ?? null}
+        AND status = 'active' AND json_extract(rule, '$.kind') = 'github'
+        AND lower(json_extract(rule, '$.repo')) = ${repo}
+        AND json_extract(rule, '$.event') = ${event.event}`.map(decode);
+      const payload = githubRunPayload(event);
+      for (const { id, rule } of schedules) {
+        if (rule.kind !== "github" || (rule.label && !labels.has(rule.label.toLowerCase())))
+          continue;
+        const result = await this.enqueueEvent(id, "github", payload, deliveryId);
+        if (result.kind === "limited")
+          this.services.logger.info("schedule.github.limited", {
+            workspaceId: this.workspaceId,
+            scheduleId: id,
+          });
+      }
+    });
+  }
+
+  private hasGitHubDelivery(scheduleId: string, deliveryId: string | undefined) {
+    return (
+      deliveryId !== undefined &&
+      this.sql`SELECT 1 FROM schedule_runs
+        WHERE schedule_id = ${scheduleId} AND github_delivery = ${deliveryId}`.length > 0
+    );
+  }
+
+  private async enqueueEvent(
+    scheduleId: string,
+    trigger: "github" | "webhook",
+    payload: string,
+    deliveryId?: string,
+  ): Promise<WebhookAcceptance> {
+    if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+    const now = Date.now();
+    const { runs, oldest } = countRow.parse(
+      this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
+        WHERE schedule_id = ${scheduleId} AND trigger = ${trigger}
+          AND occurrence > ${now - webhookWindowMs}`[0],
+    );
+    if (runs >= webhookRunsPerWindow) {
+      const retryAfterMs = (oldest ?? now) + webhookWindowMs - now;
+      return { kind: "limited", retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1_000)) };
+    }
+    let occurrence = eventOccurrence(now);
+    while (!this.insertRun(scheduleId, occurrence, trigger, payload, deliveryId)) {
+      if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+      occurrence = eventOccurrence(occurrence + 1);
+    }
+    // A failed send leaves the run queued; the hourly cleanup sends it again.
+    await this.enqueue({ scheduleId, occurrence });
+    return { kind: "accepted" };
   }
 
   fire(payload: ScheduleOccurrence, timerId?: string) {
@@ -538,11 +612,18 @@ export class WorkspaceSchedules {
     });
   }
 
-  private insertRun(id: string, occurrence: number, trigger: ScheduleTrigger, payload?: string) {
+  private insertRun(
+    id: string,
+    occurrence: number,
+    trigger: ScheduleTrigger,
+    payload?: string,
+    deliveryId?: string,
+  ) {
     return (
-      this.sql`INSERT OR IGNORE INTO schedule_runs
-        (schedule_id, occurrence, state, attempts, updated_at, trigger, payload)
-      VALUES (${id}, ${occurrence}, 'queued', 0, ${Date.now()}, ${trigger}, ${payload ?? null})
+      this.sql`INSERT INTO schedule_runs
+        (schedule_id, occurrence, state, attempts, updated_at, trigger, payload, github_delivery)
+      VALUES (${id}, ${occurrence}, 'queued', 0, ${Date.now()}, ${trigger}, ${payload ?? null}, ${deliveryId ?? null})
+      ON CONFLICT DO NOTHING
       RETURNING schedule_id`.length > 0
     );
   }

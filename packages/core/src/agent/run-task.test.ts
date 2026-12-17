@@ -751,23 +751,29 @@ it("saves notes on a real run, refuses in a test run, and rejects notes past the
   expect(toolResult(testModel, 1)).toBe("Test run: notes not saved.");
 });
 
-it("asks before a Carl write in a run with a webhook payload", async () => {
-  const remember = ["remember", '{"fact":"x"}'] as const;
-  const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
-  for (const payload of ["{}", undefined]) {
-    const { deps } = setup();
-    const commands = mockCommands();
-    commands.remember.mockResolvedValue("Saved.");
-    deps.models.resolve.mockResolvedValue({ model: modelWithCommand(remember), spec: task.model });
-    const schedule = scheduledRun(payload === undefined ? {} : { payload });
-    const outcome = await runTask(
-      { ...task, prompt: "check", schedule, commands },
-      { ...deps, approvals: { request } },
-    );
-    expect(outcome).toEqual({ outcome: payload === undefined ? "done" : "waiting" });
-    expect(commands.remember).toHaveBeenCalledTimes(payload === undefined ? 1 : 0);
-  }
-});
+it.each([{}, { githubPayload: true }])(
+  "asks before a Carl write after receiving event data %j",
+  async (source) => {
+    const remember = ["remember", '{"fact":"x"}'] as const;
+    const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
+    for (const payload of ["{}", undefined]) {
+      const { deps } = setup();
+      const commands = mockCommands();
+      commands.remember.mockResolvedValue("Saved.");
+      deps.models.resolve.mockResolvedValue({
+        model: modelWithCommand(remember),
+        spec: task.model,
+      });
+      const schedule = scheduledRun(payload === undefined ? {} : { payload, ...source });
+      const outcome = await runTask(
+        { ...task, prompt: "check", schedule, commands },
+        { ...deps, approvals: { request } },
+      );
+      expect(outcome).toEqual({ outcome: payload === undefined ? "done" : "waiting" });
+      expect(commands.remember).toHaveBeenCalledTimes(payload === undefined ? 1 : 0);
+    }
+  },
+);
 
 it("estimates a webhook schedule's input with room for a full payload", () => {
   const member = memberId.parse("member");

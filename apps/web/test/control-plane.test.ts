@@ -1,6 +1,6 @@
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
-import { memberId, microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
+import { memberId, microUsd, orgId, schedulePrompt, taskId, workspaceId } from "@carl/core";
 import type { AuditRow } from "@carl/core";
 import { createDb } from "@carl/db";
 import {
@@ -14,11 +14,19 @@ import { setupNetwork } from "@msw/cloudflare";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
-import { RouterContextProvider } from "react-router";
+import { createElement } from "react";
+import { renderToReadableStream } from "react-dom/server";
+import {
+  createStaticHandler,
+  createStaticRouter,
+  RouterContextProvider,
+  StaticRouterProvider,
+} from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import { loader as auditLoader } from "../app/routes/activity-log.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
+import Schedules from "../app/routes/schedules.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
@@ -1989,6 +1997,38 @@ it("keeps billing available and shows Slack fallback when the agent is missing o
       active: { balance: 0 },
     });
   }
+});
+
+it("labels GitHub runs in the dashboard schedule history", async () => {
+  const loaderData = {
+    team: workspaceId.parse("TREADY"),
+    added: undefined,
+    schedules: [
+      {
+        id: "abcdef",
+        prompt: "Summarize new issues",
+        schedule: "On GitHub issue opened in acme/api",
+        tz: "UTC",
+        status: "active",
+        nextFireAt: null,
+        runs: [{ occurrence: 1, trigger: "github", outcome: "done", cost: 0, permalink: null }],
+      },
+    ],
+  } satisfies Parameters<typeof Schedules>[0]["loaderData"];
+  const handler = createStaticHandler([
+    {
+      path: "/app/schedules",
+      element: createElement(Schedules, { loaderData }),
+    },
+  ]);
+  const context = await handler.query(new Request(`${origin}/app/schedules`));
+  if (context instanceof Response) throw new Error("Expected a schedules page");
+  const router = createStaticRouter(handler.dataRoutes, context);
+  const stream = await renderToReadableStream(
+    createElement(StaticRouterProvider, { router, context }),
+  );
+
+  expect(await new Response(stream).text()).toContain("<td>GitHub</td>");
 });
 
 it("sets up a ready-made task with a connected tool, then shows it on the schedules page", async () => {

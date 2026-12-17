@@ -53,7 +53,10 @@ async function start() {
   expect(page).toContain("Carl &amp; Co");
   expect(page).toContain("https://github.com/organizations/acme/settings/apps/new?state=");
   expect(page).toContain("&quot;pull_requests&quot;:&quot;write&quot;");
-  expect(page).toContain("&quot;active&quot;:false");
+  expect(page).toContain("&quot;active&quot;:true");
+  expect(page).toContain(
+    "&quot;default_events&quot;:[&quot;issues&quot;,&quot;pull_request&quot;]",
+  );
   const [cookie] = response.headers.getSetCookie();
   expect(cookie).toMatch(/Max-Age=3600.*Path=\/github.*HttpOnly.*Secure.*SameSite=Lax/);
   const pair = cookie?.split(";")[0];
@@ -116,6 +119,11 @@ it("shows recovery instructions when GitHub rejects a verified manifest callback
   expect(page).toContain('href="/setup"');
   expect(page).toContain("openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem");
   for (const name of Object.keys(configured)) expect(page).toContain(name);
+  expect(page).toContain("<strong>Active</strong> and set a new webhook secret");
+  expect(page).toContain("subscribe to <strong>Issues</strong>");
+  expect(page).toContain("<strong>Pull requests</strong>");
+  expect(page).toContain("Set the same secret as");
+  expect(page).toContain("<code>GITHUB_WEBHOOK_SECRET</code> on the agent Worker");
   expect(page.includes("fixture-code") || page.includes(state)).toBe(false);
   expect(response.headers.getSetCookie()).toEqual([expect.stringContaining("Max-Age=0")]);
 });
@@ -175,7 +183,8 @@ it.each([2048, 4096])(
     }
     const payload = z.record(z.string(), z.string()).parse(await download.json());
     const parsed = parseAgentEnv({ ...env, ...payload });
-    expect(Object.keys(payload)).toEqual(Object.keys(configured));
+    expect(Object.keys(payload)).toEqual([...Object.keys(configured), "GITHUB_WEBHOOK_SECRET"]);
+    expect(parsed.GITHUB_WEBHOOK_SECRET).toBe("fixture-webhook-secret");
     expect(parsed.GITHUB_APP_ID).toBe(configured.GITHUB_APP_ID);
     expect(parsed.GITHUB_APP_SLUG).toBe(configured.GITHUB_APP_SLUG);
     expect(

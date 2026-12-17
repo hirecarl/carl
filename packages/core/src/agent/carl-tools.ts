@@ -81,7 +81,7 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a reminder or recurring task in the member's words, such as \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\` or \`on webhook <task>\`. The member confirms the draft.`,
+  create_schedule: `Draft a schedule in the member's words. Examples include \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`on webhook <task>\` and \`${commandUsage.githubSchedule}\`. The member confirms the draft.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule: `${same(commandUsage.manageSchedule)} A member approves delete first.`,
   list_schedule_runs: same(commandUsage.scheduleRuns),
