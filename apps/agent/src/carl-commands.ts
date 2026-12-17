@@ -6,6 +6,7 @@ import { mcpSetupRequired } from "./mcp/workspace.js";
 import { changeMemory, listMemory } from "./memory-commands.js";
 import {
   changeSchedule,
+  changeScheduleEndDate,
   changeWebhook,
   draftSchedule,
   listSchedules,
@@ -108,8 +109,13 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
           : scheduleHelp,
       ),
     listSchedules: () => run("list_schedules", () => listSchedules(message, schedules)),
-    manageSchedule: ({ id, action }) =>
-      run("manage_schedule", () => changeSchedule(message, schedules, id, action)),
+    manageSchedule: ({ id, action, endDate }) =>
+      run("manage_schedule", () => {
+        if (action !== "set_end_date") return changeSchedule(message, schedules, id, action);
+        if (endDate === undefined)
+          return Promise.resolve("Give an end date, or use null to clear it.");
+        return changeScheduleEndDate(message, schedules, id, endDate);
+      }),
     listScheduleRuns: ({ id }) =>
       run("list_schedule_runs", () => scheduleRuns(message, schedules, id)),
     // The reply never contains the URL; it went to the member privately.

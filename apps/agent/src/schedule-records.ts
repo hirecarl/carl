@@ -35,6 +35,7 @@ export const draftSchedule = z.object({
   tz: scheduleZone,
   threadTs: timestamp.nullable(),
   connectionId: connectionId.nullable().default(null),
+  endAt: z.int().nonnegative().nullable().default(null),
 });
 export type DraftSchedule = z.infer<typeof draftSchedule>;
 
@@ -108,6 +109,11 @@ export const scheduleChange = scheduleScope.extend({
   action: scheduleAction,
 });
 export type ScheduleChange = z.infer<typeof scheduleChange>;
+
+export const scheduleEndDateChange = scheduleChange.omit({ action: true }).extend({
+  endDate: z.string().nullable(),
+});
+export type ScheduleEndDateChange = z.infer<typeof scheduleEndDateChange>;
 
 export const webhookChange = scheduleChange.extend({ action: z.enum(["create", "delete"]) });
 export type WebhookChange = z.infer<typeof webhookChange>;

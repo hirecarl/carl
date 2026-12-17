@@ -117,6 +117,13 @@ it("pauses a schedule", async () => {
   expect(result).toBe("schedule paused");
 });
 
+it.each(["Jan 31", null])("sets the end date to %s", async (endDate) => {
+  const { commands, tools } = setup();
+  const input = { id: "abcdef", action: "set_end_date", endDate } as const;
+  await executeTool(tools.manage_schedule.execute, input);
+  expect(commands.manageSchedule).toHaveBeenCalledExactlyOnceWith(input);
+});
+
 it("saves a fact", async () => {
   const { commands, tools } = setup();
   const input = { fact: "The team meets on Mondays" };

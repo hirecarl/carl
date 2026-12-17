@@ -1,4 +1,10 @@
-import { UpstreamError, encodeBase64Url, nextFire } from "@carl/core";
+import {
+  UpstreamError,
+  encodeBase64Url,
+  formatScheduleEnd,
+  nextFire,
+  parseScheduleEndDate,
+} from "@carl/core";
 import type { Logger, MemberId, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
@@ -17,6 +23,7 @@ import type {
   DraftSchedule,
   ScheduleAnchor,
   ScheduleChange,
+  ScheduleEndDateChange,
   ScheduleFinish,
   ScheduleList,
   ScheduleNotes,
@@ -65,6 +72,7 @@ const scheduleRow = z.object({
   rule: z.string(),
   status: z.string(),
   next_fire_at: z.number().nullable(),
+  end_at: z.number().nullable(),
   timer_id: z.string().nullable(),
   notes: z.string().nullable(),
   webhook_hash: z.string().nullable(),
@@ -77,6 +85,7 @@ function decode(row: Record<string, string | number | boolean | null>) {
     thread_ts,
     connection_id,
     next_fire_at,
+    end_at,
     timer_id,
     rule,
     notes,
@@ -91,6 +100,7 @@ function decode(row: Record<string, string | number | boolean | null>) {
     threadTs: thread_ts,
     connectionId: connection_id,
     nextFireAt: next_fire_at,
+    endAt: end_at,
     timerId: timer_id,
     rule: decodedRule,
     notes: notes ?? "",
@@ -116,7 +126,13 @@ type ChangeResult =
   | "already queued"
   | "deleted"
   | "active"
+  | "expired"
+  | "ended"
   | "done";
+type EndDateResult =
+  | { kind: "missing" | "forbidden" | "cleared" }
+  | { kind: "saved"; date: string }
+  | { kind: "invalid"; message: string };
 type StartResult =
   | { kind: "skip" }
   | {
@@ -197,6 +213,7 @@ export class WorkspaceSchedules {
       rule TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'done', 'deleted')),
       next_fire_at INTEGER,
+      end_at INTEGER,
       timer_id TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -207,6 +224,7 @@ export class WorkspaceSchedules {
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
+    if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     sql`CREATE TABLE IF NOT EXISTS schedule_drafts (
       key TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL,
@@ -288,7 +306,7 @@ export class WorkspaceSchedules {
       if (!draft) return { kind: "missing" };
       const now = Date.now();
       const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
-      const next = nextFire(draft.rule, draft.tz, now) ?? null;
+      const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
       if (next === null && !webhook) {
         this.dropDraft(owner);
         return { kind: "elapsed" };
@@ -305,13 +323,15 @@ export class WorkspaceSchedules {
    */
   create(owner: ScheduleOwner, draft: StoredDraft): Promise<CreateResult> {
     return this.serialize(async () => {
-      const next = nextFire(draft.rule, draft.tz, Date.now());
+      const next = nextFire(draft.rule, draft.tz, Date.now(), draft.endAt);
       if (next === undefined) return { kind: "elapsed" };
       const [same] = this.sql`SELECT * FROM schedules WHERE status = 'active'
         AND creator = ${owner.memberId} AND org_id IS ${draft.orgId}
         AND channel_id = ${owner.channelId} AND connection_id IS ${draft.connectionId}
         AND thread_ts IS ${draft.threadTs} AND tz = ${draft.tz}
-        AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)}`.map(decode);
+        AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)} AND end_at IS ${draft.endAt}`.map(
+        decode,
+      );
       if (same) return { kind: "saved", schedule: same };
       return { kind: "saved", schedule: await this.insert(owner, draft, next) };
     });
@@ -330,11 +350,11 @@ export class WorkspaceSchedules {
       next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
     this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, prompt, tz, rule, status,
-        next_fire_at, timer_id, created_at, updated_at, webhook_hash
+        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at
       ) VALUES (
         ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${draft.connectionId},
         ${draft.prompt}, ${draft.tz}, ${JSON.stringify(draft.rule)}, 'active', ${next}, ${timer}, ${now}, ${now},
-        ${webhookHash ?? null}
+        ${webhookHash ?? null}, ${draft.endAt}
       )`;
     const schedule = this.get(id);
     if (!schedule) throw new UpstreamError("The saved schedule could not be read");
@@ -358,7 +378,7 @@ export class WorkspaceSchedules {
   }
 
   private async stop(schedule: ScheduleRecord, status: "paused" | "deleted", actor?: MemberId) {
-    this.updateTimer(schedule.id, status, null, null);
+    this.updateTimer(schedule, status, null, null);
     // A deleted schedule's queued webhook runs never start, so drop their payloads now.
     if (status === "deleted")
       this.sql`UPDATE schedule_runs SET payload = NULL WHERE schedule_id = ${schedule.id}`;
@@ -372,28 +392,42 @@ export class WorkspaceSchedules {
   }
 
   private updateTimer(
-    id: string,
+    schedule: ScheduleRecord,
     status: ScheduleRecord["status"],
     next: number | null,
     timer: string | null,
   ) {
     this.sql`UPDATE schedules SET status = ${status}, next_fire_at = ${next},
-      timer_id = ${timer}, updated_at = ${Date.now()} WHERE id = ${id}`;
+      timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()} WHERE id = ${schedule.id}`;
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
     if (schedule.rule.kind === "webhook") {
-      this.updateTimer(schedule.id, "active", null, null);
+      this.updateTimer(schedule, "active", null, null);
       return "active";
     }
-    const occurrence = nextFire(schedule.rule, schedule.tz, after);
+    const occurrence = nextFire(schedule.rule, schedule.tz, after, schedule.endAt);
     if (occurrence === undefined) {
-      this.updateTimer(schedule.id, "done", null, null);
+      this.updateTimer(schedule, "done", null, null);
       return "done";
     }
     const timer = await this.services.arm({ scheduleId: schedule.id, occurrence });
-    this.updateTimer(schedule.id, "active", occurrence, timer);
+    this.updateTimer(schedule, "active", occurrence, timer);
     return "active";
+  }
+
+  private async replaceTimer(schedule: ScheduleRecord, now: number, actor: MemberId) {
+    const status = await this.armAfter(schedule, now);
+    // The SDK reuses an existing timer for the same callback and occurrence.
+    if (schedule.timerId && this.get(schedule.id)?.timerId !== schedule.timerId)
+      await this.services.cancel(schedule.timerId);
+    if (status === "active" && schedule.status !== "active")
+      this.services.audit(schedule.orgId ?? undefined, actor, {
+        kind: "schedule",
+        action: "resumed",
+        id: schedule.id,
+      });
+    return status;
   }
 
   /** The schedule if the change's member may change it: its creator or an admin. */
@@ -429,19 +463,43 @@ export class WorkspaceSchedules {
           await this.stop(schedule, "deleted", change.memberId);
           return "deleted";
         case "resume": {
-          const status = await this.armAfter(schedule, Date.now());
-          if (status === "active" && schedule.status !== "active")
-            this.services.audit(change.orgId, change.memberId, {
-              kind: "schedule",
-              action: "resumed",
-              id: schedule.id,
-            });
-          const timer = this.get(schedule.id)?.timerId;
-          if (schedule.timerId && schedule.timerId !== timer)
-            await this.services.cancel(schedule.timerId);
-          return status;
+          const now = Date.now();
+          if (
+            schedule.endAt !== null &&
+            nextFire(schedule.rule, schedule.tz, now, schedule.endAt) === undefined
+          )
+            return now >= schedule.endAt ? "expired" : "ended";
+          return this.replaceTimer(schedule, now, change.memberId);
         }
       }
+    });
+  }
+
+  changeEndDate(change: ScheduleEndDateChange): Promise<EndDateResult> {
+    return this.serialize(async () => {
+      const schedule = this.changeable(change);
+      if (typeof schedule === "string") return { kind: schedule };
+      if (schedule.rule.kind !== "weekly")
+        return { kind: "invalid", message: "Only recurring schedules can have an end date." };
+      const now = Date.now();
+      const armedOccurrence =
+        schedule.status === "active" && schedule.timerId ? schedule.nextFireAt : null;
+      const end =
+        change.endDate === null
+          ? { endAt: null }
+          : parseScheduleEndDate(change.endDate, schedule.rule, now, schedule.tz, armedOccurrence);
+      if ("error" in end) return { kind: "invalid", message: end.error };
+      const updated = { ...schedule, endAt: end.endAt };
+      if (
+        schedule.status === "done" ||
+        (end.endAt !== null && armedOccurrence !== null && armedOccurrence >= end.endAt)
+      )
+        await this.replaceTimer(updated, now, change.memberId);
+      else if (schedule.endAt !== end.endAt)
+        this.updateTimer(updated, schedule.status, schedule.nextFireAt, schedule.timerId);
+      return end.endAt === null
+        ? { kind: "cleared" }
+        : { kind: "saved", date: formatScheduleEnd(end.endAt, schedule.tz) };
     });
   }
 
@@ -492,9 +550,11 @@ export class WorkspaceSchedules {
       const expected = encoder.encode(stored);
       const actual = encoder.encode(await webhookHash(secret));
       if (!crypto.subtle.timingSafeEqual(expected, actual)) return { kind: "missing" };
+      const now = Date.now();
+      if (schedule.endAt !== null && (schedule.status === "done" || now >= schedule.endAt))
+        return { kind: "missing" };
       if (schedule.status === "paused") return { kind: "paused" };
 
-      const now = Date.now();
       const { runs, oldest } = countRow.parse(
         this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
           WHERE schedule_id = ${scheduleId} AND trigger = 'webhook'
@@ -603,7 +663,12 @@ export class WorkspaceSchedules {
       }
       if (updated.length && (outcome === "limited" || pause)) {
         const schedule = this.get(scheduleId);
-        if (schedule && schedule.status !== "deleted") await this.stop(schedule, "paused");
+        if (
+          schedule &&
+          schedule.status !== "deleted" &&
+          !(schedule.status === "done" && schedule.endAt !== null)
+        )
+          await this.stop(schedule, "paused");
       }
     });
   }
@@ -624,7 +689,7 @@ export class WorkspaceSchedules {
   history({ scheduleId, ...scope }: ScheduleRunsRequest) {
     const schedule = this.list(scope).find(({ id }) => id === scheduleId);
     if (!schedule) return;
-    return { tz: schedule.tz, runs: this.recentRuns(scheduleId) };
+    return { tz: schedule.tz, endAt: schedule.endAt, runs: this.recentRuns(scheduleId) };
   }
 
   recentRuns(scheduleId: string) {

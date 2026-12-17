@@ -77,6 +77,8 @@ official dates and links. If the source can't be verified, report
 "Check incomplete" and say why. Do not treat a search snippet as proof.
 ```
 
+For a limited run, add an end date before the comma, as in `Every Friday at 4pm until Jan 31, use Tavily to check <official release notes URL>.` Carl stops after the last Friday on or before that date in your Slack time zone.
+
 Replace the example time zone and use the preview to verify the **actual scheduled time**. The zone in your prompt describes the reporting window. Carl schedules from the creator's Slack profile zone, or UTC if a valid zone isn't available. If those don't agree, cancel and correct the request or the creator's profile before proceeding. Check the destination, next run, named connection and estimated cost. Only the requester can reply `confirm` or `cancel` in the original thread, and the draft expires after 30 minutes. [Carl's schedule preview and time zone rules](https://github.com/hirecarl/carl/blob/main/docs/adr/0025-scheduled-tasks.md#approval-and-destination)
 
 ### 3. Check both the test and the timer
