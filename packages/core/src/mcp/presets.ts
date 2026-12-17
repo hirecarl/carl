@@ -32,6 +32,13 @@ export const mcpPreset = z.enum([
   "fireflies",
   "calendly",
   "cloudflare",
+  "gitlab",
+  "incident-io",
+  "plain-support",
+  "apollo-io",
+  "klaviyo",
+  "coda-docs",
+  "hex-tech",
 ]);
 export type McpPreset = z.output<typeof mcpPreset>;
 
@@ -1091,6 +1098,147 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
       "dns_records_get",
       "workers_scripts_search",
     ]),
+  },
+  gitlab: {
+    name: "GitLab",
+    // OAuth with dynamic registration, checked against the server's OAuth metadata on 2026-12-17.
+    url: "https://gitlab.com/api/v4/mcp",
+    auth: "oauth",
+    docs: "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+    capabilities: "look up projects, groups, work items, merge requests and releases",
+    // Reads from https://docs.gitlab.com/user/model_context_protocol/mcp_server_tools/ on
+    // 2026-12-17. Personal to-dos, repository files, CI job details and artifacts ask.
+    readOnly: new Set([
+      "get_project",
+      "list_projects",
+      "get_group",
+      "list_groups",
+      "list_milestones",
+      "search_labels",
+      "get_work_item",
+      "list_work_items",
+      "get_work_item_types",
+      "get_merge_request",
+      "list_merge_requests",
+      "list_branches",
+      "list_releases",
+      "list_tags",
+    ]),
+  },
+  "incident-io": {
+    name: "incident.io",
+    // OAuth with dynamic registration or a client metadata document, checked against the
+    // server's OAuth metadata on 2026-12-17.
+    url: "https://mcp.incident.io/mcp",
+    auth: "oauth",
+    aliases: ["incident.io"],
+    docs: "https://docs.incident.io/ai/remote-mcp",
+    capabilities: "look up incident statistics, post-incident tasks and on-call schedules",
+    // Reads from https://docs.incident.io/ai/remote-mcp on 2026-12-17. Raw alert payloads,
+    // activity logs, telemetry queries and API passthrough ask.
+    readOnly: new Set(["incident_stats", "post_incident_task_list", "schedule_show"]),
+  },
+  "plain-support": {
+    name: "Plain",
+    // OAuth with dynamic registration or a client metadata document, checked against the
+    // server's OAuth metadata on 2026-12-17.
+    url: "https://mcp.plain.com/mcp",
+    auth: "oauth",
+    aliases: ["plain support", "plain.com"],
+    docs: "https://plain.com/docs/integrations/mcp-server",
+    capabilities: "look up workspace labels, thread fields, tiers and business hours",
+    // Reads from https://plain.com/docs/getting-started and
+    // https://plain.com/docs/product/integrations/zendesk-migration on 2026-12-17.
+    // Customer conversations, saved replies and interactive views ask.
+    readOnly: new Set([
+      "getMyWorkspace",
+      "getLabels",
+      "getThreadFieldSchemas",
+      "businessHoursSchedules",
+      "serviceLevelAgreementPolicies",
+      "tiers",
+    ]),
+  },
+  "apollo-io": {
+    name: "Apollo",
+    // OAuth with dynamic registration or a client metadata document, checked against the
+    // server's OAuth metadata on 2026-12-17. Members can send from their linked mailboxes.
+    url: "https://mcp.apollo.io/mcp",
+    auth: "oauth",
+    private: true,
+    aliases: ["apollo.io", "apollo sales"],
+    docs: "https://docs.apollo.io/docs/apollo-mcp",
+    capabilities: "find prospects, companies and outreach sequences",
+    // Reads from the Apollo MCP plugin README and its prospect skill on 2026-12-17:
+    // https://github.com/apolloio/apollo-mcp-plugin
+    // Paid company search, enrichment, connected mail accounts and sending ask.
+    readOnly: new Set([
+      "apollo_mixed_people_api_search",
+      "apollo_organizations_lookup",
+      "apollo_emailer_campaigns_search",
+    ]),
+  },
+  klaviyo: {
+    name: "Klaviyo",
+    // OAuth with dynamic registration or a client metadata document, checked against the
+    // server's OAuth metadata on 2026-12-17.
+    url: "https://mcp.klaviyo.com/mcp",
+    auth: "oauth",
+    docs: "https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server",
+    capabilities:
+      "look up campaign and flow performance, metrics, lists, segments and catalog items",
+    // Remote reads from https://developers.klaviyo.com/en/docs/klaviyo_mcp_server_available_tools
+    // on 2026-12-17. Profiles, individual events, messages, secret metadata and exports ask.
+    readOnly: new Set([
+      "get_campaign_report",
+      "get_flow_report",
+      "get_flows",
+      "get_flow",
+      "get_metrics",
+      "get_metric",
+      "get_lists",
+      "get_list",
+      "get_segments",
+      "get_segment",
+      "get_catalog_items",
+      "get_catalog_item",
+      "get_catalog_categories",
+      "get_catalog_category",
+    ]),
+  },
+  "coda-docs": {
+    name: "Superhuman Docs",
+    // OAuth with dynamic registration, checked against the server's OAuth metadata on 2026-12-17.
+    // Each member connects their own account because it can read their private docs.
+    url: "https://docs.superhuman.com/apis/mcp",
+    auth: "oauth",
+    private: true,
+    aliases: ["coda.io", "coda docs", "superhuman docs"],
+    docs: "https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Superhuman-Docs-MCP",
+    capabilities: "find documents and look up page outlines and table structure",
+    // Reads from https://coda.io/resources/mcp/tools-and-endpoints on 2026-12-17.
+    // Personal notifications, page bodies, formula evaluation and writes ask.
+    readOnly: new Set([
+      "search",
+      "url_convert",
+      "document_outline",
+      "page_describe",
+      "schema_explain",
+    ]),
+  },
+  "hex-tech": {
+    name: "Hex",
+    // OAuth with dynamic registration, checked against the server's OAuth metadata on 2026-12-17.
+    // A member's connection can access their own projects and Threads.
+    url: "https://app.hex.tech/mcp",
+    auth: "oauth",
+    private: true,
+    aliases: ["hex.tech", "hex analytics"],
+    docs: "https://learn.hex.tech/docs/api-integrations/mcp-server",
+    capabilities: "find projects and read project metadata",
+    // Reads from https://learn.hex.tech/docs/api-integrations/mcp-server on 2026-12-17.
+    // Threads, notebook contents and outputs, data connections and code execution ask.
+    readOnly: new Set(["search_projects", "get_project"]),
   },
 };
 

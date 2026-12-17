@@ -39,7 +39,7 @@ it("opens the installer's DM and posts a welcome as a top-level message", async 
   expect(requests[1]?.form.get("blocks")).toContain(ONBOARDING_ACTIONS.skip);
 });
 
-it("offers a public channel picker, one button per preset connection and a skip", () => {
+it("offers a public channel picker, buttons for the first 24 presets and a skip", () => {
   const { blocks } = welcomeMessage(welcome);
   const json = JSON.stringify(blocks);
   expect(json).toContain('"action_id":"onboarding:channels"');
@@ -53,12 +53,17 @@ it("offers a public channel picker, one button per preset connection and a skip"
     ...mcpPreset.options.slice(0, 24).map((preset) => `${ONBOARDING_ACTIONS.connect}${preset}`),
     ONBOARDING_ACTIONS.skip,
   ]);
+  expect(buttons).toHaveLength(25);
+  expect(buttons).not.toContain(`${ONBOARDING_ACTIONS.connect}gitlab`);
 
   const without = JSON.stringify(welcomeMessage({ ...welcome, channelLearning: false }));
   expect(without).not.toContain("onboarding:channels");
   expect(without).toContain(ONBOARDING_ACTIONS.skip);
 });
 
-it("includes Cloudflare in the connect commands sent after skipping setup", () => {
-  expect(connectLaterText()).toContain("`connect cloudflare`");
+it("includes every preset in the connect commands sent after skipping setup", () => {
+  const text = connectLaterText();
+  for (const preset of mcpPreset.options) {
+    expect(text).toContain(`\`connect ${preset}\``);
+  }
 });

@@ -217,11 +217,17 @@ it("lists the presets that aren't connected yet with their connect commands", ()
     "Amplitude (`connect amplitude`), Mixpanel (`connect mixpanel`), Supabase",
   );
   expect(text).toContain(
-    "Close (`connect close-crm`), Pipedrive (`connect pipedrive`), Cloudflare (`connect cloudflare`).",
+    "Close (`connect close-crm`), Pipedrive (`connect pipedrive`), Cloudflare (`connect cloudflare`)",
+  );
+  expect(text).toContain(
+    "GitLab (`connect gitlab`), incident.io (`connect incident-io`), Plain (`connect plain-support`), Klaviyo (`connect klaviyo`).",
   );
   // Each member connects their own personal presets, so those are offered apart.
   expect(text).toContain(
-    ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`).",
+    ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`),",
+  );
+  expect(text).toContain(
+    "Apollo (`connect apollo-io`), Superhuman Docs (`connect coda-docs`), Hex (`connect hex-tech`).",
   );
   expect(text).not.toContain("connect notion");
   expect(text).not.toContain("Not set up on this deployment");
@@ -242,7 +248,7 @@ it("says which presets this deployment hasn't set up instead of offering them", 
     ).blocks,
   );
   expect(text).toContain(
-    ". Connect your own: Granola (`connect granola`), Google Calendar (`connect google-calendar`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`). Not set up",
+    ". Connect your own: Granola (`connect granola`), Google Calendar (`connect google-calendar`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`),",
   );
   expect(text).toContain("Not set up on this deployment: HubSpot, Google Drive.");
   expect(text).not.toContain("connect hubspot");
