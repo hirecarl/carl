@@ -24,6 +24,7 @@ import { billingLocation, legacyBillingLocation } from "./billing-location.js";
 import { proxyFeedback } from "./feedback.js";
 import { githubRoutes } from "./github.js";
 import { logRequestError } from "./log.js";
+import { openRouterPath, openRouterRoutes } from "./openrouter.js";
 import { slackRoutes } from "./slack.js";
 import type { WebEnv, planWebhook, stripeWebhook, webServices } from "./services.js";
 
@@ -160,7 +161,9 @@ export function createWebApp(deps: Dependencies) {
     // Google Analytics, only when hosted config sets a measurement ID.
     const ga = analyticsSources(context.env);
     const protect = secureHeaders({
-      referrerPolicy: "same-origin",
+      referrerPolicy: context.req.path.startsWith(`${openRouterPath}/`)
+        ? "no-referrer"
+        : "same-origin",
       contentSecurityPolicy: {
         defaultSrc: ["'self'"],
         scriptSrc: [
@@ -348,6 +351,7 @@ export function createWebApp(deps: Dependencies) {
 
   app.route("/slack", slackRoutes(deps.now));
   app.route("/github", githubRoutes(deps.now));
+  app.route(openRouterPath, openRouterRoutes(deps.now));
   app.all("*", (context) =>
     deps.fallback(context.req.raw, context.var.services, context.var.nonce, context.env),
   );

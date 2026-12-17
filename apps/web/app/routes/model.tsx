@@ -10,12 +10,13 @@ import {
   SaveButton,
   Setting,
   SettingsForm,
+  TeamField,
   Toast,
   askAdmin,
 } from "../dashboard-ui.js";
 import type { Route } from "./+types/model.js";
 
-export { action, loader } from "../settings-route.js";
+export { action, modelLoader as loader } from "../settings-route.js";
 
 const names: Record<KeyProvider, string> = {
   anthropic: "Anthropic",
@@ -85,6 +86,14 @@ function ProviderKeys({
                 Key storage is unavailable. Ask whoever runs Carl to enable it.
               </p>
             )}
+            {provider === "openrouter" && keys.storage && (
+              <form method="post" action="/app/model/openrouter/start" className="form">
+                <TeamField team={team} />
+                <button type="submit" className="btn">
+                  Sign in with OpenRouter
+                </button>
+              </form>
+            )}
             {saved && keys.storage && (
               <SettingsForm team={team} kind="remove-key">
                 <input type="hidden" name="provider" value={provider} />
@@ -137,7 +146,7 @@ function DefaultModel({
 }
 
 export default function Model({ loaderData, actionData }: Route.ComponentProps) {
-  const { team, settings, notice } = loaderData;
+  const { team, settings, notice, openRouter } = loaderData;
   const admin = settings?.role === "admin";
   const mode = settings?.aiMode?.mode;
   return (
@@ -183,7 +192,7 @@ export default function Model({ loaderData, actionData }: Route.ComponentProps) 
           )}
         </div>
       )}
-      {settings?.modelKeys && (
+      {admin && settings.modelKeys && (
         <>
           <div className="section-head">
             <div>
@@ -196,7 +205,7 @@ export default function Model({ loaderData, actionData }: Route.ComponentProps) 
           <ProviderKeys keys={settings.modelKeys} team={team} />
         </>
       )}
-      <Toast result={actionData} />
+      <Toast result={actionData ?? openRouter} />
     </>
   );
 }

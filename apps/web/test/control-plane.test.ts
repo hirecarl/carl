@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
 import { memberId, microUsd, orgId, schedulePrompt, taskId } from "@carl/core";
 import type { AuditRow } from "@carl/core";
 import { createDb } from "@carl/db";
+import { providerKeySavedNotice } from "@carl/slack";
 import {
   signStripeWebhook,
   stripeInvoiceEvent,
@@ -21,6 +23,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
+import { loader as modelLoader } from "../app/routes/model.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
@@ -1671,6 +1674,265 @@ function dashboardBinding(): ConnectionsBinding {
     changeSchedule: () => Promise.resolve({ notice: "Unavailable" }),
   };
 }
+
+const openRouterTeam = "TROUTER";
+const openRouterKey = "sk-or-v1-fixture-dashboard-secret";
+const openRouterExchange = "https://openrouter.ai/api/v1/auth/keys";
+
+async function openRouterDashboard() {
+  const owner = await signIn("WebOpenRouter");
+  mockSlackInstall(openRouterTeam, () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  let role: "admin" | "member" = "admin";
+  const settings: ConnectionsBinding["settings"] = () =>
+    Promise.resolve({
+      role,
+      instructions: "",
+      model: { current: { provider: "openrouter", id: "test-model" }, source: "default" },
+      aiMode: { mode: "own" },
+      spend: { member: { spent: microUsd(0), limit: undefined, remaining: undefined } },
+      memory: { facts: [], total: 0 },
+      receipts: [],
+      modelKeys: { storage: true, providers: [{ provider: "openrouter", status: "unset" }] },
+    });
+  const changeSettings = vi
+    .fn<ConnectionsBinding["changeSettings"]>()
+    .mockResolvedValue({ notice: "Key saved.", keySaved: true });
+  const bindings = { ...env, CARL_AGENT: { ...dashboardBinding(), settings, changeSettings } };
+  const start = (requestOrigin = origin, team = openRouterTeam) =>
+    app.fetch(
+      new Request(`${origin}/app/model/openrouter/start`, {
+        method: "POST",
+        headers: { Origin: requestOrigin, Cookie: owner.cookie },
+        body: new URLSearchParams({ team }),
+      }),
+      bindings,
+    );
+  return {
+    owner,
+    start,
+    changeSettings,
+    revokeAdmin() {
+      role = "member";
+    },
+    async authorize() {
+      const response = await start();
+      expect(response.status).toBe(303);
+      const authorization = new URL(response.headers.get("Location") ?? "", origin);
+      expect(authorization.origin + authorization.pathname).toBe("https://openrouter.ai/auth");
+      const callbackUrl = authorization.searchParams.get("callback_url");
+      if (!callbackUrl) throw new Error("Expected an OpenRouter callback URL");
+      const nonce = new URL(callbackUrl).pathname.split("/").at(-1) ?? "";
+      expect(nonce).toMatch(/^[0-9a-f-]{36}$/);
+      expect(callbackUrl).toBe(
+        `${origin}/app/model/openrouter/callback/${openRouterTeam}/${nonce}`,
+      );
+      const callback = `${callbackUrl}?code=openrouter-code-fixture`;
+      return { authorization, callbackUrl, callback, nonce };
+    },
+    finish: (callback: string, cookie = owner.cookie) =>
+      app.fetch(new Request(callback, { headers: { Cookie: cookie } }), bindings),
+    async expectNotice(response: Response, message: string, team: string | null = openRouterTeam) {
+      expect(response.status).toBe(303);
+      const url = new URL(response.headers.get("Location") ?? "", origin);
+      expect(url.pathname).toBe("/app/model");
+      expect(url.searchParams.get("team")).toBe(team);
+      expect(url.href).not.toContain(openRouterKey);
+      expect(url.href).not.toContain("openrouter-code-fixture");
+      expect(await response.text()).not.toContain(openRouterKey);
+      const context = new RouterContextProvider();
+      context.set(servicesContext, () => webServices(bindings, Date.now));
+      await expect(
+        modelLoader({
+          request: new Request(url, { headers: { Cookie: owner.cookie } }),
+          context,
+        }),
+      ).resolves.toMatchObject({ openRouter: { notice: message } });
+    },
+  };
+}
+
+it("exchanges a random S256 verifier once across parallel callbacks and uses the pasted-key save", async () => {
+  const dashboard = await openRouterDashboard();
+  const { authorization, callback, nonce } = await dashboard.authorize();
+  const second = await dashboard.authorize();
+  const challenge = authorization.searchParams.get("code_challenge");
+  expect(challenge).toMatch(/^[\w-]{43}$/);
+  expect(second.authorization.searchParams.get("code_challenge")).not.toBe(challenge);
+  expect(second.nonce).not.toBe(nonce);
+  expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+  const exchanges = vi.fn<() => void>();
+  network.use(
+    http.post(openRouterExchange, async ({ request }) => {
+      exchanges();
+      const payload = await request.json();
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        !("code_verifier" in payload) ||
+        typeof payload.code_verifier !== "string"
+      ) {
+        throw new Error("Expected a PKCE verifier");
+      }
+      expect(payload).toEqual({
+        code: "openrouter-code-fixture",
+        code_verifier: payload.code_verifier,
+        code_challenge_method: "S256",
+      });
+      expect(payload.code_verifier).toMatch(/^[\w-]{43}$/);
+      expect(createHash("sha256").update(payload.code_verifier).digest("base64url")).toBe(
+        challenge,
+      );
+      expect(authorization.href).not.toContain(payload.code_verifier);
+      return HttpResponse.json({ key: openRouterKey });
+    }),
+  );
+
+  const responses = await Promise.all([dashboard.finish(callback), dashboard.finish(callback)]);
+  expect(exchanges).toHaveBeenCalledTimes(1);
+  expect(dashboard.changeSettings).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: openRouterTeam,
+    memberId: "UWebOpenRouter",
+    orgId: dashboard.owner.org,
+    action: { kind: "save-key", provider: "openrouter", key: openRouterKey },
+  });
+  expect(responses.map((response) => response.headers.get("Referrer-Policy"))).toEqual([
+    "no-referrer",
+    "no-referrer",
+  ]);
+  const saved = responses.find((response) =>
+    response.headers.get("Location")?.includes("openrouter=saved"),
+  );
+  const replay = responses.find((response) =>
+    response.headers.get("Location")?.includes("openrouter=expired"),
+  );
+  if (!saved || !replay) throw new Error("Expected one saved key and one rejected callback");
+  await dashboard.expectNotice(saved, providerKeySavedNotice);
+  await dashboard.expectNotice(replay, "Start OpenRouter sign-in again.");
+});
+
+it("rejects an OpenRouter callback with the wrong nonce or dashboard session", async () => {
+  const dashboard = await openRouterDashboard();
+  const { callback, nonce } = await dashboard.authorize();
+  const wrongNonce = callback.replace(`/${nonce}?`, `/${crypto.randomUUID()}?`);
+  const otherSession = await signIn("WebOpenRouter");
+  const exchange = vi.fn(() => HttpResponse.json({ key: openRouterKey }));
+  network.use(http.post(openRouterExchange, exchange));
+  await dashboard.expectNotice(
+    await dashboard.finish(wrongNonce),
+    "Start OpenRouter sign-in again.",
+  );
+  await dashboard.expectNotice(
+    await dashboard.finish(callback, otherSession.cookie),
+    "Start OpenRouter sign-in again.",
+  );
+  expect(exchange).not.toHaveBeenCalled();
+  expect(dashboard.changeSettings).not.toHaveBeenCalled();
+});
+
+it("rejects an expired OpenRouter verifier before exchange", async () => {
+  const dashboard = await openRouterDashboard();
+  const { callback, nonce } = await dashboard.authorize();
+  await env.DB.prepare("UPDATE verification SET expires_at = 0 WHERE id = ?")
+    .bind(`openrouter-pkce:${nonce}`)
+    .run();
+  const exchange = vi.fn(() => HttpResponse.json({ key: openRouterKey }));
+  network.use(http.post(openRouterExchange, exchange));
+  await dashboard.expectNotice(await dashboard.finish(callback), "Start OpenRouter sign-in again.");
+  expect(exchange).not.toHaveBeenCalled();
+  expect(dashboard.changeSettings).not.toHaveBeenCalled();
+});
+
+it("checks the POST origin and rejects OpenRouter sign-in if admin access is missing or revoked", async () => {
+  const dashboard = await openRouterDashboard();
+  expect((await dashboard.start("https://other.example")).status).toBe(403);
+  const { callback } = await dashboard.authorize();
+  dashboard.revokeAdmin();
+  const exchange = vi.fn(() => HttpResponse.json({ key: openRouterKey }));
+  network.use(http.post(openRouterExchange, exchange));
+  const unavailable = "A workspace admin with key storage enabled can connect OpenRouter.";
+  await dashboard.expectNotice(await dashboard.start(), unavailable);
+  await dashboard.expectNotice(await dashboard.finish(callback), unavailable);
+  expect(exchange).not.toHaveBeenCalled();
+  expect(dashboard.changeSettings).not.toHaveBeenCalled();
+});
+
+it("cleans up expired OpenRouter verifiers on start and keeps unrelated verification rows", async () => {
+  const dashboard = await openRouterDashboard();
+  const expired = "openrouter-pkce:expired-fixture";
+  const live = "openrouter-pkce:live-fixture";
+  const unrelated = "openrouter-pkce;other-verification-fixture";
+  const insert = env.DB.prepare(
+    "INSERT INTO verification (id, identifier, value, expires_at) VALUES (?, ?, ?, ?)",
+  );
+  await env.DB.batch([
+    insert.bind(expired, "fixture", "fixture", 0),
+    insert.bind(live, "fixture", "fixture", Date.now() + 60_000),
+    insert.bind(unrelated, "fixture", "fixture", 0),
+  ]);
+
+  const { nonce } = await dashboard.authorize();
+  const started = `openrouter-pkce:${nonce}`;
+  const { results } = await env.DB.prepare("SELECT id FROM verification WHERE id IN (?, ?, ?, ?)")
+    .bind(expired, live, unrelated, started)
+    .all<{ id: string }>();
+  expect(results.map(({ id }) => id).sort()).toEqual([live, unrelated, started].sort());
+});
+
+it("rejects an empty OpenRouter team field on start", async () => {
+  const dashboard = await openRouterDashboard();
+  await dashboard.expectNotice(
+    await dashboard.start(origin, ""),
+    "A workspace admin with key storage enabled can connect OpenRouter.",
+    null,
+  );
+});
+
+it.each([
+  ["HTTP error", () => HttpResponse.json({ key: openRouterKey }, { status: 403 })],
+  ["non-JSON response", () => HttpResponse.text("not JSON")],
+  ["missing key", () => HttpResponse.json({})],
+] as const)(
+  "shows an exchange error for %s and consumes the verifier without saving",
+  async (_, respond) => {
+    const dashboard = await openRouterDashboard();
+    const { callback } = await dashboard.authorize();
+    const exchange = vi.fn(respond);
+    network.use(http.post(openRouterExchange, exchange));
+    await dashboard.expectNotice(
+      await dashboard.finish(callback),
+      "Couldn't connect to OpenRouter. Try signing in again.",
+    );
+    await dashboard.expectNotice(
+      await dashboard.finish(callback),
+      "Start OpenRouter sign-in again.",
+    );
+    expect(exchange).toHaveBeenCalledTimes(1);
+    expect(dashboard.changeSettings).not.toHaveBeenCalled();
+  },
+);
+
+it("shows a cancellation and a key check failure on the model page", async () => {
+  const dashboard = await openRouterDashboard();
+  const { callbackUrl } = await dashboard.authorize();
+  const cancelled = `${callbackUrl}?error=access_denied`;
+  const exchange = vi.fn(() => HttpResponse.json({ key: openRouterKey }));
+  network.use(http.post(openRouterExchange, exchange));
+  await dashboard.expectNotice(
+    await dashboard.finish(cancelled),
+    "OpenRouter sign-in was cancelled.",
+  );
+  expect(exchange).not.toHaveBeenCalled();
+
+  const { callback } = await dashboard.authorize();
+  dashboard.changeSettings.mockResolvedValueOnce({ notice: "That key didn't work." });
+  await dashboard.expectNotice(
+    await dashboard.finish(callback),
+    "Couldn't save the OpenRouter key. Try signing in again.",
+  );
+  expect(dashboard.changeSettings).toHaveBeenCalledTimes(1);
+});
 
 it("loads Activity with optional channel names and handles unavailable or ineligible RPCs", async () => {
   const owner = await signIn("WebActivity");

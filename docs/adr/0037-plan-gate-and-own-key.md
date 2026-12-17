@@ -27,6 +27,10 @@
 - Free sandbox time is capped per workspace per UTC day by `BYOK_SANDBOX_DAILY_CAP` (default 50 jobs), and paid tools (web search and the like) by `BYOK_TOOL_DAILY_CAP` (default 100 calls), both counted atomically with the hold. Hitting either tells the member privately. Neither is free unless the plan is paid.
 - App Home explains this in plain words on the same screen: no monthly credits on own key, the plan is the whole fee, Carl adds $0 on top of the AI bill, coding server time is included, bought credits stay in the balance.
 
+### Signing in with OpenRouter
+
+On the hosted dashboard, workspace admins can sign in to OpenRouter from Model and keys. The dashboard stores the PKCE verifier in D1 and ties it to the admin's session and workspace. The verifier expires after 10 minutes and can be used once. The dashboard checks the callback nonce and confirms the admin still has access before exchanging the code. The resulting key goes through the same provider check, sealed storage, and audit trail as a pasted key.
+
 ### Who pays is fixed when a task starts
 - The agent decides own key or credits once, when it wires a task (the same moment it picks the AI provider), and sends that choice with every reserve of the task. Flipping the switch mid-task therefore cannot make Carl pay for a customer's calls or bill a customer for their own key.
 - Coding server time is free on own key only while the plan is paid (Stripe status `active` or `trialing`). In grace or while a payment is being retried it is paid from credits like model calls. The daily cap is checked and written in the same serialized step as the hold, so parallel jobs cannot pass it.
