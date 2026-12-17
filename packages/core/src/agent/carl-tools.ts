@@ -79,7 +79,8 @@ const inputs = {
 } satisfies Record<CarlToolName, z.ZodType>;
 
 const descriptions: Record<CarlToolName, string> = {
-  connect: `Connect a service: Carl sends the member a setup link. ${same(commandUsage.connect)}`,
+  connect:
+    "Send a setup link for a preset or MCP URL. Use name to label a custom server and private to limit access to the member.",
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),

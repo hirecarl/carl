@@ -802,13 +802,17 @@ it("rejects disabled and private grants, reconnects an expired grant, and remove
 const issuer = "https://issuer.example.test";
 
 /** An OAuth server with dynamic registration and PKCE in front of a fixture MCP server. */
-function mockOAuthMcp(url: string, offered: readonly FixtureTool[]) {
+function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: readonly string[]) {
   const { origin, pathname } = new URL(url);
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
   const pkce = { challenge: null as string | null, registered: 0 };
   network.use(
     http.get(resource, () =>
-      HttpResponse.json({ resource: origin + pathname, authorization_servers: [issuer] }),
+      HttpResponse.json({
+        resource: origin + pathname,
+        authorization_servers: [issuer],
+        scopes_supported: scopes,
+      }),
     ),
     http.get(`${issuer}/.well-known/oauth-authorization-server`, () =>
       HttpResponse.json({
@@ -1235,6 +1239,38 @@ it("connects the Cloudflare preset with its fixed query and keeps curated reads 
   const policies = new Map(chosen.tools.map(({ name, policy }) => [name, policy]));
   expect(policies.get("dns_records_list")).toBe("auto");
   expect(policies.get("dns_records_create")).toBe("ask");
+  const id = z.string().parse(chosen.tools[0]?.connectionId);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+}, 25_000);
+
+it("connects Plain with its required scopes and asks before opening customer conversations", async () => {
+  const inputSchema: JSONSchema7 = { type: "object" };
+  const scopes = ["openid", "offline_access"];
+  const pkce = mockOAuthMcp(
+    "https://mcp.plain.com/mcp",
+    [
+      { name: "getLabels", inputSchema },
+      { name: "showThread", inputSchema, annotations: { readOnlyHint: true } },
+    ],
+    scopes,
+  );
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target: "plain-support", private: false },
+  });
+  const begin = await browser(connectUrl(start.text));
+  const authorize = new URL(z.url().parse(begin.headers.get("location")));
+  expect(authorize.searchParams.get("scope")?.split(" ").sort()).toEqual([...scopes].sort());
+  const callback = approve(begin, pkce);
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(pkce.registered).toBe(1);
+  const chosen = await stub.mcpTools({ actor: member, text: "list the labels in Plain Support" });
+  expect(chosen.tools.map(({ name, policy }) => [name, policy])).toEqual([
+    ["getLabels", "auto"],
+    ["showThread", "ask"],
+  ]);
   const id = z.string().parse(chosen.tools[0]?.connectionId);
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);

@@ -62,6 +62,13 @@ describe("MCP presets", () => {
       fireflies: ["oauth", "https://api.fireflies.ai/mcp"],
       calendly: ["oauth", "https://mcp.calendly.com"],
       cloudflare: ["oauth", "https://mcp.cloudflare.com/mcp?codemode=false"],
+      gitlab: ["oauth", "https://gitlab.com/api/v4/mcp"],
+      "incident-io": ["oauth", "https://mcp.incident.io/mcp"],
+      "plain-support": ["oauth", "https://mcp.plain.com/mcp"],
+      "apollo-io": ["oauth", "https://mcp.apollo.io/mcp"],
+      klaviyo: ["oauth", "https://mcp.klaviyo.com/mcp"],
+      "coda-docs": ["oauth", "https://docs.superhuman.com/apis/mcp"],
+      "hex-tech": ["oauth", "https://app.hex.tech/mcp"],
     });
   });
 
@@ -126,6 +133,27 @@ describe("MCP presets", () => {
     expect(mcpPresets.calendly.private).toBe(true);
     expect(mcpPresets.granola.private).toBe(true);
     expect(mcpPresets.fireflies.private).toBe(true);
+  });
+
+  it.each([
+    ["plain-support", "Plain", "plain.com", "write this in plain English"],
+    ["hex-tech", "Hex", "Hex Analytics", "convert this value to hex"],
+    ["apollo-io", "Apollo", "apollo.io", "summarize the Apollo mission"],
+    ["incident-io", "incident.io", "incident.io", "review the last incident"],
+    ["coda-docs", "Superhuman Docs", "coda.io", "write a coda for this story"],
+  ] as const)("matches %s by its product name or domain", (preset, name, alias, unrelated) => {
+    const connections = [{ name, preset }];
+    expect(findMcpPreset(alias)).toBe(preset);
+    expect(selectConnections(`show updates from ${alias}`, connections)).toEqual(connections);
+    expect(selectConnections(unrelated, connections)).toEqual([]);
+  });
+
+  it("uses private connections for Apollo, Superhuman Docs and Hex", () => {
+    expect(findMcpPreset("Coda Docs")).toBe("coda-docs");
+    expect(findMcpPreset("Superhuman Docs")).toBe("coda-docs");
+    expect(mcpPresets["apollo-io"].private).toBe(true);
+    expect(mcpPresets["coda-docs"].private).toBe(true);
+    expect(mcpPresets["hex-tech"].private).toBe(true);
   });
 
   it("lets workspace admins share Cloudflare account access", () => {
@@ -276,6 +304,26 @@ describe("preset tool policy defaults", () => {
     ["cloudflare", "dns_records_create", "ask"],
     ["cloudflare", "zones_get", "ask"],
     ["cloudflare", "execute", "ask"],
+    ["gitlab", "list_work_items", "auto"],
+    ["gitlab", "save_work_item", "ask"],
+    ["gitlab", "get_artifact_file", "ask"],
+    ["incident-io", "schedule_show", "auto"],
+    ["incident-io", "incident_update", "ask"],
+    ["incident-io", "alert_show", "ask"],
+    ["plain-support", "getLabels", "auto"],
+    ["plain-support", "showThread", "ask"],
+    ["apollo-io", "apollo_organizations_lookup", "auto"],
+    ["apollo-io", "apollo_mixed_companies_search", "ask"],
+    ["apollo-io", "apollo_email_accounts_index", "ask"],
+    ["klaviyo", "get_campaign_report", "auto"],
+    ["klaviyo", "get_flow_message", "ask"],
+    ["klaviyo", "get_download_for_event_bulk_export_job", "ask"],
+    ["coda-docs", "document_outline", "auto"],
+    ["coda-docs", "document_delete", "ask"],
+    ["coda-docs", "notifications_list", "ask"],
+    ["hex-tech", "search_projects", "auto"],
+    ["hex-tech", "get_thread", "ask"],
+    ["hex-tech", "run_notebook", "ask"],
   ] as const)("%s %s is %s", (preset, name, expected) => {
     expect(decideToolPolicy({ ...tool, name }, { preset }, clean)).toBe(expected);
   });
