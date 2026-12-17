@@ -266,6 +266,44 @@ hosted("keeps custom OAuth app credentials encrypted and scoped to the connectio
   expect(await read()).toBeUndefined();
 });
 
+hosted("audits a custom OAuth app replacement once without recording credentials", async () => {
+  const { team, org } = await install("oauth-audit");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const action = {
+    kind: "connect-own-app" as const,
+    target: "https://custom.example.test/mcp",
+    private: false,
+    app: { clientId: "original-id", clientSecret: "original-secret" },
+  };
+  await expect(api().run({ ...caller, action })).resolves.toMatchObject({ kind: "redirect" });
+  const { connections } = await api().list(caller);
+  const id = z.string().parse(connections[0]?.id);
+
+  const replacement = { clientId: "replacement-id", clientSecret: "replacement-secret" };
+  const actor = memberId.parse("U_OTHER_ADMIN");
+  await expect(
+    api().run({ ...caller, memberId: actor, action: { ...action, app: replacement } }),
+  ).resolves.toMatchObject({ kind: "redirect" });
+
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const entries = await runInDurableObject(workspace, (_agent, { storage }) =>
+    storage.sql.exec("SELECT actor, detail, link FROM audit_events ORDER BY rowid").toArray(),
+  );
+  const connection = { id, preset: null };
+  expect(entries).toEqual([
+    {
+      actor: installer,
+      detail: JSON.stringify({ kind: "connection", action: "added", connection }),
+      link: null,
+    },
+    {
+      actor,
+      detail: JSON.stringify({ kind: "connection", action: "changed", connection }),
+      link: null,
+    },
+  ]);
+});
+
 hosted(
   "returns only the caller's Activity, even for admins, and checks Slack membership",
   async () => {

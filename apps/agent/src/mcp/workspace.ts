@@ -714,6 +714,7 @@ export class WorkspaceMcp {
       },
       sealed,
     );
+    this.auditConnection(row, actor.memberId, "changed");
     return this.issueLink(row);
   }
 

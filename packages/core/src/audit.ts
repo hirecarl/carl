@@ -56,7 +56,7 @@ export const auditSetting = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("member_limit"), memberId, limit: amount.nullable() }),
   z.object({
     kind: z.literal("connection"),
-    action: z.enum(["added", "removed", "enabled", "disabled"]),
+    action: z.enum(["added", "removed", "enabled", "disabled", "changed"]),
     connection,
   }),
   z.object({

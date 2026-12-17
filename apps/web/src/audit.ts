@@ -47,8 +47,12 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         ? `${who} turned off the default monthly spend limit.`
         : `${who} restored the configured default spend limit.`;
     }
-    case "connection":
-      return `${who} ${detail.action} the ${connectionName(detail.connection)} connection.`;
+    case "connection": {
+      const name = connectionName(detail.connection);
+      return detail.action === "changed"
+        ? `${who} changed the sign-in app for the ${name} connection.`
+        : `${who} ${detail.action} the ${name} connection.`;
+    }
     case "tool_policy": {
       const policy = { off: "Off", ask: "Ask", auto: "Auto" };
       return `${who} set ${detail.tool ?? "a tool"} in ${connectionName(detail.connection)} to ${policy[detail.policy]}.`;
