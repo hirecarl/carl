@@ -71,7 +71,12 @@ export function weekday(date: string): number {
   return new Date(wallMs(date, "00:00")).getUTCDay();
 }
 
-function resolveWall(date: string, time: string, format: Intl.DateTimeFormat): number {
+function resolveWall(
+  date: string,
+  time: string,
+  format: Intl.DateTimeFormat,
+  dayBoundary = false,
+): number {
   const nominal = wallMs(date, time);
   const projected = (ms: number) => {
     const { date, time } = wallAt(ms, format);
@@ -82,12 +87,33 @@ function resolveWall(date: string, time: string, format: Intl.DateTimeFormat): n
     .map((days) => nominal + days * dayMs)
     .map((probe) => nominal - (projected(probe) - probe))
     .sort((a, b) => a - b);
-  const exact = candidates.find((instant) => projected(instant) === nominal);
+  // A rollback after midnight can return to the previous date. In that case use the
+  // last crossing into the new day. A repeated hour within the same day adds no crossing.
+  const exact = dayBoundary
+    ? candidates.findLast(
+        (instant) => projected(instant) === nominal && projected(instant - 1_000) < nominal,
+      )
+    : candidates.find((instant) => projected(instant) === nominal);
   if (exact !== undefined) return exact;
 
   // Apply the pre-transition offset to land the same distance into the next valid hour.
   const shifted = candidates.find((instant) => projected(instant) > nominal);
   if (shifted === undefined) throw new RangeError("Unable to resolve the local time");
+  if (dayBoundary) {
+    // If a clock change skips midnight, the date ends at the transition itself.
+    const preceding = candidates.findLast(
+      (instant) => instant < shifted && projected(instant) < nominal,
+    );
+    if (preceding === undefined) throw new RangeError("Unable to resolve the end of the local day");
+    let before = preceding;
+    let after = shifted;
+    while (after - before > 1_000) {
+      const middle = Math.floor((before + after) / 2_000) * 1_000;
+      if (projected(middle) < nominal) before = middle;
+      else after = middle;
+    }
+    return after;
+  }
   return shifted;
 }
 
@@ -95,7 +121,18 @@ export function zonedToUtc(date: string, time: string, tz: string): number {
   return resolveWall(isoDate.parse(date), wallTime.parse(time), wallFormatter(tz));
 }
 
-export function nextFire(rule: ScheduleRule, tz: string, after: number): number | undefined {
+export function endOfLocalDay(date: string, tz: string): number | undefined {
+  const format = wallFormatter(tz);
+  const end = resolveWall(addDays(date, 1), "00:00", format, true);
+  if (wallAt(end - 1, format).date === date) return end;
+}
+
+export function nextFire(
+  rule: ScheduleRule,
+  tz: string,
+  after: number,
+  endAt: number | null = null,
+): number | undefined {
   // A webhook-only schedule has no timer.
   if (rule.kind === "webhook") return;
   const format = wallFormatter(tz);
@@ -108,7 +145,7 @@ export function nextFire(rule: ScheduleRule, tz: string, after: number): number 
     const date = addDays(today, offset);
     if (!rule.days.includes(weekday(date))) continue;
     const instant = resolveWall(date, rule.time, format);
-    if (instant > after) return instant;
+    if (instant > after) return endAt === null || instant < endAt ? instant : undefined;
   }
 }
 
@@ -135,4 +172,15 @@ export function formatLocal(ms: number, tz: string): string {
   });
   const part = timeParts(ms, format);
   return `${part("weekday")} ${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")} ${tz}`;
+}
+
+export function formatScheduleEnd(endAt: number, tz: string): string {
+  const date = new Intl.DateTimeFormat("en-GB", {
+    timeZone: scheduleZone.parse(tz),
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(endAt - 1);
+  return `${date} ${tz}`;
 }

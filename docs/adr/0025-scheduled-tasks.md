@@ -27,6 +27,12 @@ Each occurrence uses one Agents SDK timer at a computed UTC instant. Carl conver
 
 The SDK callback carries the schedule ID and UTC occurrence time. The key `schedule:<id>:<occurrenceMs>` identifies the run in SQLite, the queue job, the task ID, and the ledger's task ID. Timer occurrences fall on whole seconds. A manual run uses the start of the current UTC minute plus one millisecond, so it has a distinct key even when the timer fires in the same minute. Two manual requests for the same schedule within a minute share a key. Retries reuse that key, and manual runs leave the timer in place. The callback checks the saved timer and occurrence, creates the run row, and sends the job. It computes the next occurrence from the one that just fired. A one-off becomes done when its timer fires.
 
+### End date (2026-12-17)
+
+A recurring request can put `until <date>` after the time and before the prompt separator. A date without a year uses the next matching day in the creator's time zone. The date must be within two years and include at least the first occurrence. The preview, schedule list, and run history show the end date in the creator's time zone.
+
+SQLite stores the end as an exclusive UTC instant at the start of the following local day. After the last eligible occurrence, the schedule becomes done and Carl arms no timer. Its webhook stops accepting runs. The creator or a workspace admin or owner can set the date with `schedule <id> until <date>` or clear it with `schedule <id> no end date`. Edits leave paused schedules paused and can re-arm a finished schedule. Resume requires a future occurrence within the end date.
+
 ### MCP connections
 
 When the request names a connection the same way a live mention does (a preset such as `linear`, or `use <name>`), Carl resolves it with the live routing rules and saves only its ID with the draft and the schedule. Requests that name no connection save none; a scheduled run never gets the connection catalog. A schedule uses at most one connection. Carl refuses the draft if the request names more than one, or if the creator cannot use the connection right now (not active, needs authorization, or the creator is not eligible). The preview names the connection.

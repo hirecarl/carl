@@ -969,6 +969,157 @@ function publicTexts() {
     .map((body) => textOf(body.get("text")));
 }
 
+it("delivers the last timer run and closes the webhook before the local day ends", async () => {
+  const f = await fixture("end-date-last-run");
+  await observeModel(confirmThread(f));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01T08:00Z"));
+  const request = "every Monday at 9 until 2027-03-01: post the weekly pulse";
+  await post(f.team, { text: request, ts: parent });
+  const endLine = "Ends: Mon, 1 Mar 2027 Europe/London";
+  expect(latestPost()).toContain(endLine);
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const [saved] = await f.list();
+  if (!saved?.timerId || saved.nextFireAt === null) throw new Error("Schedule is not armed");
+  const { id, timerId, nextFireAt } = saved;
+  expect(saved.endAt).toBe(Date.parse("2027-03-02T00:00Z"));
+  for (const text of ["schedules", `schedule runs ${id}`]) {
+    await post(f.team, { text, user: guest });
+    expect(latestPost()).toContain(endLine);
+  }
+
+  await post(f.team, { text: `schedule webhook ${id}` });
+  const path = privateHookPath();
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: id,
+    occurrence: nextFireAt,
+  });
+  const { model } = await observeSchedule(job, saved);
+  clock.mockReturnValue(nextFireAt);
+  expect(await runDurableObjectAlarm(f.workspace)).toBe(true);
+  expect(f.queue.send).toHaveBeenCalledExactlyOnceWith(job);
+  expect(await readTimer(f, timerId)).toBeUndefined();
+  expect((await f.list())[0]).toMatchObject({ status: "done", nextFireAt: null, timerId: null });
+  expect((await deliver(job, "last-timer")).explicitAcks).toEqual(["last-timer"]);
+  expect(model.doStreamCalls).toHaveLength(1);
+  expect((await hook(f.team, path)).status).toBe(404);
+
+  clock.mockReturnValue(Date.parse("2027-03-02T00:00Z"));
+  await post(f.team, { text: `schedule resume ${id}` });
+  expect(latestPost()).toContain("end date has passed");
+  expect((await f.list())[0]).toMatchObject({ status: "done", nextFireAt: null, timerId: null });
+  await post(f.team, { text: `schedule ${id} no end date` });
+  const [cleared] = await f.list();
+  expect(cleared).toMatchObject({
+    status: "active",
+    endAt: null,
+    nextFireAt: Date.parse("2027-03-08T09:00Z"),
+  });
+  if (!cleared?.timerId) throw new Error("Clearing did not arm a timer");
+  expect(await readTimer(f, cleared.timerId)).toBeDefined();
+  expect(
+    await storedRows(
+      f,
+      `SELECT actor FROM audit_events WHERE kind = 'schedule'
+        AND json_extract(detail, '$.action') = 'resumed' AND json_extract(detail, '$.id') = ?`,
+      id,
+    ),
+  ).toEqual([{ actor: creator }]);
+});
+
+it.each([
+  ["until Mar 1", Date.parse("2027-03-02T00:00Z")],
+  ["until Mar 9", Date.parse("2027-03-10T00:00Z")],
+  ["no end date", null],
+])("keeps a due timer when changing the end date to %s", async (edit, endAt) => {
+  const f = await fixture(`end-date-lag-${edit.replaceAll(" ", "-")}`);
+  await observeModel(confirmThread(f));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01T08:00Z"));
+  const { id, timerId, nextFireAt } = await approve(
+    f,
+    "every Monday at 9 until Mar 8: post a report",
+  );
+  clock.mockReturnValue(nextFireAt + 60_000);
+  await post(f.team, { text: `schedule ${id} ${edit}` });
+
+  expect((await f.list())[0]).toMatchObject({ status: "active", timerId, nextFireAt, endAt });
+  expect(await readTimer(f, timerId)).toBeDefined();
+  expect(await runDurableObjectAlarm(f.workspace)).toBe(true);
+  expect(f.queue.send).toHaveBeenCalledExactlyOnceWith({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: id,
+    occurrence: nextFireAt,
+  });
+});
+
+it("lets the creator or a workspace admin or owner edit the end date and re-arm a finished schedule", async () => {
+  const f = await fixture("end-date-edits");
+  await observeModel(confirmThread(f));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01T08:00Z"));
+  const { id, nextFireAt, timerId, endAt } = await approve(
+    f,
+    "every day at 9 until Mar 1, post a report",
+  );
+  const set = `schedule ${id} until Mar 3`;
+  const clear = `schedule ${id} no end date`;
+  for (const text of [set, clear]) {
+    await post(f.team, { text, user: guest });
+    expect(latestPost()).toContain("Only the creator or a workspace admin or owner");
+    expect((await f.list())[0]).toMatchObject({ timerId, endAt });
+  }
+
+  await post(f.team, { text: `schedule run ${id}` });
+  expect((await f.list())[0]).toMatchObject({ timerId, endAt, nextFireAt });
+  clock.mockReturnValue(nextFireAt);
+  expect(await runDurableObjectAlarm(f.workspace)).toBe(true);
+  expect((await f.list())[0]?.status).toBe("done");
+  await post(f.team, { text: set, user: admin });
+  expect(latestPost()).toContain("ends on Wed, 3 Mar 2027 Europe/London");
+  const [edited] = await f.list();
+  expect(edited).toMatchObject({
+    status: "active",
+    nextFireAt: Date.parse("2027-03-02T09:00Z"),
+    endAt: Date.parse("2027-03-04T00:00Z"),
+  });
+  if (!edited?.timerId) throw new Error("Editing did not arm a timer");
+  expect(await readTimer(f, edited.timerId)).toBeDefined();
+  await post(f.team, { text: clear, user: owner });
+  expect(latestPost()).toBe(`Cleared the end date for schedule ${id}.`);
+  const [cleared] = await f.list();
+  expect(cleared).toMatchObject({
+    status: "active",
+    endAt: null,
+    nextFireAt: edited.nextFireAt,
+    timerId: edited.timerId,
+  });
+  expect(await readTimer(f, edited.timerId)).toBeDefined();
+
+  await post(f.team, { text: `schedule pause ${id}` });
+  await post(f.team, { text: set });
+  expect((await f.list())[0]).toMatchObject({
+    status: "paused",
+    endAt: edited.endAt,
+    timerId: null,
+  });
+  await post(f.team, { text: `schedule resume ${id}` });
+  expect((await f.list())[0]).toMatchObject({ status: "active", nextFireAt: edited.nextFireAt });
+  await post(f.team, { text: `schedule pause ${id}` });
+  const [paused] = await f.list();
+  expect(paused).toMatchObject({ status: "paused", timerId: null, nextFireAt: null });
+
+  clock.mockReturnValue(Date.parse("2027-03-03T10:00Z"));
+  await post(f.team, { text: `schedule resume ${id}` });
+  expect(latestPost()).toContain("no remaining runs through its end date");
+  expect((await f.list())[0]).toEqual(paused);
+
+  clock.mockReturnValue(Date.parse("2027-03-04T00:00Z"));
+  await post(f.team, { text: `schedule resume ${id}` });
+  expect(latestPost()).toContain("end date has passed");
+  expect((await f.list())[0]).toEqual(paused);
+});
+
 it("creates, rotates and removes a webhook, sending its URL only privately", async () => {
   const f = await fixture("webhook-commands");
   const saved = await approve(f, "every day at 9 post a summary");

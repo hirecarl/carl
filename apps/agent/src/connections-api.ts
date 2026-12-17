@@ -65,6 +65,8 @@ const scheduleResult = {
   "already queued": "A run is already queued for this minute.",
   active: "Schedule resumed.",
   done: "This schedule has no future runs.",
+  expired: "This schedule's end date has passed.",
+  ended: "This schedule has no remaining runs through its end date.",
   deleted: "Schedule deleted.",
 };
 

@@ -114,7 +114,11 @@ Carl adds them after its own rules, so they cannot turn off its safety rules. Co
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
 
+To stop a recurring task on a date, use `every weekday at 9am until Jan 31, post a summary`. You can use `YYYY-MM-DD`, `Jan 31`, `January 31`, or `31 Jan`. Month names also work with a year. If you omit the year, Carl uses the next matching date in your Slack time zone. The date must be within two years and allow at least one run. The preview, `schedules`, and `schedule runs <id>` show the date. After its last scheduled run, the task is done and its webhook stops accepting runs.
+
 Use `@carl schedules` to see schedules you created and schedules that post to the current channel. Workspace admins and owners can see all schedules. The creator or a workspace admin or owner can use `@carl schedule run|pause|resume|delete <id>`. Charges count toward the creator's limits. If Carl pauses a schedule for a spending limit, address the limit before resuming. Mention `@carl` when starting a follow-up under a scheduled post in a new thread.
+
+The creator or a workspace admin or owner can also use `@carl schedule <id> until <date>` or `@carl schedule <id> no end date`. A paused schedule still needs `schedule resume <id>`. If the end date leaves no future runs, change or clear it to continue the schedule.
 
 After `confirm`, Carl runs a recurring or webhook schedule once as a test in the same thread. The test run is charged like a normal run. It can use read tools, but Carl refuses tools that change other systems and explains what a real run would do. Carl skips the test for one-off reminders and for coding requests.
 
