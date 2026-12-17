@@ -30,10 +30,7 @@ export interface CarlCommands {
   setToolAccess(input: { id: string; tool: string; access: "allow" | "deny" }): Promise<string>;
   createSchedule(input: { request: string }): Promise<string>;
   listSchedules(): Promise<string>;
-  manageSchedule(input: {
-    id: string;
-    action: "run" | "pause" | "resume" | "delete";
-  }): Promise<string>;
+  manageSchedule(input: z.output<typeof scheduleManagement>): Promise<string>;
   listScheduleRuns(input: { id: string }): Promise<string>;
   /** Sends a new webhook URL to the member privately; the result never contains it. */
   scheduleWebhook(input: { id: string; action: "create" | "delete" }): Promise<string>;
@@ -44,6 +41,11 @@ export interface CarlCommands {
 }
 
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
+const scheduleManagement = z.object({
+  id: scheduleId,
+  action: z.enum([...scheduleAction.options, "set_end_date"]),
+  endDate: z.string().max(64).nullable().optional(),
+});
 const factId = z.int().positive();
 const fact = z.string().min(1).max(1_000);
 const none = z.object({});
@@ -68,7 +70,7 @@ const inputs = {
   }),
   create_schedule: z.object({ request: z.string().min(1).max(4_000) }),
   list_schedules: none,
-  manage_schedule: z.object({ id: scheduleId, action: scheduleAction }),
+  manage_schedule: scheduleManagement,
   list_schedule_runs: z.object({ id: scheduleId }),
   schedule_webhook: z.object({ id: scheduleId, action: z.enum(["create", "delete"]) }),
   remember: z.object({ fact }),
@@ -81,9 +83,10 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a schedule in the member's words. Examples include \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`on webhook <task>\` and \`${commandUsage.githubSchedule}\`. The member confirms the draft.`,
+  create_schedule: `Draft a reminder, webhook, GitHub event or recurring task to confirm. Example: \`${commandUsage.recurringWithEnd}\`.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
-  manage_schedule: `${same(commandUsage.manageSchedule)} A member approves delete first.`,
+  manage_schedule:
+    "Run, pause, resume or delete a schedule by ID. Delete needs approval. Use set_end_date with endDate (e.g. Jan 31, or null to clear).",
   list_schedule_runs: same(commandUsage.scheduleRuns),
   schedule_webhook: `${same(commandUsage.scheduleWebhook)} Create also replaces the URL. A member approves delete first.`,
   remember: `Save a fact for this conversation. ${same(commandUsage.remember)}`,

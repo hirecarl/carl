@@ -4,6 +4,7 @@ import {
   commandUsage,
   describeSchedule,
   formatLocal,
+  formatScheduleEnd,
   formatUsd,
   isScheduleRequest,
   microUsd,
@@ -37,6 +38,7 @@ type ScheduleCommandsStore = Pick<
   | "cancelScheduleDraft"
   | "listWorkspaceSchedules"
   | "changeSchedule"
+  | "changeScheduleEndDate"
   | "listScheduleRuns"
   | "changeScheduleWebhook"
 >;
@@ -66,7 +68,9 @@ export const scheduleHelp =
   `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
   "For a new issue's label filter, put a colon or comma after the label, or put the label in double quotes. " +
   `Use \`${commandUsage.schedules}\` to list schedules, \`${commandUsage.manageSchedule}\` to manage them, ` +
-  `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL.`;
+  `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
+  `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
+  `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.`;
 const noDraft =
   "You don't have an open schedule draft in this thread. Drafts expire after 30 minutes.";
 const webhookSetup =
@@ -81,11 +85,23 @@ function missingSchedule(id: string) {
   return `I couldn't find schedule ${id}. Use \`schedules\` to check the ID.`;
 }
 
+function endLine(endAt: number | null, tz: string) {
+  return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
+}
+
 function listLine(schedule: ScheduleRecord) {
-  const { id, status, rule, nextFireAt, tz, channelId, prompt, webhook } = schedule;
+  const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
   const trigger = webhook && rule.kind !== "webhook" ? " · webhook" : "";
-  return `\`${id}\` · ${status} · ${escapeSlack(describeSchedule(rule))}${trigger} · ${next} · ${channelLink(channelId)} · ${shortSlackPrompt(prompt)}`;
+  return [
+    `\`${id}\``,
+    status,
+    describeSchedule(rule) + trigger,
+    next,
+    ...endLine(endAt, tz),
+    channelLink(channelId),
+    shortSlackPrompt(prompt),
+  ].join(" · ");
 }
 
 function runLine(run: ScheduleHistoryRow, tz: string) {
@@ -131,6 +147,10 @@ function changeReply(
       return `Resumed schedule ${id}.`;
     case "done":
       return `Schedule ${id} has no future runs.`;
+    case "expired":
+      return `Schedule ${id}'s end date has passed. Change or clear it to resume the schedule.`;
+    case "ended":
+      return `Schedule ${id} has no remaining runs through its end date. Change or clear the end date to resume it.`;
     case "deleted":
       return `Deleted schedule ${id}.`;
   }
@@ -191,6 +211,10 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     if (runs) return scheduleRuns(message, deps, runs);
     const [, remove, hook] = /^schedule\s+webhook\s+(delete\s+)?([a-z2-7]{6})$/.exec(lower) ?? [];
     if (hook) return changeWebhook(message, deps, hook, remove ? "delete" : "create");
+    const [, setId, date] = /^schedule\s+([a-z2-7]{6})\s+until\s+([\s\S]+)$/i.exec(command) ?? [];
+    if (setId && date) return changeScheduleEndDate(message, deps, setId.toLowerCase(), date);
+    const clearId = /^schedule\s+([a-z2-7]{6})\s+no\s+end\s+date$/.exec(lower)?.[1];
+    if (clearId) return changeScheduleEndDate(message, deps, clearId, null);
     const [, verb, id] = /^schedule\s+(\w+)\s+([a-z2-7]{6})$/.exec(lower) ?? [];
     const action = scheduleAction.safeParse(verb).data;
     return id && action ? changeSchedule(message, deps, id, action) : scheduleHelp;
@@ -217,8 +241,11 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
   const scope = await visibleTo(message, deps);
   const history = await (await deps.store()).listScheduleRuns({ ...scope, scheduleId: id });
   if (!history) return missingSchedule(id);
-  if (!history.runs.length) return `Schedule ${id} has no runs yet.`;
-  return history.runs.map((run) => runLine(run, history.tz)).join("\n");
+  const { endAt, tz, runs } = history;
+  const lines = runs.length
+    ? runs.map((run) => runLine(run, tz))
+    : [`Schedule ${id} has no runs yet.`];
+  return [...endLine(endAt, tz), ...lines].join("\n");
 }
 
 type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
@@ -254,6 +281,33 @@ export async function changeSchedule(
     (outcome) => outcome === "forbidden",
   );
   return changeReply(id, action, result);
+}
+
+export async function changeScheduleEndDate(
+  message: InboundMessage,
+  deps: ScheduleCommands,
+  id: string,
+  endDate: string | null,
+) {
+  const result = await asCreatorOrAdmin(
+    message,
+    deps,
+    id,
+    (store, scope, isAdmin) => store.changeScheduleEndDate({ ...scope, endDate, isAdmin }),
+    ({ kind }) => kind === "forbidden",
+  );
+  switch (result.kind) {
+    case "missing":
+      return missingSchedule(id);
+    case "forbidden":
+      return forbidden;
+    case "invalid":
+      return result.message;
+    case "saved":
+      return `Schedule ${id} ends on ${result.date}.`;
+    case "cleared":
+      return `Cleared the end date for schedule ${id}.`;
+  }
 }
 
 /** Creates, rotates or removes a schedule's webhook. A new URL goes only to the member, privately. */
@@ -304,7 +358,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
   const parsed = parseSchedule(message.text, memberId, now, tz);
   if (!parsed) return;
   if ("error" in parsed) return parsed.error;
-  const { prompt, rule } = parsed;
+  const { prompt, rule, endAt = null } = parsed;
   const webhook = rule.kind === "webhook";
   const github = rule.kind === "github";
   if (webhook && !deps.agentUrl) return webhookSetup;
@@ -313,7 +367,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
     if ((await deps.githubAccess(rule.repo)).kind !== "ok")
       return `The workspace's GitHub App installation cannot access ${escapeSlack(rule.repo)}. Ask an admin to add the repository to the installation.`;
   }
-  const next = nextFire(rule, tz, now);
+  const next = nextFire(rule, tz, now, endAt);
   if (next === undefined && !webhook && !github)
     return "That time has passed. Choose a future time.";
 
@@ -341,6 +395,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
     tz,
     threadTs: destination,
     connectionId: connection?.id ?? null,
+    endAt,
   });
   const location = channelLink(channelId);
   const escapedPrompt = escapeSlack(prompt);
@@ -362,6 +417,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
         ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."
         : `${escapeSlack(describeSchedule(rule))}.`
       : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
+    ...endLine(endAt, tz),
     ...(zone.success ? [] : ["I couldn't find a valid Slack profile time zone, so I'm using UTC."]),
     `Estimated cost up to ${cost} per run.`,
     ...(github

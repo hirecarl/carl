@@ -66,6 +66,8 @@ const scheduleResult = {
   "github only": "This task runs when it receives a matching GitHub event.",
   active: "Schedule resumed.",
   done: "This schedule has no future runs.",
+  expired: "This schedule's end date has passed.",
+  ended: "This schedule has no remaining runs through its end date.",
   deleted: "Schedule deleted.",
 };
 
@@ -191,8 +193,8 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
         return { notice: "Choose public channels that aren't shared with another company." };
       }
     }
-    const notice = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
-    return { notice };
+    const result = await changeSettings(found.stub, workspaceId, memberId, action, found.logger);
+    return typeof result === "string" ? { notice: result } : result;
   }
 
   async learnedFacts(raw: z.input<typeof learned>) {

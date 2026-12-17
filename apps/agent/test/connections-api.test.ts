@@ -1,5 +1,5 @@
 import { memberId, orgId, taskId, workspaceId } from "@carl/core";
-import { D1SlackInstallations, importTokenKey } from "@carl/slack";
+import { D1SlackInstallations, importTokenKey, providerKeySavedNotice } from "@carl/slack";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
 import { applyD1Migrations, createExecutionContext, runInDurableObject } from "cloudflare:test";
@@ -264,6 +264,44 @@ hosted("keeps custom OAuth app credentials encrypted and scoped to the connectio
   expect(publicData).not.toContain(app.clientSecret);
   await api().run({ ...caller, action: { kind: "disconnect", id } });
   expect(await read()).toBeUndefined();
+});
+
+hosted("audits a custom OAuth app replacement once without recording credentials", async () => {
+  const { team, org } = await install("oauth-audit");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const action = {
+    kind: "connect-own-app" as const,
+    target: "https://custom.example.test/mcp",
+    private: false,
+    app: { clientId: "original-id", clientSecret: "original-secret" },
+  };
+  await expect(api().run({ ...caller, action })).resolves.toMatchObject({ kind: "redirect" });
+  const { connections } = await api().list(caller);
+  const id = z.string().parse(connections[0]?.id);
+
+  const replacement = { clientId: "replacement-id", clientSecret: "replacement-secret" };
+  const actor = memberId.parse("U_OTHER_ADMIN");
+  await expect(
+    api().run({ ...caller, memberId: actor, action: { ...action, app: replacement } }),
+  ).resolves.toMatchObject({ kind: "redirect" });
+
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const entries = await runInDurableObject(workspace, (_agent, { storage }) =>
+    storage.sql.exec("SELECT actor, detail, link FROM audit_events ORDER BY rowid").toArray(),
+  );
+  const connection = { id, preset: null };
+  expect(entries).toEqual([
+    {
+      actor: installer,
+      detail: JSON.stringify({ kind: "connection", action: "added", connection }),
+      link: null,
+    },
+    {
+      actor,
+      detail: JSON.stringify({ kind: "connection", action: "changed", connection }),
+      link: null,
+    },
+  ]);
 });
 
 hosted(
@@ -661,10 +699,11 @@ hosted("checks provider keys, keeps them secret, and requires a key in own-key m
   try {
     const rejected = await save();
     expect(rejected.notice).toContain("That key didn't work.");
+    expect(rejected).not.toHaveProperty("keySaved");
     expect(JSON.stringify(rejected)).not.toContain(key);
     status = 200;
     const saved = await save();
-    expect(saved).toEqual({ notice: "Provider key saved." });
+    expect(saved).toEqual({ notice: providerKeySavedNotice, keySaved: true });
     expect(checked).toHaveBeenCalledTimes(2);
     await expect(own()).resolves.toEqual({ notice: "AI mode saved." });
     await expect(remove()).resolves.toEqual({

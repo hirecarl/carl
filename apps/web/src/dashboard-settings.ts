@@ -166,7 +166,9 @@ async function dashboardAction(
       return searchFacts(binding, caller, parsed.data.query);
     if (parsed.data.kind === "forget-learned-fact") return forgetFact(binding, caller, parsed.data);
     // Pass only validated fields, keeping secrets out of loader and action data.
-    return binding.changeSettings({ ...caller, action: parsed.data });
+    return binding
+      .changeSettings({ ...caller, action: parsed.data })
+      .then(({ notice }) => ({ notice }));
   });
   return result ?? { notice: dashboardUnavailable };
 }

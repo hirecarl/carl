@@ -86,6 +86,7 @@ import {
   newSchedule,
   scheduleAnchor,
   scheduleChange,
+  scheduleEndDateChange,
   scheduleFinish,
   scheduleGitHubCall,
   scheduleList,
@@ -100,10 +101,10 @@ import {
 } from "./schedule-records.js";
 import type {
   DraftOwner,
-  DraftSchedule,
   NewSchedule,
   ScheduleAnchor,
   ScheduleChange,
+  ScheduleEndDateChange,
   ScheduleFinish,
   ScheduleGitHubCall,
   ScheduleList,
@@ -577,7 +578,7 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.schedulesFor().cleanup(now);
   }
 
-  saveScheduleDraft(owner: DraftOwner, draft: DraftSchedule) {
+  saveScheduleDraft(owner: DraftOwner, draft: z.input<typeof draftSchedule>) {
     const scope = draftOwner.parse(owner);
     const value = draftSchedule.parse(draft);
     if (value.threadTs !== null && value.threadTs !== scope.threadTs) {
@@ -597,6 +598,7 @@ export class WorkspaceAgent extends Agent<Env> {
       ...parsed,
       orgId: org,
       threadTs: null,
+      endAt: null,
     });
   }
 
@@ -613,6 +615,11 @@ export class WorkspaceAgent extends Agent<Env> {
   changeSchedule(change: ScheduleChange) {
     const parsed = scheduleChange.parse(change);
     return this.schedulesFor(parsed.workspaceId).change(parsed);
+  }
+
+  changeScheduleEndDate(change: ScheduleEndDateChange) {
+    const parsed = scheduleEndDateChange.parse(change);
+    return this.schedulesFor(parsed.workspaceId).changeEndDate(parsed);
   }
 
   /** Web schedules have no current Slack channel. Only the creator gets full prompts and links. */

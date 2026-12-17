@@ -22,10 +22,17 @@ export * from "./money.js";
 export * from "./telemetry.js";
 export * from "./tool-policy.js";
 export * from "./abort.js";
-export { chatCommand, isScheduleRequest, parseSchedule, schedulePrompt } from "./schedule/parse.js";
+export {
+  chatCommand,
+  isScheduleRequest,
+  parseSchedule,
+  parseScheduleEndDate,
+  schedulePrompt,
+} from "./schedule/parse.js";
 export {
   describeSchedule,
   formatLocal,
+  formatScheduleEnd,
   nextFire,
   scheduleRule,
   githubScheduleEvent,

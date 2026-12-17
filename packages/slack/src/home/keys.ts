@@ -15,6 +15,8 @@ export const KEY_NAMES: Record<KeyProvider, string> = {
   openrouter: "OpenRouter",
 };
 
+export const providerKeySavedNotice = "Provider key saved.";
+
 /** Where an admin makes a key for each provider. */
 const KEY_LINKS: Record<KeyProvider, { readonly url: string; readonly site: string }> = {
   anthropic: { url: "https://console.anthropic.com/settings/keys", site: "Anthropic console" },
