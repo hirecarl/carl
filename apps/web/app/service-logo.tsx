@@ -1,7 +1,7 @@
 import type { McpPreset } from "@carl/core";
 
-/** Brand logos. Services without a logo get a lettered tile. */
-const logos: Readonly<Partial<Record<McpPreset, string>>> = {
+/** Each service's logo. Every preset has one; a custom server gets a lettered tile. */
+const logos: Readonly<Record<McpPreset, string>> = {
   linear: "/assets/logos/linear.svg",
   tavily: "/assets/logos/tavily.svg",
   github: "/assets/logos/github.svg",
@@ -28,7 +28,12 @@ const logos: Readonly<Partial<Record<McpPreset, string>>> = {
   calendly: "/assets/logos/calendly.svg",
   cloudflare: "/assets/logos/cloudflare.svg",
   gitlab: "/assets/logos/gitlab.svg",
-  "coda-docs": "/assets/logos/coda.svg",
+  "coda-docs": "/assets/logos/coda-docs.png",
+  "incident-io": "/assets/logos/incident-io.png",
+  "plain-support": "/assets/logos/plain-support.svg",
+  "apollo-io": "/assets/logos/apollo-io.png",
+  klaviyo: "/assets/logos/klaviyo.png",
+  "hex-tech": "/assets/logos/hex-tech.svg",
   "monday-com": "/assets/logos/monday-com.png",
   attio: "/assets/logos/attio.png",
   amplitude: "/assets/logos/amplitude.png",
