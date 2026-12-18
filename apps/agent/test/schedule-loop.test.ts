@@ -482,7 +482,13 @@ it("fires a timer while confirmation is waiting for the Slack role", async () =>
 
   const roleGate = new AbortController();
   const waiting = new Promise<void>((resolve) => {
-    roleGate.signal.addEventListener("abort", () => resolve(), { once: true });
+    roleGate.signal.addEventListener(
+      "abort",
+      () => {
+        resolve();
+      },
+      { once: true },
+    );
   });
   const lookup = vi.fn(() => waiting);
   network.use(
