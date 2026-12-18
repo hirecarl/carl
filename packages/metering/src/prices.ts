@@ -93,8 +93,12 @@ export const PRICED_MODELS: readonly { readonly spec: ModelSpec; readonly free: 
     })),
   );
 
+export function findModelPrice(spec: ModelSpec): ModelPrice | undefined {
+  return priceTable.get(tableKey(spec));
+}
+
 export function modelPrice(spec: ModelSpec): ModelPrice {
-  const price = priceTable.get(tableKey(spec));
+  const price = findModelPrice(spec);
   if (!price) throw new ModelPriceUnavailableError();
   return price;
 }

@@ -236,6 +236,11 @@ export class WorkspaceAgent extends Agent<Env> {
   override async onStart() {
     const account = workspaceId.parse(this.name);
     const { config, logger } = this;
+    const mode = modeServices(this.env, config);
+    const chat = new SlackChatPlatform(
+      { botToken: async (workspace) => (await mode.credentials(workspace)).token },
+      logger,
+    );
     const memory = new WorkspaceMemory(this.sql.bind(this));
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
@@ -243,6 +248,13 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      modelPolicy: async (member) => {
+        const role = await chat.memberRole(account, member);
+        if (role === "lookup_failed") return { role };
+        const { choices, model } = await this.threadModel(account);
+        const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
+        return { role, choices, defaultModel };
+      },
       arm: async (payload) =>
         (
           await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
@@ -255,12 +267,7 @@ export class WorkspaceAgent extends Agent<Env> {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
       },
     });
-    const mode = modeServices(this.env, config);
     const currentOrg = async () => (await mode.credentials(account)).orgId;
-    const chat = new SlackChatPlatform(
-      { botToken: async (workspace) => (await mode.credentials(workspace)).token },
-      logger,
-    );
     const ledger = new WorkspaceLedger(account, this.sql.bind(this));
     const limits = new WorkspaceLimits(this.sql.bind(this), mode.defaultMemberLimit);
     const limitFor = (member: MemberId) => limits.memberLimit(member);
@@ -591,10 +598,7 @@ export class WorkspaceAgent extends Agent<Env> {
 
   confirmScheduleDraft(owner: DraftOwner) {
     const scope = draftOwner.parse(owner);
-    return this.schedulesFor(scope.workspaceId).confirmDraft(scope, async () => {
-      const { choices } = await this.threadModel(scope.workspaceId);
-      return choices;
-    });
+    return this.schedulesFor(scope.workspaceId).confirmDraft(scope);
   }
 
   createSchedule(request: NewSchedule) {

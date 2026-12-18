@@ -2,16 +2,16 @@ import {
   UpstreamError,
   encodeBase64Url,
   formatScheduleEnd,
-  modelOptionValue,
   nextFire,
   parseScheduleEndDate,
-  resolveScheduleModel,
 } from "@carl/core";
 import type { Logger, MemberId, ModelSpec, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
+import { scheduleModelError } from "./schedule-model.js";
+import type { ScheduleModelPolicy } from "./schedule-model.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -152,12 +152,17 @@ type StartResult =
       trigger: ScheduleTrigger;
       payload: string | null;
     };
+interface ModelRefusal {
+  kind: "model_refused";
+  error: string;
+}
 type ConfirmResult =
   | { kind: "missing" }
   | { kind: "elapsed" }
-  | { kind: "model_unavailable"; error: string }
+  | ModelRefusal
   | { kind: "saved"; schedule: ScheduleRecord; secret: string | undefined };
-type CreateResult = { kind: "elapsed" } | { kind: "saved"; schedule: ScheduleRecord };
+type CreateResult =
+  { kind: "elapsed" } | ModelRefusal | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
   | { kind: "missing" | "forbidden" | "none" | "webhook only" | "github only" | "deleted" }
@@ -168,6 +173,7 @@ export type WebhookAcceptance =
 interface ScheduleServices {
   logger: Logger;
   audit: RecordSetting;
+  modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
@@ -205,6 +211,7 @@ function eventOccurrence(after: number) {
 
 export class WorkspaceSchedules {
   private pending = Promise.resolve();
+  private readonly pendingDrafts = new Map<string, Promise<void>>();
 
   constructor(
     private readonly sql: Agent<Env>["sql"],
@@ -296,12 +303,41 @@ export class WorkspaceSchedules {
     return result;
   }
 
+  // Draft commands for the same thread and member run in order, even during a Slack lookup.
+  private inDraftOrder<T>(owner: DraftOwner, operation: () => Promise<T>) {
+    const key = draftKey(owner);
+    const result = (this.pendingDrafts.get(key) ?? Promise.resolve()).then(operation);
+    const clear = () => {
+      if (this.pendingDrafts.get(key) === tail) this.pendingDrafts.delete(key);
+    };
+    const tail = result.then(clear, clear);
+    this.pendingDrafts.set(key, tail);
+    return result;
+  }
+
   saveDraft(owner: DraftOwner, draft: DraftSchedule) {
-    return this.serialize(() => {
-      this.sql`INSERT INTO schedule_drafts (key, payload, expires_at)
+    return this.inDraftOrder(owner, async () => {
+      const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
+      return this.serialize(() => {
+        const refusal = checkModel?.();
+        if (refusal) {
+          this.dropDraft(owner);
+          return refusal;
+        }
+        this.sql`INSERT INTO schedule_drafts (key, payload, expires_at)
         VALUES (${draftKey(owner)}, ${JSON.stringify({ ...draft, orgId: owner.orgId ?? null })}, ${Date.now() + draftTtlMs})
         ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
+      });
     });
+  }
+
+  private async prepareModelCheck(memberId: MemberId, model: ModelSpec | null) {
+    if (!model) return;
+    const policy = await this.services.modelPolicy(memberId);
+    return () => {
+      const error = scheduleModelError(model, policy);
+      if (error) return { kind: "model_refused", error } satisfies ModelRefusal;
+    };
   }
 
   private readDraft(owner: DraftOwner) {
@@ -313,11 +349,13 @@ export class WorkspaceSchedules {
   }
 
   cancelDraft(owner: DraftOwner) {
-    return this.serialize(() => {
-      if (!this.readDraft(owner)) return false;
-      this.dropDraft(owner);
-      return true;
-    });
+    return this.inDraftOrder(owner, () =>
+      this.serialize(() => {
+        if (!this.readDraft(owner)) return false;
+        this.dropDraft(owner);
+        return true;
+      }),
+    );
   }
 
   private dropDraft(owner: DraftOwner) {
@@ -328,30 +366,27 @@ export class WorkspaceSchedules {
    * Saves the draft and arms its first timer. A webhook-only schedule has no timer: it is active
    * at once and gets its webhook secret, which only the caller sees.
    */
-  confirmDraft(
-    owner: DraftOwner,
-    currentChoices: () => Promise<readonly ModelSpec[]>,
-  ): Promise<ConfirmResult> {
-    return this.serialize(async () => {
-      const draft = this.readDraft(owner);
-      if (!draft) return { kind: "missing" };
-      if (draft.model) {
-        const selected = resolveScheduleModel(
-          modelOptionValue(draft.model),
-          await currentChoices(),
-        );
-        if ("error" in selected) return { kind: "model_unavailable", error: selected.error };
-      }
-      const now = Date.now();
-      const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
-      const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
-      if (next === null && !webhook && draft.rule.kind !== "github") {
+  confirmDraft(owner: DraftOwner): Promise<ConfirmResult> {
+    return this.inDraftOrder<ConfirmResult>(owner, async () => {
+      const current = this.readDraft(owner);
+      if (!current) return { kind: "missing" };
+      const checkModel = await this.prepareModelCheck(owner.memberId, current.model);
+      return this.serialize(async () => {
+        const draft = this.readDraft(owner);
+        if (!draft) return { kind: "missing" };
+        const refusal = checkModel?.();
+        if (refusal) return refusal;
+        const now = Date.now();
+        const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
+        const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
+        if (next === null && !webhook && draft.rule.kind !== "github") {
+          this.dropDraft(owner);
+          return { kind: "elapsed" };
+        }
+        const schedule = await this.insert(owner, draft, next, webhook?.hash);
         this.dropDraft(owner);
-        return { kind: "elapsed" };
-      }
-      const schedule = await this.insert(owner, draft, next, webhook?.hash);
-      this.dropDraft(owner);
-      return { kind: "saved", schedule, secret: webhook?.secret };
+        return { kind: "saved", schedule, secret: webhook?.secret };
+      });
     });
   }
 
@@ -359,8 +394,11 @@ export class WorkspaceSchedules {
    * Saves a schedule set up on the web, where the form is the preview and there is no draft.
    * Sending the same form twice finds the first one instead of adding a second.
    */
-  create(owner: ScheduleOwner, draft: StoredDraft): Promise<CreateResult> {
+  async create(owner: ScheduleOwner, draft: StoredDraft): Promise<CreateResult> {
+    const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
     return this.serialize(async () => {
+      const refusal = checkModel?.();
+      if (refusal) return refusal;
       const next = nextFire(draft.rule, draft.tz, Date.now(), draft.endAt);
       if (next === undefined) return { kind: "elapsed" };
       const [same] = this.sql`SELECT * FROM schedules WHERE status = 'active'

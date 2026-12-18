@@ -22,6 +22,7 @@ export * from "./money.js";
 export * from "./telemetry.js";
 export * from "./tool-policy.js";
 export * from "./abort.js";
+export { scheduleModelCostsNoMore } from "./schedule/model-price.js";
 export {
   chatCommand,
   isScheduleRequest,

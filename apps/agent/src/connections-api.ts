@@ -22,6 +22,7 @@ import { createTask, newTask, taskDefaults } from "./dashboard-tasks.js";
 import { learnedFactId, learnedFactSearch } from "./knowledge-runtime.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
+import { scheduleRoleLookupError } from "./schedule-model.js";
 import { scheduleChange } from "./schedule-records.js";
 import { agentConfig, agentLogger } from "./wiring/config.js";
 import { modeServices } from "./wiring/mode.js";
@@ -102,7 +103,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     const found = await this.#workspace(raw);
     if (!found) return undefined;
     const role = await found.slack.memberRole(found.workspace, found.actor.memberId);
-    if (role === "ineligible") return undefined;
+    if (role === "ineligible" || role === "lookup_failed") return undefined;
     return { ...found, role, isSlackAdmin: role === "admin" };
   }
 
@@ -248,14 +249,20 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
   /** What the new-task form needs before the member fills it in. */
   async taskDefaults(raw: Caller) {
     const found = await this.#member(raw);
-    return found ? { role: found.role, ...(await taskDefaults(found)) } : ineligible;
+    return found
+      ? { role: found.role, ...(await taskDefaults(found, found.isSlackAdmin)) }
+      : ineligible;
   }
 
   async createSchedule(raw: z.input<typeof create>) {
     const input = create.safeParse(raw);
     if (!input.success) return { notice: "Check the task and try again." };
-    const found = await this.#member(input.data);
-    return found ? createTask(found, input.data.task) : { notice: membersOnly };
+    const found = await this.#workspace(input.data);
+    if (!found) return { notice: membersOnly };
+    const role = await found.slack.memberRole(found.workspace, found.actor.memberId);
+    if (role === "lookup_failed") return { notice: scheduleRoleLookupError };
+    if (role === "ineligible") return { notice: membersOnly };
+    return createTask(found, input.data.task);
   }
 
   async changeSchedule(raw: z.input<typeof schedule>) {

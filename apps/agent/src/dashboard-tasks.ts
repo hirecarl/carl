@@ -12,6 +12,7 @@ import { quoteModelCost } from "@carl/metering";
 import { SlackChannels, memberChannels } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
 import { z } from "zod";
+import { canPinScheduleModel } from "./schedule-model.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import type { agentConfig } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
@@ -57,7 +58,7 @@ function runCost({ actor, config }: TaskServices, spec: ModelSpec) {
   }
 }
 
-export async function taskDefaults(services: TaskServices) {
+export async function taskDefaults(services: TaskServices, isAdmin: boolean) {
   const { actor, config, installed, stub, workspace } = services;
   const [tz, selection, channels] = await Promise.all([
     memberZone(services),
@@ -70,13 +71,13 @@ export async function taskDefaults(services: TaskServices) {
       });
     }),
   ]);
+  const defaultModel = selection.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
   return {
     tz,
-    cost: runCost(
-      services,
-      selection.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID },
-    ),
-    models: selection.choices.map((spec) => ({ spec, cost: runCost(services, spec) })),
+    cost: runCost(services, defaultModel),
+    models: selection.choices
+      .filter((spec) => canPinScheduleModel(spec, defaultModel, isAdmin))
+      .map((spec) => ({ spec, cost: runCost(services, spec) })),
     memberChannels: channels?.names.map(({ id }) => id),
   };
 }
@@ -129,6 +130,7 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
     connectionId: connection?.id ?? null,
     model,
   });
+  if (result.kind === "model_refused") return { notice: result.error };
   return result.kind === "saved"
     ? { created: result.schedule.id }
     : { notice: "Choose a day and time." };

@@ -384,9 +384,10 @@ export class WorkspaceMcp {
   }
 
   private role(actor: McpActor, id?: TaskId): Promise<MemberRole> {
-    const lookup = () =>
-      this.services.chat.memberRole?.(this.services.workspace, actor.memberId) ??
-      Promise.resolve<MemberRole>("ineligible");
+    const lookup = async () => {
+      const role = await this.services.chat.memberRole?.(this.services.workspace, actor.memberId);
+      return role === "lookup_failed" ? "ineligible" : (role ?? "ineligible");
+    };
     if (!id) return lookup();
     const now = Date.now();
     const key = JSON.stringify([id, actor.memberId, actor.orgId]);

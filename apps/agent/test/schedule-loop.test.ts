@@ -51,6 +51,7 @@ const opus = { provider: "anthropic", id: "claude-opus-5-5" } as const;
 const haiku = { provider: "anthropic", id: "claude-haiku-5-5" } as const;
 let installations: D1SlackInstallations;
 let eventNumber = 0;
+let adminEnabled = true;
 /** The workspace self-host Slack's auth.test reports, for webhook installation checks. */
 let botTeam = "T_none";
 
@@ -68,6 +69,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   slackCalls.length = 0;
+  adminEnabled = true;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const { method } = params;
@@ -87,7 +89,7 @@ beforeEach(() => {
           ok: true,
           user: {
             tz: user === creator ? "Europe/London" : "Invalid/Zone",
-            is_admin: user === admin,
+            is_admin: user === admin && adminEnabled,
             is_owner: user === owner,
           },
         });
@@ -375,7 +377,7 @@ it("previews the exact prompt and only confirms the creator's draft in its own t
   expect(slackCalls.map(({ method }) => method)).not.toContain("conversations.replies");
 });
 
-it("quotes the selected model and uses it for the test and timer runs", async () => {
+it("quotes the pinned model and keeps using it after the workspace picks a cheaper default", async () => {
   const f = await fixture("model-override");
   const confirmation = await observeModel(
     threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
@@ -383,7 +385,7 @@ it("quotes the selected model and uses it for the test and timer runs", async ()
   await f.workspace.setDefaultModel({
     workspaceId: f.team,
     setBy: admin,
-    value: "anthropic:claude-haiku-5-5",
+    value: "anthropic:claude-fable-5-2",
   });
   const prompt = "Post a summary of open pull requests.";
   await post(f.team, { text: `every Monday at 9 with ${opus.id} ${prompt}`, thread: parent });
@@ -406,6 +408,11 @@ it("quotes the selected model and uses it for the test and timer runs", async ()
   const [saved] = await f.list();
   if (!saved?.timerId || saved.nextFireAt === null) throw new Error("Schedule is not armed");
   expect(saved).toMatchObject({ model: opus, prompt });
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-haiku-5-5",
+  });
   await post(f.team, { text: "schedules" });
   expect(latestPost()).toContain("`anthropic:claude-opus-5-5`");
   const job = scheduleJob.parse({
@@ -428,6 +435,129 @@ it("quotes the selected model and uses it for the test and timer runs", async ()
     await expect(
       f.workspace.taskReceipt({ workspaceId: f.team, taskId: id }),
     ).resolves.toMatchObject({ models: [opus] });
+});
+
+it("requires the draft author to confirm and checks their current role", async () => {
+  const f = await fixture("draft-model-role");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+  adminEnabled = false;
+  await post(f.team, { text: "confirm", thread: parent, user: admin });
+  expect(latestPost()).toContain("Ask a workspace admin to pin this model");
+  expect(await f.list()).toEqual([]);
+});
+
+it("checks an existing draft against the new default at confirmation", async () => {
+  const f = await fixture("draft-model-default");
+  await post(f.team, {
+    text: "every Monday at 9 with claude-sonnet-5-5 post an update",
+    thread: parent,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-sonnet-5-5`.");
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-haiku-5-5",
+  });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  expect(latestPost()).toContain("use the workspace default (anthropic:claude-haiku-5-5)");
+  expect(await f.list()).toEqual([]);
+});
+
+it("fires a timer while confirmation is waiting for the Slack role", async () => {
+  const f = await fixture("fire-during-role-lookup");
+  const saved = await approve(f, "every Monday at 9 post a summary");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+
+  const roleGate = new AbortController();
+  const waiting = new Promise<void>((resolve) => {
+    roleGate.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  const lookup = vi.fn(() => waiting);
+  network.use(
+    http.post("https://slack.com/api/users.info", async () => {
+      await lookup();
+      return HttpResponse.json({ ok: true, user: { id: admin, is_admin: true } });
+    }),
+  );
+  const confirmation = f.workspace.confirmScheduleDraft({
+    workspaceId: f.team,
+    orgId: saved.orgId ?? undefined,
+    channelId: channel,
+    threadTs: parent,
+    memberId: admin,
+  });
+  const occurrence = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  let fire: Promise<void> | undefined;
+  try {
+    await expect.poll(() => lookup.mock.calls.length).toBe(1);
+    fire = f.workspace.fireSchedule(occurrence, { id: saved.timerId });
+    await expect
+      .poll(() => f.queue.send.mock.calls[0]?.[0])
+      .toMatchObject({
+        kind: "schedule",
+        ...occurrence,
+      });
+  } finally {
+    roleGate.abort();
+    await Promise.all([confirmation, fire]);
+  }
+  await expect(confirmation).resolves.toMatchObject({ kind: "saved" });
+});
+
+it("clears the previous draft when a member's costlier replacement is refused", async () => {
+  const f = await fixture("refused-replacement");
+  await post(f.team, { text: "every Monday at 9 post a summary", thread: parent });
+  expect(latestPost()).toContain("Reply `confirm` in this thread to save it");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+  });
+  expect(latestPost()).toContain("Ask a workspace admin to pin this model");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+  expect(await f.list()).toEqual([]);
+});
+
+it("asks an admin to retry when Slack cannot verify their role at confirmation", async () => {
+  const f = await fixture("role-lookup-failed");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  network.use(
+    http.post("https://slack.com/api/users.info", () =>
+      HttpResponse.json({ ok: false, error: "internal_error" }),
+    ),
+  );
+  await post(f.team, { text: "confirm", thread: parent, user: admin });
+  expect(latestPost()).toBe("Couldn't check your Slack role, try again.");
+  expect(await f.list()).toEqual([]);
+});
+
+it("lets a Slack owner pin a costlier model", async () => {
+  const f = await fixture("owner-model-pin");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: owner,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent, user: owner });
+  expect(await f.list()).toMatchObject([{ creator: owner, model: opus }]);
 });
 
 async function enableOpenAi(f: Fixture) {
@@ -493,6 +623,24 @@ it("refuses conflicting model selections in the create_schedule tool", async () 
   );
   await post(f.team, { text: "Set up a weekly report", ts: parent });
   expect(promptText(model, 1)).toContain("Choose one model for this schedule.");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+});
+
+it("refuses a costlier model in the create_schedule tool for a member", async () => {
+  const f = await fixture("tool-model-price");
+  const { model } = await observeModel(
+    confirmThread(f),
+    toolCall("create_schedule", {
+      request: "every Monday at 9 post a summary",
+      model: opus.id,
+    }),
+    reply(answer),
+  );
+  await post(f.team, { text: "Please set up a weekly summary using Opus.", thread: parent });
+  const result = promptText(model, 1);
+  expect(result).toContain("Ask a workspace admin to pin this model");
+  expect(result).toContain("anthropic:claude-sonnet-5-5");
   await post(f.team, { text: "confirm", thread: parent });
   expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
 });

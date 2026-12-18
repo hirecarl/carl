@@ -204,7 +204,7 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const result = await (await deps.store()).confirmScheduleDraft(owner);
     if (result.kind === "missing") return missingDraft;
     if (result.kind === "elapsed") return "That time has passed. Send a new scheduling request.";
-    if (result.kind === "model_unavailable") return result.error;
+    if (result.kind === "model_refused") return result.error;
     return savedReply(message, deps, result);
   }
   if (/^cancel$/i.test(command)) {
@@ -398,16 +398,16 @@ export async function draftSchedule(
     return `${escapeSlack(connection.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
   }
 
-  let cost: string;
+  let cost: string | undefined;
   try {
     const micros = deps.quote(prompt, webhook || github, model ?? deps.defaultModel);
     cost = formatUsd(microUsd(Math.ceil(micros / 10_000) * 10_000));
   } catch (error) {
-    if (error instanceof ModelPriceUnavailableError) return error.message;
-    throw error;
+    if (!(error instanceof ModelPriceUnavailableError)) throw error;
+    if (!model) return error.message;
   }
   const destination = messageTs === threadTs ? null : threadTs;
-  await (
+  const refusal = await (
     await deps.store()
   ).saveScheduleDraft(owner, {
     prompt,
@@ -418,6 +418,7 @@ export async function draftSchedule(
     endAt,
     model: model ?? null,
   });
+  if (refusal) return refusal.error;
   const location = channelLink(channelId);
   const escapedPrompt = escapeSlack(prompt);
   const previewPrompt =
@@ -443,12 +444,18 @@ export async function draftSchedule(
       ? `Uses model \`${modelOptionValue(model)}\`.`
       : `Uses the workspace default model at run time (currently \`${escapeSlack(modelOptionValue(deps.defaultModel))}\`).`,
     ...(zone.success ? [] : ["I couldn't find a valid Slack profile time zone, so I'm using UTC."]),
-    `Estimated cost up to ${cost} per run.`,
+    cost
+      ? `Estimated cost up to ${cost} per run.`
+      : "A cost estimate is unavailable for this model.",
     ...(github
       ? ["Carl charges each run to you."]
       : rule.kind === "once"
         ? []
-        : ["Confirming runs a test now at the same estimated cost."]),
+        : [
+            cost
+              ? "Confirming runs a test now at the same estimated cost."
+              : "Confirming runs a test now.",
+          ]),
     ...(!github && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
     "People in the destination channel and workspace admins and owners can see part of this prompt in `schedules`.",
     "Reply `confirm` in this thread to save it, or `cancel`.",
