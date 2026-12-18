@@ -48,7 +48,7 @@ it("prunes at 30 days and reports stale running as failed without changing the r
   });
 });
 
-it("caps each member at 200 rows and includes older approvals within the latest 50", async () => {
+it("caps each member per organization and includes older approvals within the latest 50", async () => {
   const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_ACTIVITY_CAP");
   await runInDurableObject(stub, (agent, { storage }) => {
     const now = 31 * day;
@@ -62,6 +62,8 @@ it("caps each member at 200 rows and includes older approvals within the latest 
       connection: "Linear",
       link,
     });
+    const oldOrg = orgId.parse("previous-install");
+    store.record({ ...start("previous-org-task", now - 310), orgId: oldOrg });
     for (let i = 0; i < 210; i++) store.record(start(`message-${String(i)}`, now - 210 + i));
     const other = memberId.parse("U_OTHER");
     store.record({ ...start("other", now), memberId: other });
@@ -70,8 +72,11 @@ it("caps each member at 200 rows and includes older approvals within the latest 
     expect(page[0]?.taskId).toBe("message-209");
     expect(page.at(-1)).toMatchObject({ taskId: "approval", status: "waiting" });
     expect(store.list(other, org).map(({ taskId }) => taskId)).toEqual(["other"]);
+    expect(store.list(member, oldOrg).map(({ taskId }) => taskId)).toEqual(["previous-org-task"]);
     expect(
-      storage.sql.exec("SELECT task_id FROM activity WHERE member_id = ?", member).toArray(),
+      storage.sql
+        .exec("SELECT task_id FROM activity WHERE member_id = ? AND org_id = ?", member, org)
+        .toArray(),
     ).toHaveLength(200);
   });
 });

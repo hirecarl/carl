@@ -71,6 +71,7 @@ it("sums fee-inclusive settlements only for the selected tasks and organization"
   const account = await seed("task-charges", 1_000);
   const other = await seed("task-charges-other", 1_000);
   const gate = hosted(account);
+  const reservations = [];
   for (const [billing, amount, kind] of [
     [gate, 40, "model"],
     [gate, 20, "tool"],
@@ -78,6 +79,7 @@ it("sums fee-inclusive settlements only for the selected tasks and organization"
   ] as const) {
     const hold = await billing.reserve({ ...request, kind });
     await billing.settle(hold.id, microUsd(amount));
+    reservations.push(hold.id);
   }
   const openId = taskId.parse("open");
   await gate.reserve({ ...request, taskId: openId });
@@ -86,11 +88,13 @@ it("sums fee-inclusive settlements only for the selected tasks and organization"
   await gate.settle(own.id, microUsd(0));
   const unrelated = await gate.reserve({ ...request, taskId: taskId.parse("unrelated") });
   await gate.settle(unrelated.id, microUsd(20));
-  const db = createDb(env.DB);
-  await expect(taskCharges(db, account, [openId, ownId, request.taskId])).resolves.toEqual(
-    new Map([[request.taskId, microUsd(66)]]),
+  const tasks = Array.from({ length: 120 }, (_, index) =>
+    taskId.parse(`activity-${String(index)}`),
   );
-  await expect(taskCharges(db, account, [])).resolves.toEqual(new Map());
+  await expect(
+    taskCharges(env.DB, account, [...tasks, openId, ownId, request.taskId], reservations),
+  ).resolves.toEqual(new Map([[request.taskId, microUsd(66)]]));
+  await expect(taskCharges(env.DB, account, [], reservations)).resolves.toEqual(new Map());
 });
 
 const webhook = {
@@ -618,7 +622,8 @@ it("counts coding server jobs since a time and reads one task's rows or a member
   expect(await ledger.spendCountSince(other, "sandbox", 0)).toBe(1);
   expect(await ledger.spendCountSince(orgId.parse("nobody"), "sandbox", 0)).toBe(0);
 
-  const task = await ledger.taskEntries(account, taskId.parse("task-a"));
+  const reservations = rows.flatMap((row) => ("reservationId" in row ? [row.reservationId] : []));
+  const task = await ledger.taskEntries(account, taskId.parse("task-a"), reservations);
   expect(task.map(({ idempotencyKey }) => idempotencyKey)).toEqual([
     `reserve:${account}:a`,
     `settle:${account}:a`,
@@ -626,14 +631,63 @@ it("counts coding server jobs since a time and reads one task's rows or a member
     `settle:${account}:b`,
   ]);
 
-  const recent = await ledger.recentTaskEntries(account, memberId.parse("member"), 10);
+  const recent = await ledger.recentTaskEntries(
+    account,
+    memberId.parse("member"),
+    10,
+    () => reservations,
+  );
   const tasks = [...new Set(recent.map((row) => ("taskId" in row ? row.taskId : "")))];
   expect(tasks.toSorted()).toEqual(["task-a", "task-b"]);
-  const latest = await ledger.recentTaskEntries(account, memberId.parse("member"), 1);
+  const latest = await ledger.recentTaskEntries(
+    account,
+    memberId.parse("member"),
+    1,
+    () => reservations,
+  );
   expect(new Set(latest.map((row) => ("taskId" in row ? row.taskId : "")))).toEqual(
     new Set(["task-b"]),
   );
-  expect(await ledger.recentTaskEntries(account, memberId.parse("nobody"), 5)).toEqual([]);
+  expect(
+    await ledger.recentTaskEntries(account, memberId.parse("nobody"), 5, () => reservations),
+  ).toEqual([]);
+  expect(await ledger.taskEntries(account, taskId.parse("task-a"), [])).toEqual([]);
+  expect(await ledger.recentTaskEntries(account, request.memberId, 5, () => [])).toEqual([]);
+});
+
+it("checks bounded batches of receipt candidates and keeps all rows of selected tasks", async () => {
+  const account = await seed("workspace-receipts", 1_000_000);
+  const local = [
+    usageRow(account, "old", "reserve", "model", 50, "task-old", 1),
+    usageRow(account, "old", "settle", "model", 40, "task-old", 2),
+    usageRow(account, "new", "reserve", "model", 50, "task-new", 3),
+    usageRow(account, "new", "settle", "model", 40, "task-new", 4),
+    usageRow(account, "open", "reserve", "tool", 50, "task-new", 5),
+  ];
+  for (const row of local) await ledger.append(account, row);
+  // A newer settlement in another workspace shares the older local task's ID.
+  const foreignAt = 6;
+  for (let index = 0; index < 51; index++) {
+    const task = index === 0 ? "task-old" : `task-foreign-${String(index)}`;
+    const suffix = `foreign-${String(index)}`;
+    await ledger.append(account, usageRow(account, suffix, "reserve", "model", 50, task, 5));
+    await ledger.append(account, usageRow(account, suffix, "settle", "model", 40, task, foreignAt));
+  }
+
+  const lookedUp: (readonly SpendRequest["taskId"][])[] = [];
+  const rows = await ledger.recentTaskEntries(account, request.memberId, 1, (tasks) => {
+    lookedUp.push(tasks);
+    return local.flatMap((row) =>
+      "taskId" in row && row.kind === "reserve" && tasks.includes(row.taskId)
+        ? [row.reservationId]
+        : [],
+    );
+  });
+  expect(lookedUp.map((tasks) => tasks.length)).toEqual([50, 3, 1]);
+  expect(lookedUp.at(-1)).toEqual(["task-new"]);
+  expect(rows.map((row) => row.idempotencyKey)).toEqual(
+    local.slice(2).map((row) => row.idempotencyKey),
+  );
 });
 
 it("holds and settles at zero on the workspace's own key, with no balance", async () => {
@@ -652,7 +706,7 @@ it("holds and settles at zero on the workspace's own key, with no balance", asyn
   expect(await ledger.balance(account)).toBe(0);
   // One job was reserved today, and the cap is one.
   await expect(gate.reserve({ ...request, kind: "sandbox" })).rejects.toThrow("Daily limit");
-  expect(await ledger.taskEntries(account, request.taskId)).toHaveLength(4);
+  expect(await ledger.taskEntries(account, request.taskId, [model.id, sandbox.id])).toHaveLength(4);
 });
 
 it("keeps the tokens of each own-key model call for the task's receipt", async () => {
@@ -673,7 +727,7 @@ it("keeps the tokens of each own-key model call for the task's receipt", async (
   const third = await gate.reserve(call);
   await gate.settle(third.id, microUsd(1_000));
 
-  const rows = await ledger.taskEntries(account, call.taskId);
+  const rows = await ledger.taskEntries(account, call.taskId, [first.id, second.id, third.id]);
   const tokens = (kind: string) =>
     rows.filter((row) => row.kind === kind).map((row) => ("tokens" in row ? row.tokens : "none"));
   expect(tokens("reserve")).toEqual(["none", "none", "none"]);

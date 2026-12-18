@@ -121,7 +121,7 @@ export class WorkspaceActivity {
         WHERE activity.status = 'running' AND activity.updated_at < excluded.updated_at
           AND activity.member_id = excluded.member_id AND activity.org_id IS excluded.org_id`;
       this.sql`DELETE FROM activity WHERE task_id IN (
-        SELECT task_id FROM activity WHERE member_id = ${memberId}
+        SELECT task_id FROM activity WHERE member_id = ${memberId} AND org_id IS ${orgId ?? null}
         ORDER BY (status = 'waiting') DESC, started_at DESC, rowid DESC LIMIT -1 OFFSET ${memberLimit}
       )`;
     });

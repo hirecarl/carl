@@ -1477,6 +1477,9 @@ it.each([
   expect(authorize.searchParams.get("scope")).toBe("reports.read offline_access");
   expect(authorize.searchParams.has("client_secret")).toBe(false);
   expect(callback.origin + callback.pathname).toBe(`${root}/mcp/callback`);
+  const other = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH_OTHER");
+  expect((await other.mcpCallback(new Request(callback))).status).toBe(400);
+  expect(seen.signed).toBe(0);
   await restart(stub);
   const resumed = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
   expect((await browser(callback.href)).status).toBe(200);

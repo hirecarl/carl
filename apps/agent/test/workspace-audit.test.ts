@@ -44,9 +44,12 @@ it("keeps the latest 1,000 audit events for up to 90 days and strips extra field
       storage.sql.exec("SELECT id FROM audit_events WHERE id IN ('old', '0')").toArray(),
     ).toEqual([]);
 
+    const otherOrg = orgId.parse("audit-other-org");
+    audit.record(otherOrg, { id: "other", at: now, actor, detail, link: null });
     audit.clear(org);
     audit.record(org, { id: "late", at: now, actor, detail, link: null });
     expect(audit.list(org, "all")).toEqual([]);
+    expect(audit.list(otherOrg, "all").map(({ id }) => id)).toEqual(["other"]);
     now += 1;
     audit.record(org, { id: "new", at: now, actor, detail, link: null });
     audit.record(org, { id: "new", at: now, actor, detail, link: null });
