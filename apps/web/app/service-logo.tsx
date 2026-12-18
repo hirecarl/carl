@@ -28,7 +28,7 @@ const logos: Readonly<Record<McpPreset, string>> = {
   calendly: "/assets/logos/calendly.svg",
   cloudflare: "/assets/logos/cloudflare.svg",
   gitlab: "/assets/logos/gitlab.svg",
-  "coda-docs": "/assets/logos/coda-docs.png",
+  "coda-docs": "/assets/logos/coda-docs.svg",
   "incident-io": "/assets/logos/incident-io.png",
   "plain-support": "/assets/logos/plain-support.svg",
   "apollo-io": "/assets/logos/apollo-io.png",
