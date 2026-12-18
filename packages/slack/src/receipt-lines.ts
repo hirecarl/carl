@@ -1,3 +1,4 @@
+import { modelOptionValue } from "@carl/core";
 import type { MicroUsd, TaskReceipt } from "@carl/core";
 
 /** Hundredths of a cent: receipts show dollars to four places, so a task of a cent still adds up. */
@@ -38,6 +39,9 @@ export function receiptLines(receipt: TaskReceipt): { lines: Line[]; total: Line
     : priced;
   const { tokens } = receipt;
   const lines = [
+    ...(receipt.models?.length
+      ? [{ label: "Models used", value: receipt.models.map(modelOptionValue).join(", ") }]
+      : []),
     ...(ownKey ? [{ label: "Model", value: "your key" }] : []),
     // On its own key the workspace pays its provider, so the tokens let it match that bill.
     ...(ownKey && tokens

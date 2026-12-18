@@ -49,8 +49,10 @@ export function scheduleCommands(wiring: ThreadWiring, message: InboundMessage):
     ...(mcp && {
       route: (text: string) => mcp.scheduleRoute({ actor: { memberId: userId, orgId }, text }),
     }),
-    quote: (prompt, webhook) =>
-      deps.quote(model, {
+    defaultModel: model,
+    modelChoices: wiring.modelChoices,
+    quote: (prompt, webhook, spec) =>
+      deps.quote(spec, {
         inputTokensEstimate: estimateScheduledInput(prompt, userId, webhook),
         maxOutputTokens,
       }),
@@ -113,10 +115,10 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
     listConnections: () => connection({ kind: "connections" }),
     manageConnection: ({ id, action }) => connection({ kind: action, id }),
     setToolAccess: ({ id, tool, access }) => connection({ kind: access, id, tool }),
-    createSchedule: ({ request }) =>
+    createSchedule: ({ request, model }) =>
       run("create_schedule", async () =>
         isScheduleRequest(chatCommand(request))
-          ? ((await draftSchedule({ ...message, text: request }, schedules)) ?? scheduleHelp)
+          ? ((await draftSchedule({ ...message, text: request }, schedules, model)) ?? scheduleHelp)
           : scheduleHelp,
       ),
     listSchedules: () => run("list_schedules", () => listSchedules(message, schedules)),

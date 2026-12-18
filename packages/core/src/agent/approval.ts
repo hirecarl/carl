@@ -5,6 +5,8 @@ import { carlToolName } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
 import { connectionId, mcpActor, mcpCatalogEntry } from "../mcp/contracts.js";
 import type { McpActor, McpCatalogEntry } from "../mcp/contracts.js";
+import { modelSpec } from "../model.js";
+import type { ModelSpec } from "../model.js";
 import type { PolicyTaskState } from "../tool-policy.js";
 
 const toolArguments = z.record(z.string(), z.json());
@@ -33,6 +35,7 @@ export interface SuspendedTask {
   readonly stepsUsed: number;
   readonly calls: number;
   readonly readUntrusted: boolean;
+  readonly scheduleModel?: ModelSpec | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
   readonly mcp?:
     | {
@@ -52,6 +55,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   stepsUsed: z.int().nonnegative(),
   calls: z.int().nonnegative(),
   readUntrusted: z.boolean(),
+  scheduleModel: modelSpec.optional(),
   mcp: z
     .object({
       actor: mcpActor,

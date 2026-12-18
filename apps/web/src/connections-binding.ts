@@ -6,6 +6,7 @@ import type {
   MemberId,
   MemberRole,
   MicroUsd,
+  ModelSpec,
   OrgId,
   TaskId,
   ToolPolicy,
@@ -92,6 +93,7 @@ export interface DashboardSchedule {
   readonly tz: string;
   readonly status: "active" | "paused" | "done" | "deleted";
   readonly nextFireAt: number | null;
+  readonly model: ModelSpec | null;
   readonly runs: readonly ScheduleRun[];
 }
 
@@ -103,6 +105,7 @@ interface NewTask {
   readonly channelId?: string | undefined;
   /** Null for no connection, even if the prompt names one. */
   readonly connectionId: string | null;
+  readonly model?: string;
 }
 
 interface Notice {
@@ -180,6 +183,10 @@ export interface ConnectionsBinding {
         readonly tz: string;
         /** The most one run can cost, if the workspace's model has a price. */
         readonly cost: MicroUsd | undefined;
+        readonly models: readonly {
+          readonly spec: ModelSpec;
+          readonly cost: MicroUsd | undefined;
+        }[];
         /** IDs of the public channels the member is in, if Slack could list them. */
         readonly memberChannels: readonly string[] | undefined;
       }

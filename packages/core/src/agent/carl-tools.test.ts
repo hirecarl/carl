@@ -91,7 +91,7 @@ it("sets tool access for a connection", async () => {
 
 it("creates a schedule draft", async () => {
   const { commands, tools } = setup();
-  const input = { request: "Remind me tomorrow at 9am to send the invoice" };
+  const input = { request: "Remind me tomorrow at 9am to send the invoice", model: "gpt-6.1-sol" };
   const result = await executeTool(tools.create_schedule.execute, input);
   expect(commands.createSchedule).toHaveBeenCalledExactlyOnceWith(input);
   expect(result).toBe("draft created");

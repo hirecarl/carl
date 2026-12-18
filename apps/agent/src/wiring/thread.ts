@@ -186,6 +186,7 @@ export async function wireThread(
     knowledge,
     mcp,
     model,
+    modelChoices: chosen.choices,
     analysis,
     coding: coding && { ...coding, verifyWorkspace },
     githubSchedules: config.GITHUB_WEBHOOK_SECRET ? github : undefined,

@@ -8,8 +8,10 @@ import {
   formatUsd,
   isScheduleRequest,
   microUsd,
+  modelOptionValue,
   nextFire,
   parseSchedule,
+  resolveScheduleModel,
   scheduleAction,
   scheduleWebhookBodyLimit,
   scheduleZone,
@@ -19,10 +21,12 @@ import type {
   Logger,
   MemberProfiles,
   MicroUsd,
+  ModelSpec,
   OrgId,
   RepoAccess,
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
+import { sameModel } from "./model-choices.js";
 import type { RouteResult } from "./mcp/workspace.js";
 import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
@@ -53,7 +57,9 @@ export interface ScheduleCommands {
   readonly logger: Logger;
   readonly orgId: OrgId | undefined;
   readonly clock: () => number;
-  readonly quote: (prompt: string, webhook: boolean) => MicroUsd;
+  readonly defaultModel: ModelSpec;
+  readonly modelChoices: readonly ModelSpec[];
+  readonly quote: (prompt: string, webhook: boolean, model: ModelSpec) => MicroUsd;
   readonly githubAccess?: (repo: string) => Promise<RepoAccess>;
   readonly route?: (prompt: string) => Promise<RouteResult>;
   /** The agent's public origin. Schedule webhooks need it. */
@@ -67,6 +73,7 @@ export interface ScheduleCommands {
 export const scheduleHelp =
   `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
   "For a new issue's label filter, put a colon or comma after the label, or put the label in double quotes. " +
+  "Choose a model with `with model=<id>` before the task text. " +
   `Use \`${commandUsage.schedules}\` to list schedules, \`${commandUsage.manageSchedule}\` to manage them, ` +
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
@@ -90,13 +97,14 @@ function endLine(endAt: number | null, tz: string) {
 }
 
 function listLine(schedule: ScheduleRecord) {
-  const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook } = schedule;
+  const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook, model } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
   const trigger = webhook && rule.kind !== "webhook" ? " · webhook" : "";
   return [
     `\`${id}\``,
     status,
     describeSchedule(rule) + trigger,
+    model ? `\`${modelOptionValue(model)}\`` : "Workspace default model",
     next,
     ...endLine(endAt, tz),
     channelLink(channelId),
@@ -196,6 +204,7 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const result = await (await deps.store()).confirmScheduleDraft(owner);
     if (result.kind === "missing") return missingDraft;
     if (result.kind === "elapsed") return "That time has passed. Send a new scheduling request.";
+    if (result.kind === "model_unavailable") return result.error;
     return savedReply(message, deps, result);
   }
   if (/^cancel$/i.test(command)) {
@@ -348,17 +357,28 @@ export async function changeWebhook(
 }
 
 /** Saves a draft from a scheduling request and previews it, or says why it can't. */
-export async function draftSchedule(message: InboundMessage, deps: ScheduleCommands) {
+export async function draftSchedule(
+  message: InboundMessage,
+  deps: ScheduleCommands,
+  modelId?: string,
+) {
   const { workspaceId, channelId, threadTs, messageTs, userId: memberId, trigger } = message;
   const owner = { workspaceId, orgId: deps.orgId, channelId, threadTs, memberId };
   const profile = await readProfile(deps, message);
   const zone = scheduleZone.safeParse(profile.tz);
   const tz = zone.data ?? "UTC";
   const now = deps.clock();
-  const parsed = parseSchedule(message.text, memberId, now, tz);
+  const parsed = parseSchedule(message.text, memberId, now, tz, deps.modelChoices);
   if (!parsed) return;
   if ("error" in parsed) return parsed.error;
   const { prompt, rule, endAt = null } = parsed;
+  let model = parsed.model;
+  if (modelId !== undefined) {
+    const selection = resolveScheduleModel(modelId, deps.modelChoices);
+    if ("error" in selection) return selection.error;
+    if (model && !sameModel(model, selection.model)) return "Choose one model for this schedule.";
+    model = selection.model;
+  }
   const webhook = rule.kind === "webhook";
   const github = rule.kind === "github";
   if (webhook && !deps.agentUrl) return webhookSetup;
@@ -380,7 +400,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
 
   let cost: string;
   try {
-    const micros = deps.quote(prompt, webhook || github);
+    const micros = deps.quote(prompt, webhook || github, model ?? deps.defaultModel);
     cost = formatUsd(microUsd(Math.ceil(micros / 10_000) * 10_000));
   } catch (error) {
     if (error instanceof ModelPriceUnavailableError) return error.message;
@@ -396,6 +416,7 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
     threadTs: destination,
     connectionId: connection?.id ?? null,
     endAt,
+    model: model ?? null,
   });
   const location = channelLink(channelId);
   const escapedPrompt = escapeSlack(prompt);
@@ -418,6 +439,9 @@ export async function draftSchedule(message: InboundMessage, deps: ScheduleComma
         : `${escapeSlack(describeSchedule(rule))}.`
       : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
     ...endLine(endAt, tz),
+    model
+      ? `Uses model \`${modelOptionValue(model)}\`.`
+      : `Uses the workspace default model at run time (currently \`${escapeSlack(modelOptionValue(deps.defaultModel))}\`).`,
     ...(zone.success ? [] : ["I couldn't find a valid Slack profile time zone, so I'm using UTC."]),
     `Estimated cost up to ${cost} per run.`,
     ...(github

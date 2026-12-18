@@ -2274,6 +2274,7 @@ it("labels GitHub runs in the dashboard schedule history", async () => {
         tz: "UTC",
         status: "active",
         nextFireAt: null,
+        model: { provider: "anthropic", id: "claude-opus-5-5" },
         runs: [{ occurrence: 1, trigger: "github", outcome: "done", cost: 0, permalink: null }],
       },
     ],
@@ -2338,6 +2339,9 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
             role: "member",
             tz: "Africa/Lagos",
             cost: microUsd(50_000),
+            models: [
+              { spec: { provider: "anthropic", id: "claude-opus-5-5" }, cost: microUsd(80_000) },
+            ],
             memberChannels,
           }),
         schedules: () =>
@@ -2351,6 +2355,7 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
                 tz: "Africa/Lagos",
                 status: "active",
                 nextFireAt: 0,
+                model: { provider: "anthropic", id: "claude-opus-5-5" },
                 runs: [],
               },
             ],
@@ -2377,6 +2382,7 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
   await expect(newTaskPage(get("/x"), services, "project-update")).resolves.toMatchObject({
     tz: "Africa/Lagos",
     cost: 50_000,
+    models: [{ spec: { provider: "anthropic", id: "claude-opus-5-5" }, cost: 80_000 }],
     connections: [{ id: "c_aaaaaaaa", personal: false }],
     channels: { names: [{ id: "CIN", name: "general", joined: true }] },
   });
@@ -2422,12 +2428,19 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
   expect(createSchedule).toHaveBeenLastCalledWith(
     expect.objectContaining({ task: { ...task, channelId: "CIN", connectionId: "c_aaaaaaaa" } }),
   );
-  await send({ to: "me", connection: "" });
+  await send({ to: "me", connection: "", model: "anthropic:claude-opus-5-5" });
   expect(createSchedule).toHaveBeenLastCalledWith(
-    expect.objectContaining({ task: { ...task, channelId: undefined, connectionId: null } }),
+    expect.objectContaining({
+      task: {
+        ...task,
+        channelId: undefined,
+        connectionId: null,
+        model: "anthropic:claude-opus-5-5",
+      },
+    }),
   );
   await expect(schedulesPage(get("/schedules?added=abcdef"), services)).resolves.toMatchObject({
-    added: { id: "abcdef" },
+    added: { id: "abcdef", model: { provider: "anthropic", id: "claude-opus-5-5" } },
   });
 
   createSchedule.mockClear();

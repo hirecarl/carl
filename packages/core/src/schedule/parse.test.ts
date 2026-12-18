@@ -4,8 +4,93 @@ import { parseSchedule } from "./parse.js";
 const now = Date.parse("2026-12-07T12:00:00Z");
 const creator = "U123";
 const parse = (text: string) => parseSchedule(text, creator, now, "Europe/London");
+const opus = { provider: "anthropic", id: "claude-opus-5-5" } as const;
+const sol = { provider: "openai", id: "gpt-6.1-sol" } as const;
+const choices = [opus, sol];
+const parseWithModels = (text: string) =>
+  parseSchedule(text, creator, now, "Europe/London", choices);
 
 describe("parseSchedule", () => {
+  it.each([
+    ["every Monday at 9 with claude-opus-5-5 post a summary", opus],
+    ["every Monday at 9, with claude-opus-5-5 post a summary", opus],
+    ["every Monday at 9 with openai:gpt-6.1-sol, post a summary", sol],
+    ["every Monday at 9 with gpt-6.1-sol. post a summary", sol],
+    ['on github issue opened in acme/api label "bug" with gpt-6.1-sol: post a summary', sol],
+    ["on webhook with model=anthropic:claude-opus-5-5: post a summary", opus],
+    ["on webhook, with claude-opus-5-5 post a summary", opus],
+  ])("reads a model in %s", (text, model) => {
+    expect(parseWithModels(text)).toMatchObject({ model, prompt: "post a summary" });
+  });
+
+  it.each(["with claude-opus-5-5 until Jan 31: post", "until Jan 31 with claude-opus-5-5: post"])(
+    "reads both an end date and a model in %s",
+    (tail) => {
+      expect(parseWithModels(`every Monday at 9 ${tail}`)).toMatchObject({
+        model: opus,
+        prompt: "post",
+        endAt: Date.parse("2027-02-01T00:00Z"),
+      });
+    },
+  );
+
+  it("preserves the colon in an OpenRouter model ID", () => {
+    const free = { provider: "openrouter", id: "google/gemma-4-31b-it:free" } as const;
+    expect(
+      parseSchedule(`on webhook, with ${free.id}: summarize`, creator, now, "UTC", [free]),
+    ).toMatchObject({ model: free, prompt: "summarize" });
+  });
+
+  it("reads a reminder's model before its action", () => {
+    expect(
+      parseWithModels("remind me tomorrow at 9 with gpt-6.1-sol to post a summary"),
+    ).toMatchObject({
+      model: sol,
+      prompt: "Remind <@U123> to post a summary.",
+    });
+  });
+
+  it.each([
+    "with the team, review the report",
+    "with gpt-6.1-sol-extra review the report",
+    "review with gpt-6.1-sol",
+  ])("keeps ordinary prompt text %s", (prompt) => {
+    expect(parseWithModels(`every Monday at 9, ${prompt}`)).toEqual({
+      prompt,
+      rule: { kind: "weekly", days: [1], time: "09:00" },
+    });
+  });
+
+  it("keeps ordinary text beginning with 'with' after an end date", () => {
+    expect(
+      parseWithModels("every Monday at 9 until Jan 31 with the team, review the report"),
+    ).toEqual({
+      prompt: "with the team, review the report",
+      rule: { kind: "weekly", days: [1], time: "09:00" },
+      endAt: Date.parse("2027-02-01T00:00Z"),
+    });
+  });
+
+  it("lists allowed IDs when an explicit model is unavailable", () => {
+    const result = parseWithModels("every Monday at 9 with model=gpt-unknown post a summary");
+    expect(result).toHaveProperty(
+      "error",
+      "That model isn't available in this workspace. Try one of these IDs: anthropic:claude-opus-5-5, openai:gpt-6.1-sol.",
+    );
+  });
+
+  it("asks for a provider when an ID matches two models", () => {
+    const other = { ...opus, provider: "openrouter" } as const;
+    expect(
+      parseSchedule("on webhook with claude-opus-5-5 summarize", creator, now, "UTC", [
+        opus,
+        other,
+      ]),
+    ).toHaveProperty(
+      "error",
+      "That model ID matches multiple providers. Use one of these IDs: anthropic:claude-opus-5-5, openrouter:claude-opus-5-5.",
+    );
+  });
   it.each([
     ["<@UCARL> remind me at 3pm to send the invoice", "2026-12-07", "15:00"],
     ["REMIND ME AT 15:30 TO send the invoice", "2026-12-07", "15:30"],

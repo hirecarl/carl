@@ -225,7 +225,7 @@ it("refuses every admin action from a member without changing anything", async (
   log.mockRestore();
 
   const stub = await workspace(team);
-  expect(await stub.threadModel(team)).toEqual({ model: undefined, keys: {}, ownKey: false });
+  expect(await stub.threadModel(team)).toMatchObject({ model: undefined, keys: {}, ownKey: false });
   const usage = await stub.usageSummary({
     workspaceId: team,
     memberId: admin,
@@ -410,7 +410,7 @@ it("says right away when a provider refuses a key, and saves nothing", async () 
     response_action: "errors",
     errors: { key: "That key didn't work. Check it in the OpenAI platform and paste it again." },
   });
-  expect(await (await workspace(team)).threadModel(team)).toEqual({
+  expect(await (await workspace(team)).threadModel(team)).toMatchObject({
     model: undefined,
     keys: {},
     ownKey: false,

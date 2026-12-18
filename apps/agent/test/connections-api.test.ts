@@ -890,6 +890,8 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
   await expect(api().taskDefaults(caller)).resolves.toMatchObject({ memberChannels: undefined });
   if (!("cost" in defaults)) throw new Error("Expected defaults");
   expect(defaults.cost).toBeGreaterThan(0);
+  const opus = { provider: "anthropic", id: "claude-opus-5-5" };
+  expect(defaults.models.find(({ spec }) => spec.id === opus.id)?.cost).toBeGreaterThan(0);
 
   const first = await create();
   if (!("created" in first)) throw new Error("Expected a task");
@@ -902,6 +904,7 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
         schedule: "Every Monday and Friday at 09:00",
         tz: "Africa/Lagos",
         status: "active",
+        model: null,
       },
     ],
   });
@@ -911,6 +914,17 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
     channelId: "D_INSTALLER",
     threadTs: null,
   });
+  const selected = { model: "anthropic:claude-opus-5-5" };
+  const withModel = await create(selected);
+  expect(withModel).toHaveProperty("created");
+  expect(withModel).not.toEqual(first);
+  await expect(create(selected)).resolves.toEqual(withModel);
+  const listed = await api().schedules(caller);
+  if (!("schedules" in listed)) throw new Error("Expected schedules");
+  expect(listed.schedules.map(({ model }) => model)).toContainEqual(opus);
+  const unavailable = await create({ model: "openai:gpt-6.1-sol" });
+  if (!("notice" in unavailable)) throw new Error("Expected an unavailable model notice");
+  expect(unavailable.notice).toContain("That model isn't available");
 
   const wrongChannel = { notice: "Choose a public channel that you and Carl are both in." };
   joined = ["CIN", "CPRIVATE", "COLD", "CNOTTHEIRS"];

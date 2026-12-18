@@ -18,6 +18,7 @@ import {
   mcpOwnApp,
   memberId,
   microUsd,
+  modelSpec,
   oauthClientsFor,
   presetNotSetUp,
   orgId,
@@ -163,6 +164,7 @@ const spendRequest = z.object({
   taskId,
   kind: z.enum(["model", "sandbox", "tool"]),
   maxCost: z.int().nonnegative().transform(microUsd),
+  modelSpec: modelSpec.optional(),
 });
 const eventIdentifier = z.string().min(1);
 const expectedOrgId = orgId.optional();
@@ -589,7 +591,10 @@ export class WorkspaceAgent extends Agent<Env> {
 
   confirmScheduleDraft(owner: DraftOwner) {
     const scope = draftOwner.parse(owner);
-    return this.schedulesFor(scope.workspaceId).confirmDraft(scope);
+    return this.schedulesFor(scope.workspaceId).confirmDraft(scope, async () => {
+      const { choices } = await this.threadModel(scope.workspaceId);
+      return choices;
+    });
   }
 
   createSchedule(request: NewSchedule) {
@@ -626,21 +631,24 @@ export class WorkspaceAgent extends Agent<Env> {
   dashboardSchedules(scope: Omit<ScheduleList, "channelId">) {
     const parsed = scheduleList.parse({ ...scope, channelId: undefined });
     const store = this.schedulesFor(parsed.workspaceId);
-    return store.list(parsed).map(({ id, creator, prompt, rule, tz, status, nextFireAt }) => {
-      const own = creator === parsed.memberId;
-      return {
-        id,
-        prompt: own ? prompt : shortSchedulePrompt(prompt),
-        schedule: describeSchedule(rule),
-        tz,
-        status,
-        nextFireAt,
-        runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
-          ...run,
-          permalink: own ? permalink : null,
-        })),
-      };
-    });
+    return store
+      .list(parsed)
+      .map(({ id, creator, prompt, rule, tz, status, nextFireAt, model }) => {
+        const own = creator === parsed.memberId;
+        return {
+          id,
+          prompt: own ? prompt : shortSchedulePrompt(prompt),
+          schedule: describeSchedule(rule),
+          tz,
+          status,
+          nextFireAt,
+          model,
+          runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
+            ...run,
+            permalink: own ? permalink : null,
+          })),
+        };
+      });
   }
 
   recordActivity(raw: ActivityChange) {

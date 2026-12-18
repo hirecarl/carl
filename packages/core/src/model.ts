@@ -1,4 +1,5 @@
 import type { LanguageModel, LanguageModelUsage } from "ai";
+import { z } from "zod";
 import type { WorkspaceId } from "./ids.js";
 import type { MicroUsd } from "./money.js";
 
@@ -7,6 +8,15 @@ export type ModelProvider = "anthropic" | "bedrock" | "openai" | "google" | "ope
 export interface ModelSpec {
   readonly provider: ModelProvider;
   readonly id: string;
+}
+
+export const modelSpec = z.object({
+  provider: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter"]),
+  id: z.string().min(1).max(200),
+});
+
+export function modelOptionValue(spec: ModelSpec): string {
+  return `${spec.provider}:${spec.id}`;
 }
 
 export interface ModelKeyProvider {

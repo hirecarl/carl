@@ -10,6 +10,7 @@ export interface SpendRequest {
   readonly taskId: TaskId;
   readonly kind: SpendKind;
   readonly maxCost: MicroUsd;
+  readonly modelSpec?: ModelSpec | undefined;
 }
 
 /**
@@ -64,6 +65,7 @@ export interface TaskReceipt {
   /** Whether the task ran a coding server, so the receipt has a server time line. */
   readonly usedSandbox: boolean;
   readonly model: MicroUsd;
+  readonly models?: readonly ModelSpec[];
   readonly sandbox: MicroUsd;
   readonly tools: MicroUsd;
   readonly fee: MicroUsd;
@@ -93,6 +95,7 @@ export type LedgerEntry = EntryFields &
         readonly taskId: TaskId;
         readonly spendKind: SpendKind;
         readonly priceTableVersion: string;
+        readonly modelSpec?: ModelSpec;
         /** Settled model calls only: the tokens the provider reported. */
         readonly tokens?: TokenCount | undefined;
       }

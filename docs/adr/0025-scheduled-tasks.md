@@ -41,6 +41,16 @@ A private connection's results go only to its owner. Carl accepts a schedule wit
 
 At fire time Carl checks the saved connection again as the creator, after claiming the run and before posting anything: the connection still exists in the workspace's org, is active, and the creator can still use it (owner for a private connection, eligible member). The run then passes the ID as its route to the MCP task path that live mentions use. If the check fails, Carl does not call the model or reserve credit. It DMs the creator a short notice, marks the run failed, pauses the schedule and cancels its timer, and logs the schedule and connection IDs without message text. The creator resumes the schedule after reconnecting.
 
+### Model choice
+
+Put `with <id>` after the time or trigger, before the task text. For a recurring schedule with an end date, put `with <id>` before or after `until <date>`. The deterministic parser matches only IDs available to the workspace under its current billing mode and keys. It accepts `provider:id` to resolve a collision. An unmatched shorthand stays in the prompt. Use `with model=<id>` to request validation even if the ID is unavailable. The dashboard task form uses the same choices. Slack's preview names the model and estimates its cost from the price table.
+
+Any member who can create a schedule may pin any model listed by `modelChoices`, and spend limits still apply because Carl prices the reservation using the pinned model.
+
+Carl saves the provider and ID with the schedule. A schedule without a saved model, including one created before this option existed, uses the workspace default at fire time. An explicit choice also applies to test runs and GitHub events. The ledger records the model used, and receipts show it.
+
+Carl checks the pinned model again at confirmation and refuses to save the draft if the model is unavailable. Carl also checks after claiming a run and when continuing a run after an approval. If the check fails, Carl skips the model call and credit reservation, DMs the creator, and marks the run failed. If the schedule is active, Carl pauses it and cancels its timer. The creator can resume the schedule after access returns.
+
 ### Delivery and billing
 
 The timer callback and queue send each get up to three attempts. If sending still fails, Carl logs the occurrence ID and leaves the run `queued` with zero attempts. The callback advances the timer and reports the send failure to the SDK. When the callback retries, the saved timer determines whether it can still retry the transition. The hourly cleanup resends queued runs with zero attempts that are between five minutes and 24 hours old. This covers active schedules and schedules that have finished firing, including one-offs. Paused and deleted schedules are excluded. A run can be enqueued twice if its first delivery has yet to claim it.

@@ -28,7 +28,7 @@ export interface CarlCommands {
     action: "reconnect" | "enable" | "disable" | "disconnect";
   }): Promise<string>;
   setToolAccess(input: { id: string; tool: string; access: "allow" | "deny" }): Promise<string>;
-  createSchedule(input: { request: string }): Promise<string>;
+  createSchedule(input: z.output<typeof inputs.create_schedule>): Promise<string>;
   listSchedules(): Promise<string>;
   manageSchedule(input: z.output<typeof scheduleManagement>): Promise<string>;
   listScheduleRuns(input: { id: string }): Promise<string>;
@@ -68,7 +68,10 @@ const inputs = {
     tool: z.string().min(1).max(128),
     access: toolAccess,
   }),
-  create_schedule: z.object({ request: z.string().min(1).max(4_000) }),
+  create_schedule: z.object({
+    request: z.string().min(1).max(4_000),
+    model: z.string().min(1).max(250).optional(),
+  }),
   list_schedules: none,
   manage_schedule: scheduleManagement,
   list_schedule_runs: z.object({ id: scheduleId }),
@@ -84,7 +87,7 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a reminder, webhook, GitHub event or recurring task to confirm. Example: \`${commandUsage.recurringWithEnd}\`.`,
+  create_schedule: `Draft a schedule to confirm. Example: \`${commandUsage.recurringWithEnd}\`. Set model to the requested ID, optionally provider-qualified.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
     "Run, pause, resume or delete a schedule by ID. Delete needs approval. Use set_end_date with endDate (e.g. Jan 31, or null to clear).",

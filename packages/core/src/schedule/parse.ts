@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { modelOptionValue } from "../model.js";
+import type { ModelSpec } from "../model.js";
 import {
   addDays,
   endOfLocalDay,
@@ -13,7 +15,7 @@ import type { ScheduleRule } from "./zoned-time.js";
 export const schedulePrompt = z.string().min(1).max(2_000);
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const reminder = /^remind\s+me\b/i;
-const webhook = /^on\s+webhook\b[,:]?\s*/i;
+const webhook = /^on\s+webhook\b/i;
 const github = /^on\s+github\s+(?=(?:issue|pr)\b)/i;
 const recurring = /^every\s+(.+?)(?:\s+at\b\s*|$)/i;
 const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|\.(?:\s|$)|$)/i;
@@ -48,20 +50,25 @@ const endDatePrefix = new RegExp(
   `^until\\s+(\\d{4}-\\d{2}-\\d{2}|(?:${monthFirst}|${dayFirst})${optionalYear})`,
   "i",
 );
-const endSeparator = /^(?:\s*[,:.]\s*|\s+to\s+|$)/i;
+const endSeparator = /^(?:\s*[,:.]\s*|(\s+to\s+)|\s+(?=with\s)|$)/i;
 const dateLikeUntil = new RegExp(
   `^until\\s+(?:\\d{4}-|(?:${monthPattern})\\s+\\d|\\d{1,2}\\s+(?:${monthPattern})\\b)`,
   "i",
 );
 const namedDate = new RegExp(`^(?:${monthFirst}|${dayFirst})${optionalYear}$`, "i");
 
-function readEndClause(value: string) {
+function readEndClause(value: string, choices: readonly ModelSpec[]) {
   // Read the whole date first so a comma before the year cannot become the prompt separator.
   const match = endDatePrefix.exec(value);
   if (!match?.[1]) return;
   const tail = value.slice(match[0].length);
   const separator = endSeparator.exec(tail);
-  if (separator) return { date: match[1], prompt: tail.slice(separator[0].length).trim() };
+  if (!separator) return;
+  const prompt = tail.slice(separator[0].length).trim();
+  if (separator[1]) return { date: match[1], prompt };
+  const selection = readModel(prompt, choices);
+  if ("error" in selection) return selection;
+  return { date: match[1], prompt: selection.rest, model: selection.model };
 }
 
 function readEndDate(value: string, today: string) {
@@ -170,9 +177,67 @@ function oneOffDate(day: string | undefined, time: string, now: number, tz: stri
 }
 
 type ParseResult =
-  { prompt: string; rule: ScheduleRule; endAt?: number } | { error: string } | undefined;
+  | { prompt: string; rule: ScheduleRule; endAt?: number; model?: ModelSpec }
+  | { error: string }
+  | undefined;
 
-function readGitHub(command: string): Exclude<ParseResult, undefined> {
+function matchingModels(value: string, choices: readonly ModelSpec[]) {
+  const qualified = choices.find((spec) => modelOptionValue(spec) === value);
+  return qualified ? [qualified] : choices.filter(({ id }) => id === value);
+}
+
+export function resolveScheduleModel(
+  value: string,
+  choices: readonly ModelSpec[],
+): { model: ModelSpec } | { error: string } {
+  const [model, ...others] = matchingModels(value, choices);
+  if (model && !others.length) return { model };
+  if (model) {
+    const ids = [model, ...others].slice(0, 4).map(modelOptionValue).join(", ");
+    return { error: `That model ID matches multiple providers. Use one of these IDs: ${ids}.` };
+  }
+  const ids = choices.slice(0, 4).map(modelOptionValue).join(", ");
+  return {
+    error: ids
+      ? `That model isn't available in this workspace. Try one of these IDs: ${ids}.`
+      : "There are no models available to select in this workspace.",
+  };
+}
+
+function readModel(
+  value: string,
+  choices: readonly ModelSpec[],
+): { rest: string; model?: ModelSpec; separator?: boolean } | { error: string } {
+  const match = /^with\s+(model=)?([^\s,]*)/i.exec(value);
+  if (!match) return { rest: value };
+  const [, explicit, token = ""] = match;
+  // Match the complete token first so punctuation that belongs to an ID stays intact.
+  const id = matchingModels(token, choices).length ? token : token.replace(/[.:]$/, "");
+  if (!explicit && !matchingModels(id, choices).length) return { rest: value };
+  const selection = resolveScheduleModel(id, choices);
+  if ("error" in selection) return selection;
+  const tail = value.slice(match[0].length);
+  const separator = id !== token || /^\s*[,:]/.test(tail);
+  return { ...selection, rest: tail.replace(/^\s*[,:]?\s*/, ""), separator };
+}
+
+function readTriggeredPrompt(
+  rule: ScheduleRule,
+  value: string,
+  choices: readonly ModelSpec[],
+): Exclude<ParseResult, undefined> {
+  const selection = readModel(value.trim().replace(/^[,:]\s*/, ""), choices);
+  if ("error" in selection) return selection;
+  const { model, rest: prompt } = selection;
+  return schedulePrompt.safeParse(prompt).success
+    ? { rule, prompt, ...(model && { model }) }
+    : { error: promptHelp };
+}
+
+function readGitHub(
+  command: string,
+  choices: readonly ModelSpec[],
+): Exclude<ParseResult, undefined> {
   const tail = command.replace(github, "");
   const opened = /^(issue|pr)\s+opened\s+in\s+([^\s,:]+)(?=$|[\s,:])/i.exec(tail);
   const labeled = /^issue\s+labeled\s+("[^"]+"|[^",:]+?)\s+in\s+([^\s,:]+)(?=$|[\s,:])/i.exec(tail);
@@ -197,59 +262,61 @@ function readGitHub(command: string): Exclude<ParseResult, undefined> {
     return {
       error: "Use `on github issue opened in owner/repo: <task>` with a GitHub repository name.",
     };
-  const prompt = rest
-    .slice(filter?.[0].length ?? 0)
-    .replace(/^\s*[,:]?\s*/, "")
-    .trim();
-  return schedulePrompt.safeParse(prompt).success
-    ? { rule: rule.data, prompt }
-    : { error: promptHelp };
+  return readTriggeredPrompt(rule.data, rest.slice(filter?.[0].length ?? 0), choices);
 }
 
-export function parseSchedule(text: string, creator: string, now: number, tz: string): ParseResult {
+export function parseSchedule(
+  text: string,
+  creator: string,
+  now: number,
+  tz: string,
+  choices: readonly ModelSpec[] = [],
+): ParseResult {
   const command = chatCommand(text);
-  let rule: ScheduleRule;
-  let prompt: string;
-  let endAt: number | undefined;
-  if (reminder.test(command)) {
-    const head = /^remind\s+me(?:\s+(today|tomorrow|on\s+\w+))?\s+at\s+/i.exec(command);
-    if (!head) return { error: timeHelp };
-    const parsed = readTime(command.slice(head[0].length));
-    if (!parsed) return { error: timeHelp };
-    const { time, rest } = parsed;
-    if (!parsed.separator && dateLikeUntil.test(rest)) {
+  if (github.test(command)) return readGitHub(command, choices);
+  if (webhook.test(command)) {
+    return readTriggeredPrompt({ kind: "webhook" }, command.replace(webhook, ""), choices);
+  }
+  const head = /^remind\s+me(?:\s+(today|tomorrow|on\s+\w+))?\s+at\s+/i.exec(command);
+  if (!head && reminder.test(command)) return { error: timeHelp };
+  const recurrence = head ? undefined : readRecurrence(command);
+  if (!head && !recurrence) return;
+  const parsed = readTime(head ? command.slice(head[0].length) : (recurrence?.tail ?? ""));
+  if (!parsed || (recurrence && extraTime.test(parsed.rest))) return { error: timeHelp };
+  const selection = readModel(parsed.rest, choices);
+  if ("error" in selection) return selection;
+  const { rest, model } = selection;
+  const { time } = parsed;
+  const modelField = model ? { model } : {};
+  const separated = parsed.separator ?? selection.separator;
+  if (!recurrence) {
+    if (!separated && dateLikeUntil.test(rest)) {
       return { error: "One-off reminders can't have an end date." };
     }
-    const date = oneOffDate(head[1]?.toLowerCase(), time, now, tz);
+    const date = oneOffDate(head?.[1]?.toLowerCase(), time, now, tz);
     if (!date) return { error: "Choose a future day and time, such as `tomorrow at 9am`." };
     const action = /^to\s+([\s\S]+)$/i.exec(rest)?.[1]?.trim();
     if (!action) return { error: promptHelp };
-    prompt = `Remind <@${creator}> to ${action}${action.endsWith(".") ? "" : "."}`;
-    rule = { kind: "once", date, time };
-  } else if (webhook.test(command)) {
-    prompt = command.replace(webhook, "").trim();
-    rule = { kind: "webhook" };
-  } else if (github.test(command)) {
-    return readGitHub(command);
-  } else {
-    const recurrence = readRecurrence(command);
-    if (!recurrence) return;
-    const { days, tail } = recurrence;
-    const parsed = readTime(tail);
-    if (!parsed || extraTime.test(parsed.rest)) return { error: timeHelp };
-    const { time, rest } = parsed;
-    rule = { kind: "weekly", days, time };
-    const clause = parsed.separator === "." ? undefined : readEndClause(rest);
-    if (clause) {
-      const end = parseScheduleEndDate(clause.date, rule, now, tz);
-      if ("error" in end) return end;
-      endAt = end.endAt;
-      prompt = clause.prompt;
-    } else {
-      if (!parsed.separator && dateLikeUntil.test(rest)) return { error: endDateHelp };
-      prompt = rest.replace(/^to(?:\s+|$)/i, "").trim();
-    }
+    const prompt = `Remind <@${creator}> to ${action}${action.endsWith(".") ? "" : "."}`;
+    return schedulePrompt.safeParse(prompt).success
+      ? { rule: { kind: "once", date, time }, prompt, ...modelField }
+      : { error: promptHelp };
   }
+  const rule = { kind: "weekly", days: recurrence.days, time } satisfies ScheduleRule;
+  const clause =
+    parsed.separator === "." || selection.separator ? undefined : readEndClause(rest, choices);
+  if (clause) {
+    if ("error" in clause) return clause;
+    if (model && clause.model) return { error: "Choose one model for this schedule." };
+    const end = parseScheduleEndDate(clause.date, rule, now, tz);
+    if ("error" in end) return end;
+    const pinned = model ?? clause.model;
+    return schedulePrompt.safeParse(clause.prompt).success
+      ? { rule, prompt: clause.prompt, ...end, ...(pinned && { model: pinned }) }
+      : { error: promptHelp };
+  }
+  if (!separated && dateLikeUntil.test(rest)) return { error: endDateHelp };
+  const prompt = rest.replace(/^to(?:\s+|$)/i, "").trim();
   if (!schedulePrompt.safeParse(prompt).success) return { error: promptHelp };
-  return { prompt, rule, ...(endAt === undefined ? {} : { endAt }) };
+  return { prompt, rule, ...modelField };
 }

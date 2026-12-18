@@ -2,10 +2,12 @@ import {
   UpstreamError,
   encodeBase64Url,
   formatScheduleEnd,
+  modelOptionValue,
   nextFire,
   parseScheduleEndDate,
+  resolveScheduleModel,
 } from "@carl/core";
-import type { Logger, MemberId, WorkspaceId } from "@carl/core";
+import type { Logger, MemberId, ModelSpec, WorkspaceId } from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
@@ -72,6 +74,7 @@ const scheduleRow = z.object({
   prompt: z.string(),
   tz: z.string(),
   rule: z.string(),
+  model: z.string().nullable(),
   status: z.string(),
   next_fire_at: z.number().nullable(),
   end_at: z.number().nullable(),
@@ -90,11 +93,13 @@ function decode(row: Record<string, string | number | boolean | null>) {
     end_at,
     timer_id,
     rule,
+    model,
     notes,
     webhook_hash,
     ...values
   } = scheduleRow.parse(row);
   const decodedRule: unknown = JSON.parse(rule);
+  const decodedModel: unknown = model === null ? null : JSON.parse(model);
   return scheduleRecord.parse({
     ...values,
     orgId: org_id,
@@ -105,6 +110,7 @@ function decode(row: Record<string, string | number | boolean | null>) {
     endAt: end_at,
     timerId: timer_id,
     rule: decodedRule,
+    model: decodedModel,
     notes: notes ?? "",
     webhook: webhook_hash !== null,
   });
@@ -149,6 +155,7 @@ type StartResult =
 type ConfirmResult =
   | { kind: "missing" }
   | { kind: "elapsed" }
+  | { kind: "model_unavailable"; error: string }
   | { kind: "saved"; schedule: ScheduleRecord; secret: string | undefined };
 type CreateResult = { kind: "elapsed" } | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
@@ -215,6 +222,7 @@ export class WorkspaceSchedules {
       prompt TEXT NOT NULL,
       tz TEXT NOT NULL,
       rule TEXT NOT NULL,
+      model TEXT,
       status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'done', 'deleted')),
       next_fire_at INTEGER,
       end_at INTEGER,
@@ -229,6 +237,7 @@ export class WorkspaceSchedules {
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
+    if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
     sql`CREATE TABLE IF NOT EXISTS schedule_drafts (
       key TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL,
@@ -319,10 +328,20 @@ export class WorkspaceSchedules {
    * Saves the draft and arms its first timer. A webhook-only schedule has no timer: it is active
    * at once and gets its webhook secret, which only the caller sees.
    */
-  confirmDraft(owner: DraftOwner): Promise<ConfirmResult> {
+  confirmDraft(
+    owner: DraftOwner,
+    currentChoices: () => Promise<readonly ModelSpec[]>,
+  ): Promise<ConfirmResult> {
     return this.serialize(async () => {
       const draft = this.readDraft(owner);
       if (!draft) return { kind: "missing" };
+      if (draft.model) {
+        const selected = resolveScheduleModel(
+          modelOptionValue(draft.model),
+          await currentChoices(),
+        );
+        if ("error" in selected) return { kind: "model_unavailable", error: selected.error };
+      }
       const now = Date.now();
       const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
       const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
@@ -348,9 +367,8 @@ export class WorkspaceSchedules {
         AND creator = ${owner.memberId} AND org_id IS ${draft.orgId}
         AND channel_id = ${owner.channelId} AND connection_id IS ${draft.connectionId}
         AND thread_ts IS ${draft.threadTs} AND tz = ${draft.tz}
-        AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)} AND end_at IS ${draft.endAt}`.map(
-        decode,
-      );
+        AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)} AND end_at IS ${draft.endAt}
+        AND model IS ${draft.model === null ? null : JSON.stringify(draft.model)}`.map(decode);
       if (same) return { kind: "saved", schedule: same };
       return { kind: "saved", schedule: await this.insert(owner, draft, next) };
     });
@@ -369,11 +387,11 @@ export class WorkspaceSchedules {
       next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
     this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, prompt, tz, rule, status,
-        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at
+        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model
       ) VALUES (
         ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${draft.connectionId},
         ${draft.prompt}, ${draft.tz}, ${JSON.stringify(draft.rule)}, 'active', ${next}, ${timer}, ${now}, ${now},
-        ${webhookHash ?? null}, ${draft.endAt}
+        ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)}
       )`;
     const schedule = this.get(id);
     if (!schedule) throw new UpstreamError("The saved schedule could not be read");
@@ -748,7 +766,10 @@ export class WorkspaceSchedules {
         if (
           schedule &&
           schedule.status !== "deleted" &&
-          !(schedule.status === "done" && schedule.endAt !== null)
+          !(
+            schedule.status === "done" &&
+            (pause === "model_unavailable" || schedule.endAt !== null)
+          )
         )
           await this.stop(schedule, "paused");
       }

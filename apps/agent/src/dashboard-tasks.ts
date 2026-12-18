@@ -2,11 +2,12 @@ import {
   ModelPriceUnavailableError,
   connectionId,
   estimateScheduledInput,
+  resolveScheduleModel,
   schedulePrompt,
   scheduleRule,
   scheduleZone,
 } from "@carl/core";
-import type { McpActor, MemberId, OrgId, WorkspaceId } from "@carl/core";
+import type { McpActor, MemberId, ModelSpec, OrgId, WorkspaceId } from "@carl/core";
 import { quoteModelCost } from "@carl/metering";
 import { SlackChannels, memberChannels } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
@@ -25,6 +26,7 @@ export const newTask = z.object({
   channelId: z.string().max(32).optional(),
   /** Null uses no connection, whatever the prompt names. */
   connectionId: connectionId.nullable(),
+  model: z.string().min(1).max(250).optional(),
 });
 
 interface TaskServices {
@@ -43,17 +45,12 @@ async function memberZone({ slack, workspace, actor }: TaskServices) {
 }
 
 /** The most one run's model call can cost with any prompt the form accepts, if it has a price. */
-async function runCost({ stub, workspace, actor, config }: TaskServices) {
-  const { model } = await stub.threadModel(workspace);
-  const spec = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
+function runCost({ actor, config }: TaskServices, spec: ModelSpec) {
   try {
-    return quoteModelCost(
-      { provider: spec.provider, id: spec.id },
-      {
-        inputTokensEstimate: estimateScheduledInput("x".repeat(promptLimit), actor.memberId),
-        maxOutputTokens: config.MAX_OUTPUT_TOKENS,
-      },
-    );
+    return quoteModelCost(spec, {
+      inputTokensEstimate: estimateScheduledInput("x".repeat(promptLimit), actor.memberId),
+      maxOutputTokens: config.MAX_OUTPUT_TOKENS,
+    });
   } catch (error) {
     if (error instanceof ModelPriceUnavailableError) return undefined;
     throw error;
@@ -61,10 +58,10 @@ async function runCost({ stub, workspace, actor, config }: TaskServices) {
 }
 
 export async function taskDefaults(services: TaskServices) {
-  const { actor, installed, workspace } = services;
-  const [tz, cost, channels] = await Promise.all([
+  const { actor, config, installed, stub, workspace } = services;
+  const [tz, selection, channels] = await Promise.all([
     memberZone(services),
-    runCost(services),
+    stub.threadModel(workspace),
     memberChannels(installed.token, actor.memberId).catch((error: unknown) => {
       // The task can still go to the member directly.
       agentLogger().warn("dashboard.member_channels.failed", {
@@ -73,7 +70,15 @@ export async function taskDefaults(services: TaskServices) {
       });
     }),
   ]);
-  return { tz, cost, memberChannels: channels?.names.map(({ id }) => id) };
+  return {
+    tz,
+    cost: runCost(
+      services,
+      selection.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID },
+    ),
+    models: selection.choices.map((spec) => ({ spec, cost: runCost(services, spec) })),
+    memberChannels: channels?.names.map(({ id }) => id),
+  };
 }
 
 /** Saves a task from the web under the rules a schedule drafted in Slack follows. */
@@ -82,6 +87,13 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
   const { prompt, days, time, channelId, connectionId: picked } = task;
   const rule = scheduleRule.safeParse({ kind: "weekly", days: days.toSorted(), time });
   if (!rule.success) return { notice: "Choose a day and time." };
+  let model: ModelSpec | null = null;
+  if (task.model !== undefined) {
+    const { choices } = await stub.threadModel(workspace);
+    const selection = resolveScheduleModel(task.model, choices);
+    if ("error" in selection) return { notice: selection.error };
+    model = selection.model;
+  }
   const connection =
     picked === null
       ? undefined
@@ -115,6 +127,7 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
     rule: rule.data,
     tz: await memberZone(services),
     connectionId: connection?.id ?? null,
+    model,
   });
   return result.kind === "saved"
     ? { created: result.schedule.id }

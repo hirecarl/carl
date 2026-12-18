@@ -5,6 +5,7 @@ import {
   addMicroUsd,
   memberId,
   microUsd,
+  modelSpec,
   reservationId,
   taskId,
 } from "@carl/core";
@@ -42,6 +43,7 @@ const ledgerRows = z
       taskId,
       spendKind: z.enum(["model", "sandbox", "tool"]),
       priceTableVersion: z.string(),
+      modelSpec: modelSpec.nullish(),
       inputTokens: tokenColumn,
       outputTokens: tokenColumn,
     }),
@@ -49,11 +51,17 @@ const ledgerRows = z
   .array()
   .transform((entries) =>
     entries.map((row) => {
-      if (!("inputTokens" in row)) return row;
+      if (!("spendKind" in row)) return row;
       // The two token columns read back as one count, only when both are set.
-      const { inputTokens, outputTokens, ...entry } = row;
-      if (typeof inputTokens !== "number" || typeof outputTokens !== "number") return entry;
-      return { ...entry, tokens: { input: inputTokens, output: outputTokens } };
+      const { inputTokens, outputTokens, modelSpec: spec, ...entry } = row;
+      return {
+        ...entry,
+        ...(spec && { modelSpec: spec }),
+        ...(typeof inputTokens === "number" &&
+          typeof outputTokens === "number" && {
+            tokens: { input: inputTokens, output: outputTokens },
+          }),
+      };
     }),
   );
 const balanceRow = z.object({ included: amount, purchased: amount });
@@ -475,10 +483,10 @@ export class D1LedgerRepository implements Ledger {
       INSERT INTO ledger_entries (
         id, org_id, kind, amount_micro_usd, included_micro_usd, reservation_id, member_id,
         task_id, spend_kind, idempotency_key, price_table_version, created_at, input_tokens,
-        output_tokens
+        output_tokens, model_spec
       )
       SELECT ?1, ?2, ?3, ${values.amount}, ${values.included}, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-        ?13, ?14
+        ?13, ?14, ?15
       WHERE ?12 = 0 OR changes() = 1
       ON CONFLICT (org_id, idempotency_key) DO NOTHING
     `,
@@ -498,6 +506,7 @@ export class D1LedgerRepository implements Ledger {
         Number(afterEvent),
         usage?.tokens?.input ?? null,
         usage?.tokens?.output ?? null,
+        usage?.modelSpec ? JSON.stringify(usage.modelSpec) : null,
       );
   }
 

@@ -191,6 +191,7 @@ export class WorkspaceHome {
     model: ModelSpec | undefined;
     keys: ModelKeys;
     ownKey: boolean;
+    choices: readonly ModelSpec[];
     instructions: string | undefined;
   }> {
     const { crypto, settings, workspace, logger, hosted } = this.services;
@@ -207,7 +208,14 @@ export class WorkspaceHome {
     }
     const { current, source } = this.model(ownKey);
     const model = source === "environment" ? undefined : current;
-    return { model, keys, ownKey, instructions: settings.instructions() };
+    const choices = this.choices(ownKey).filter(({ provider }) => {
+      const keyed = keyProvider.safeParse(provider);
+      return (
+        (keyed.success && Boolean(keys[keyed.data])) ||
+        (!ownKey && this.services.environmentKeys[provider])
+      );
+    });
+    return { model, keys, ownKey, choices, instructions: settings.instructions() };
   }
 
   async state(member: MemberId, isAdmin: boolean, spend: HomeState["spend"]): Promise<HomeState> {

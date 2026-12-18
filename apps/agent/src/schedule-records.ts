@@ -1,6 +1,7 @@
 import {
   connectionId,
   memberId,
+  modelSpec,
   orgId,
   scheduleAction,
   schedulePrompt,
@@ -37,6 +38,7 @@ export const draftSchedule = z.object({
   threadTs: timestamp.nullable(),
   connectionId: connectionId.nullable().default(null),
   endAt: z.int().nonnegative().nullable().default(null),
+  model: modelSpec.nullable().default(null),
 });
 export type DraftSchedule = z.infer<typeof draftSchedule>;
 
@@ -50,8 +52,9 @@ export const newSchedule = scheduleScope.extend({
   rule: scheduleRule,
   tz: scheduleZone,
   connectionId: connectionId.nullable(),
+  model: draftSchedule.shape.model,
 });
-export type NewSchedule = z.infer<typeof newSchedule>;
+export type NewSchedule = z.input<typeof newSchedule>;
 export const scheduleRecord = storedDraft.extend({
   id: scheduleId,
   creator: memberId,
@@ -92,7 +95,7 @@ export const scheduleAnchor = scheduleAttempt.extend({ anchorTs: timestamp });
 export type ScheduleAnchor = z.infer<typeof scheduleAnchor>;
 export const scheduleFinish = scheduleAttempt.extend({
   outcome: z.enum(["queued", "done", "failed", "limited"]),
-  pause: z.literal(true).optional(),
+  pause: z.union([z.literal(true), z.literal("model_unavailable")]).optional(),
   /** A done run that waits for its creator's approval. */
   waiting: z.literal(true).optional(),
   ...runReport,

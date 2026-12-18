@@ -114,6 +114,8 @@ Carl adds them after its own rules, so they cannot turn off its safety rules. Co
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
 
+Use `every Monday at 9 with claude-opus-5-5 post a summary` to pick a model for one schedule. Put the model after the time and before any `until` date. Choose an available ID from the workspace's model settings. You can use `anthropic:claude-opus-5-5` to specify the provider. If you want Carl to flag an unavailable ID, write `with model=claude-opus-5-5`. An unmatched `with <id>` stays in the task text. Omit the model to use the workspace default at run time.
+
 To stop a recurring task on a date, use `every weekday at 9am until Jan 31, post a summary`. You can use `YYYY-MM-DD`, `Jan 31`, `January 31`, or `31 Jan`. Month names also work with a year. If you omit the year, Carl uses the next matching date in your Slack time zone. The date must be within two years and allow at least one run. The preview, `schedules`, and `schedule runs <id>` show the date. After its last scheduled run, the task is done and its webhook stops accepting runs.
 
 Use `@carl schedules` to see schedules you created and schedules that post to the current channel. Workspace admins and owners can see all schedules. The creator or a workspace admin or owner can use `@carl schedule run|pause|resume|delete <id>`. Charges count toward the creator's limits. If Carl pauses a schedule for a spending limit, address the limit before resuming. Mention `@carl` when starting a follow-up under a scheduled post in a new thread.
@@ -141,6 +143,8 @@ Once the [GitHub App webhook](#github-app-setup) is set up, send one of these re
 - `@carl on github pr opened in acme/api: summarize the pull request`
 
 To filter new issues by label, use `label bug:` or `label bug,` before the task, or wrap the label in double quotes, as in `label "needs triage"`. Issue-labeled requests match the label just added. Reply `confirm` to save the schedule. The first run waits for a matching event. Each schedule accepts up to 10 runs an hour and charges its creator. Carl passes the event as untrusted data, so writes require the creator's approval. If you rename or transfer the repository, recreate the schedule with its new `owner/repo`.
+
+Put the model before the colon. If you also filter new issues by label, quote the label, as in `@carl on github issue opened in acme/api label "bug" with claude-opus-5-5: summarize the issue`.
 
 ## Connect services with MCP
 

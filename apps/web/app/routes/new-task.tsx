@@ -1,7 +1,8 @@
-import { formatUsd, microUsd } from "@carl/core";
+import { formatUsd, microUsd, modelOptionValue } from "@carl/core";
 import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
 import { Form, useNavigation } from "react-router";
+import { z } from "zod";
 import { newTaskAction, newTaskPage } from "../../src/new-task.js";
 import { repeats } from "../../src/ready-made-tasks.js";
 import { servicesContext } from "../context.js";
@@ -20,6 +21,7 @@ export function action({ request, context }: Route.ActionArgs) {
 
 type Ready = Extract<Route.ComponentProps["loaderData"], { readonly task: object }>;
 type Connection = Ready["connections"][number];
+const selectInput = z.object({ value: z.string() });
 
 function ConnectFirst({
   tools,
@@ -159,8 +161,12 @@ function Destination({
 }
 
 function Setup({ data }: { readonly data: Ready }) {
-  const { task, team, tools, connections, channels, tz, cost } = data;
+  const { task, team, tools, connections, channels, tz, models } = data;
   const [chosen, setChosen] = useState(tools.length ? (connections[0]?.id ?? "") : "");
+  const [model, setModel] = useState("");
+  const cost = model
+    ? models.find(({ spec }) => modelOptionValue(spec) === model)?.cost
+    : data.cost;
   const sending = useNavigation().state !== "idle";
   const picked = connections.find(({ id }) => id === chosen);
   return (
@@ -179,6 +185,29 @@ function Setup({ data }: { readonly data: Ready }) {
             placeholder="For example: list our newest customers and what each one signed up for."
           />
         </label>
+        {models.length > 0 && (
+          <label className="labelled">
+            Model
+            <select
+              className="field"
+              name="model"
+              value={model}
+              onChange={(event) => {
+                setModel(selectInput.parse(event.currentTarget).value);
+              }}
+            >
+              <option value="">Workspace default</option>
+              {models.map(({ spec }) => {
+                const id = modelOptionValue(spec);
+                return (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        )}
         {connections.length > (tools.length ? 1 : 0) ? (
           <ToolChoice
             connections={connections}

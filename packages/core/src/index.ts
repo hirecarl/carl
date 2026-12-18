@@ -27,6 +27,7 @@ export {
   isScheduleRequest,
   parseSchedule,
   parseScheduleEndDate,
+  resolveScheduleModel,
   schedulePrompt,
 } from "./schedule/parse.js";
 export {

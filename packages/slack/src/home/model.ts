@@ -1,3 +1,4 @@
+import { modelOptionValue } from "@carl/core";
 import type { ModelProvider, ModelSpec } from "@carl/core";
 import type { PlainTextOption, StaticSelect } from "slack-web-api-client";
 import { escapeSlack } from "../escape.js";
@@ -6,11 +7,6 @@ import { HOME_ACTIONS } from "./ids.js";
 import { keyNameOf } from "./keys.js";
 import type { ModelHome, ModelOption } from "./types.js";
 import type { HomeSection } from "./view.js";
-
-/** The select option value for a model, parsed back by `modelOptionValue`. */
-export function modelOptionValue(spec: ModelSpec) {
-  return `${spec.provider}:${spec.id}`;
-}
 
 /** Who runs the model, as admins see it next to the model's name. */
 const providerName: Record<ModelProvider, string> = {
