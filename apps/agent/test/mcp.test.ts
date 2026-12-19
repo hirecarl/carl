@@ -1742,6 +1742,33 @@ it("drops a saved metadata document ID when Apollo signs in again", async () => 
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
+it("names why tool discovery failed after sign-in, without the server's message", async () => {
+  const target = "https://discovery.example.test/mcp";
+  const pkce = mockOAuthMcp(target, []);
+  const secret = "fixture-server-message";
+  network.use(
+    http.post(target, async ({ request }) => {
+      const { method } = rpc.parse(await request.clone().json());
+      if (method !== "tools/list") return;
+      return new HttpResponse(`Forbidden: ${secret}`, { status: 403 });
+    }),
+  );
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target, private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  const failed = await browser(callback.href);
+  expect(failed.status).toBe(400);
+  const page = await failed.text();
+  expect(page).toContain("Reference: discover:http_403:tools/list");
+  expect(page).not.toContain(secret);
+  const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
 it("signs in to Gmail with the pre-registered Google client and keeps it private", async () => {
   const google = "https://accounts.google.example.test";
   const seen = mockPreRegisteredMcp({

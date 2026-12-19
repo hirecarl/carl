@@ -10,6 +10,7 @@ import type { Logger, McpArguments, McpToolResult } from "@carl/core";
 import { Validator } from "@cfworker/json-schema";
 import { MCPAuthorizationRequiredError } from "agents/mcp/client";
 import type { MCPClientManager } from "agents/mcp/client";
+import { z } from "zod";
 import { safeMcpHttpResponse } from "./http.js";
 import { EncryptedMcpOAuthProvider, keyRejected } from "./oauth.js";
 import { toolAnnotations } from "./store.js";
@@ -75,8 +76,22 @@ function authErrorCode(error: string | undefined) {
   return "other";
 }
 
+const rpcBody = z.object({ method: z.string().regex(/^[a-z/_]{1,40}$/i) });
+
+/** The JSON-RPC method of an MCP request body, when it is a plain method name. */
+function rpcMethod(body: unknown) {
+  if (typeof body !== "string") return;
+  try {
+    return rpcBody.safeParse(JSON.parse(body)).data?.method;
+  } catch {
+    return;
+  }
+}
+
 export class WorkspaceMcpClient {
   private readonly guardedFetch;
+  /** Each connection's last failed MCP request, as `http_<status>[:<method>]`. */
+  private readonly httpFailures = new Map<string, string>();
 
   constructor(
     private readonly manager: MCPClientManager,
@@ -143,6 +158,13 @@ export class WorkspaceMcpClient {
         authProvider: provider,
         fetch: async (input, init) => {
           const response = await this.guardedFetch(input, init);
+          if (!response.ok && response.status !== 401) {
+            const method = rpcMethod(init?.body);
+            this.httpFailures.set(
+              row.id,
+              `http_${String(response.status)}${method ? `:${method}` : ""}`,
+            );
+          }
           if (row.auth === "bearer" && [401, 403].includes(response.status)) {
             await response.body?.cancel();
             throw new BearerRejected(keyRejected);
@@ -163,7 +185,13 @@ export class WorkspaceMcpClient {
     return connection;
   }
 
+  /** The last failed MCP request for a connection, for logs; never the server's text. */
+  httpFailure(row: McpConnection) {
+    return this.httpFailures.get(row.id);
+  }
+
   async connect(row: McpConnection) {
+    this.httpFailures.delete(row.id);
     await this.register(row);
     const result = await this.manager.connectAndDiscover(row.sdk_server_id);
     if (result.state === "ready") await this.cache(row);

@@ -195,6 +195,29 @@ function failureReason(error: unknown) {
   return error instanceof Error ? error.name.slice(0, 40) : "unknown";
 }
 
+/**
+ * A failed connect or discovery as `phase:kind`. The kind is a fixed label read from the SDK's
+ * error text, so the server's own message is never logged or shown.
+ */
+function phaseReason(
+  failure: { readonly phase: string; readonly error?: unknown },
+  httpFailure?: string,
+) {
+  const text = typeof failure.error === "string" ? failure.error : "";
+  const kind = /timed out|timeout/i.test(text)
+    ? "timeout"
+    : httpFailure && /error posting|http/i.test(text)
+      ? httpFailure
+      : /json|parse|schema|invalid_type|expected/i.test(text)
+        ? "invalid_response"
+        : /code generation|eval/i.test(text)
+          ? "codegen"
+          : text
+            ? (httpFailure ?? "other")
+            : httpFailure;
+  return kind ? `${failure.phase}:${kind}` : failure.phase;
+}
+
 interface PolicyRow {
   readonly name: string;
   readonly policy: ToolPolicy;
@@ -1148,7 +1171,8 @@ export class WorkspaceMcp {
           );
         const result = await this.services.client.connect(row);
         if (result.state === "ready") return await this.connected(row);
-        if (result.state === "failed") reason = result.phase;
+        if (result.state === "failed")
+          reason = phaseReason(result, this.services.client.httpFailure(row));
         if (result.state === "authenticating" && result.authUrl && row.auth !== "bearer") {
           const authUrl = checkOutboundUrl(result.authUrl, {
             allowPrivate: this.services.allowPrivate,
@@ -1213,7 +1237,8 @@ export class WorkspaceMcp {
         if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
         const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
         if (ready?.state === "ready") return await this.connected(row, true);
-        if (ready && "phase" in ready) reason = ready.phase;
+        if (ready && "phase" in ready)
+          reason = phaseReason(ready, this.services.client.httpFailure(row));
       } catch (error) {
         // Avoid logging provider response bodies.
         reason = failureReason(error);
