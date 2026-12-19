@@ -512,6 +512,7 @@ it("serves client metadata and rejects uninstalled callbacks without creating wo
     `${root}/mcp/callback/${team}?state=${"a".repeat(21)}.c_aaaaaaaa&code=fixture`,
   );
   expect(callback.status).toBe(400);
+  expect(await callback.text()).toContain("Reference: not_installed");
   expect((await listDurableObjectIds(env.WORKSPACE_AGENT)).map(String).sort()).toEqual(before);
 });
 
@@ -805,7 +806,7 @@ const issuer = "https://issuer.example.test";
 function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: readonly string[]) {
   const { origin, pathname } = new URL(url);
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
-  const pkce = { challenge: null as string | null, registered: 0 };
+  const pkce = { challenge: null as string | null, registered: 0, exchanges: 0 };
   network.use(
     http.get(resource, () =>
       HttpResponse.json({
@@ -837,6 +838,7 @@ function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: rea
       });
     }),
     http.post(`${issuer}/token`, async ({ request }) => {
+      pkce.exchanges++;
       const data = new URLSearchParams(new TextDecoder().decode(await request.arrayBuffer()));
       expect(data.get("code")).toBe("fixture-authorization-code");
       const verifier = z
@@ -909,7 +911,7 @@ it("saves encrypted OAuth tokens and client information after restoring the call
   const resumed = await getAgentByName(env.WORKSPACE_AGENT, team);
   const connected = await browser(callback.href);
   expect(connected.status).toBe(200);
-  expect((await browser(callback.href)).status).toBe(400);
+  expect((await browser(callback.href)).status).toBe(200);
   const available = await resumed.mcpTools({ actor: member, text: "my Linear issues" });
   expect(available.tools.map(({ name }) => name)).toEqual(["list_issues"]);
   const raw = await runInDurableObject(resumed, async (_agent, state) =>
@@ -1558,8 +1560,7 @@ it("retries an aliased Slack connection in App Home and DMs the admin who saves 
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
-it("uses dynamic registration for a custom URL without an OAuth app", async () => {
-  const target = "https://dynamic.example.test/mcp";
+async function beginDynamicOAuth(target: string) {
   const pkce = mockOAuthMcp(target, []);
   const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
   const start = await stub.mcpCommand({
@@ -1568,11 +1569,97 @@ it("uses dynamic registration for a custom URL without an OAuth app", async () =
     action: { kind: "connect", target, private: false },
   });
   const callback = approve(await browser(connectUrl(start.text)), pkce);
+  const state = z.string().parse(callback.searchParams.get("state"));
+  const id = connectionId.parse(state.split(".")[1]);
+  return { callback, state, id, pkce, stub };
+}
+
+it("uses dynamic registration once and shows success again on a repeat callback", async () => {
+  const { callback, id, pkce, stub } = await beginDynamicOAuth("https://dynamic.example.test/mcp");
   expect(callback.pathname).toBe("/mcp/callback/T_MCP_OAUTH");
-  expect((await browser(callback.href)).status).toBe(200);
+  // Link checks before the real visit must not use up the state.
+  expect((await browser(callback.href, { method: "HEAD" })).status).toBe(204);
+  const prefetch = await browser(callback.href, { headers: { "sec-purpose": "prefetch" } });
+  expect(prefetch.status).toBe(204);
+  expect(pkce.exchanges).toBe(0);
+  const [first, repeat] = await Promise.all([browser(callback.href), browser(callback.href)]);
+  expect(first.status).toBe(200);
+  expect(repeat.status).toBe(200);
+  const connected = await first.text();
+  expect(connected).toContain("Return to Slack for the tool list.");
+  expect(await repeat.text()).toBe(connected);
+  expect(messages.filter(({ text }) => text.includes("dynamic is connected"))).toHaveLength(1);
   expect(pkce.registered).toBe(1);
-  const id = z.string().parse(callback.searchParams.get("state")?.split(".")[1]);
+  expect(pkce.exchanges).toBe(1);
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("distinguishes mismatched, expired, and missing OAuth state without exchanging a code", async () => {
+  const { callback, state, id, pkce, stub } = await beginDynamicOAuth(
+    "https://rejected.example.test/mcp",
+  );
+  const wrong = new URL(callback);
+  wrong.searchParams.set("state", `${state.startsWith("a") ? "b" : "a"}${state.slice(1)}`);
+  const mismatch = await browser(wrong.href);
+  expect(mismatch.status).toBe(400);
+  expect(await mismatch.text()).toContain("Reference: state_mismatch");
+
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    storage.sql.exec("UPDATE mcp_connections SET oauth_expires = 0 WHERE id = ?", id);
+  });
+  const expired = await browser(callback.href);
+  expect(expired.status).toBe(400);
+  expect(await expired.text()).toContain("Reference: state_expired");
+
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    new McpStore(storage).issueLink(id, null);
+  });
+  const missing = await browser(callback.href);
+  expect(missing.status).toBe(400);
+  expect(await missing.text()).toContain("Reference: no_pending_state");
+  expect(pkce.exchanges).toBe(0);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("shows the recorded failure on a repeat OAuth callback after a restart", async () => {
+  const { callback, state, stub, id } = await beginDynamicOAuth("https://failed.example.test/mcp");
+  const providerBody = "fixture-provider-response";
+  let exchanges = 0;
+  network.use(
+    http.post(`${issuer}/token`, () => {
+      exchanges++;
+      return HttpResponse.json(
+        { error: "invalid_grant", error_description: providerBody },
+        { status: 400 },
+      );
+    }),
+  );
+  const first = await browser(callback.href);
+  expect(first.status).toBe(400);
+  const failed = await first.text();
+  expect(failed).toContain("Connection failed");
+  expect(failed).toContain("Reference: authorization");
+  expect(failed).not.toContain(providerBody);
+  const initialExchanges = exchanges;
+  expect(initialExchanges).toBeGreaterThan(0);
+
+  await restart(stub);
+  const repeat = await browser(callback.href);
+  expect(repeat.status).toBe(400);
+  const repeated = await repeat.text();
+  expect(repeated).toContain("Connection failed");
+  expect(repeated).toMatch(/Reference: already_used:(authorization_failed|connect_failed)/);
+  expect(repeated).not.toContain(state);
+  expect(repeated).not.toContain("fixture-authorization-code");
+  expect(repeated).not.toContain(providerBody);
+  expect(exchanges).toBe(initialExchanges);
+
+  const resumed = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  await resumed.mcpCommand({ actor: admin, ...anchor, action: { kind: "reconnect", id } });
+  const stale = await browser(callback.href);
+  expect(stale.status).toBe(400);
+  expect(await stale.text()).toContain("Reference: no_pending_state");
+  await resumed.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
 it("signs in to Gmail with the pre-registered Google client and keeps it private", async () => {

@@ -45,6 +45,7 @@ import { z } from "zod";
 import type { RecordSetting } from "../workspace-audit.js";
 import {
   bearerForm,
+  callbackRejected,
   connectLinkExpired,
   connectedPage,
   failedPage,
@@ -1183,22 +1184,30 @@ export class WorkspaceMcp {
   callback(request: Request) {
     const url = new URL(request.url);
     const callback = mcpCallbackState(url);
-    if (
-      url.origin !== this.services.baseUrl ||
-      !callback ||
-      (callback.workspace !== undefined && callback.workspace !== this.services.workspace)
-    )
-      return connectLinkExpired();
+    const reject = (reason: string) => callbackRejected(this.services.logger, reason, callback?.id);
+    if (url.origin !== this.services.baseUrl) return reject("bad_host");
+    if (!callback) return reject("bad_state_format");
+    if (callback.workspace !== undefined && callback.workspace !== this.services.workspace)
+      return reject("workspace_mismatch");
     return this.withConnection(callback.id, async () => {
       const row = this.store.get(callback.id);
+      if (!row) return reject("unknown_connection");
+      if (row.auth !== "oauth") return reject("not_oauth");
       if (
-        row?.auth !== "oauth" ||
-        !["pending", "failed", "needs_auth"].includes(row.status) ||
         !this.belongs(row, row.org_id ?? undefined) ||
-        !(await this.orgMatches(row.org_id ?? undefined)) ||
-        !this.store.takeOAuthState(row.id, callback.state)
+        !(await this.orgMatches(row.org_id ?? undefined))
       )
-        return connectLinkExpired();
+        return reject("wrong_workspace_or_org");
+      const state = this.store.takeOAuthState(row.id, callback.state);
+      if (state.kind === "repeat") {
+        this.services.logger.info("mcp.callback.repeat", { connectionId: row.id });
+        if (state.status === "active") return this.toWeb(row, "connected") ?? connectedPage();
+        return (
+          this.toWeb(row, "failed") ??
+          failedPage(undefined, `already_used:${state.lastErrorCode ?? "unknown"}`)
+        );
+      }
+      if (state.kind !== "accepted") return reject(state.kind);
       let reason = "authorization";
       try {
         const authorized = await this.services.client.callback(row, request);
@@ -1221,7 +1230,7 @@ export class WorkspaceMcp {
       auth ? "authorization_failed" : "connect_failed",
     );
     this.services.logger.warn("mcp.connect.failed", { connectionId: row.id, auth, reason });
-    return this.toWeb(row, "failed") ?? failedPage();
+    return this.toWeb(row, "failed") ?? failedPage(undefined, reason);
   }
 
   private async registrationRefused(row: McpConnection) {

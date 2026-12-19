@@ -59,7 +59,7 @@ import {
   learnedFactSearch,
   learningChannelsChange,
 } from "./knowledge-runtime.js";
-import { connectLinkExpired } from "./mcp/browser.js";
+import { callbackRejected, connectLinkExpired } from "./mcp/browser.js";
 import { WorkspaceMcpClient } from "./mcp/client.js";
 import type { commandRequest } from "./mcp/commands.js";
 import { McpCrypto } from "./mcp/crypto.js";
@@ -555,7 +555,10 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   async mcpCallback(request: Request) {
-    return (await this.integrations?.callback(request)) ?? connectLinkExpired();
+    return (
+      (await this.integrations?.callback(request)) ??
+      callbackRejected(this.logger, "not_configured")
+    );
   }
 
   claimEvent(eventId: string, workspace: WorkspaceId): boolean {
