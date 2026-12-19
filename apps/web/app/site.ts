@@ -6,6 +6,8 @@ export const SECURITY_ADVISORY_URL = `${REPO_URL}/security/advisories/new`;
 export const SITE_URL = "https://hirecarl.com";
 
 // The company that operates hosted Carl, as named in the terms and privacy policy.
-export const COMPANY_NAME = "CHGROUP - FZCO";
+export const COMPANY_NAME = "CH Group International LLC";
 export const COMPANY_ADDRESS =
-  "Dubai Silicon Oasis, IFZA Business Park, Building A2, Nadd Hessa, PO Box 342001, Dubai, United Arab Emirates";
+  "30 N Gould St, Ste R, Sheridan, WY 82801, United States";
+// The company CH Group International LLC collects payments for, named in the terms.
+export const PAYMENTS_ON_BEHALF_OF = "CHGROUP - FZCO";
