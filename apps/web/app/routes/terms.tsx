@@ -4,6 +4,7 @@ import type { Route } from "./+types/terms.js";
 import {
   COMPANY_ADDRESS,
   COMPANY_NAME,
+  PAYMENTS_ON_BEHALF_OF,
   SITE_URL,
   SUPPORT_URL,
   REPO_URL,
@@ -84,7 +85,8 @@ export default function Terms() {
           monthly credits.
         </li>
         <li>
-          Payments go through Stripe. Prices are in US dollars and may not include taxes, which are
+          Payments go through Stripe and are collected by {COMPANY_NAME} on behalf of{" "}
+          {PAYMENTS_ON_BEHALF_OF}. Prices are in US dollars and may not include taxes, which are
           added where required.
         </li>
         <li>
