@@ -1,5 +1,14 @@
-import { formatLocal, formatUsd, microUsd } from "@carl/core";
-import { ChevronRight, Clock, MessageSquareText, Pause, Play, Plus, Repeat } from "lucide-react";
+import { formatLocal, formatUsd, microUsd, modelOptionValue } from "@carl/core";
+import {
+  ChevronRight,
+  Clock,
+  Cpu,
+  MessageSquareText,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+} from "lucide-react";
 import { schedulesAction, schedulesPage } from "../../src/dashboard-settings.js";
 import type { DashboardSchedule } from "../../src/connections-binding.js";
 import { servicesContext } from "../context.js";
@@ -112,6 +121,10 @@ function ScheduleCard({
           <li>
             <Clock size={15} aria-hidden="true" />
             {nextFireAt === null ? "No next run" : `Next ${formatLocal(nextFireAt, tz)}`}
+          </li>
+          <li>
+            <Cpu size={15} aria-hidden="true" />
+            {task.model ? modelOptionValue(task.model) : "Workspace default model"}
           </li>
         </ul>
         <SettingsForm team={team} className="row">

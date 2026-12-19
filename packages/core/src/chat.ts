@@ -25,6 +25,7 @@ export interface ReplyStream {
 }
 
 export type MemberRole = "admin" | "member" | "ineligible";
+export type MemberRoleLookup = MemberRole | "lookup_failed";
 
 export interface ChatFile {
   readonly filename: string;
@@ -36,7 +37,7 @@ export interface ChatPlatform {
   fetchThread(ref: ThreadRef, trigger?: InboundMessage): Promise<readonly ChatMessage[]>;
   setStatus(ref: ThreadRef, status: string): Promise<void>;
   openReplyStream(ref: ThreadRef, recipient: MemberId): Promise<ReplyStream>;
-  memberRole?(workspace: WorkspaceId, member: MemberId): Promise<MemberRole>;
+  memberRole?(workspace: WorkspaceId, member: MemberId): Promise<MemberRoleLookup>;
   postPrivateMessage?(
     ref: ThreadRef,
     member: MemberId,

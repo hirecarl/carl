@@ -104,6 +104,8 @@ Include links and assignees. Omit restricted details. Don't edit Linear.
 
 For a temporary digest, start with `@Carl every Monday at 9 am until Jan 31, use linear to post a Payments summary.` Carl uses your Slack time zone for the end date and shows it in the preview.
 
+To pick a model for the digest, use `@Carl every Monday at 9 am with claude-opus-5-5, use linear to post a Payments summary.` The model must be available in your workspace.
+
 Check the preview for the Linear connection, destination, next run and cost estimate. Carl uses your Slack profile time zone or UTC to schedule delivery. The report can still use a different time zone. Leave sensitive details out of the prompt. Destination members and workspace admins and owners can see part of it in the schedule list. If the preview is correct, reply `confirm` in the same thread within 30 minutes. Carl runs a charged test with reads and no external writes. Check the result with `@Carl schedule runs <id>`. [Carl schedule implementation](https://github.com/hirecarl/carl/blob/main/apps/agent/src/schedule-commands.ts) · [Carl scheduled tasks](https://github.com/hirecarl/carl/blob/main/apps/agent/README.md#scheduled-tasks)
 
 ## Roll out slowly enough to catch a bad count

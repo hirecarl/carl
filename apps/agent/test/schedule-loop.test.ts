@@ -1,7 +1,17 @@
 import { D1LedgerRepository } from "@carl/billing";
-import { memberId, microUsd, orgId, parseSchedule, taskId, workspaceId } from "@carl/core";
-import type { WorkspaceId } from "@carl/core";
+import {
+  estimateScheduledInput,
+  formatUsd,
+  memberId,
+  microUsd,
+  orgId,
+  parseSchedule,
+  taskId,
+  workspaceId,
+} from "@carl/core";
+import type { ModelKeyProvider, WorkspaceId } from "@carl/core";
 import { D1GitHubInstallations } from "@carl/github";
+import { quoteModelCost } from "@carl/metering";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
 import { FakeLanguageModel, seedActivePlan, signSlackRequest, slackMention } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
@@ -37,8 +47,11 @@ const parent = "1700000000.000001";
 const anchor = "1700000001.000002";
 const answer = "The invoice is ready.";
 const permalink = "https://example.slack.com/archives/C_SCHEDULE/p1700000000000001";
+const opus = { provider: "anthropic", id: "claude-opus-5-5" } as const;
+const haiku = { provider: "anthropic", id: "claude-haiku-5-5" } as const;
 let installations: D1SlackInstallations;
 let eventNumber = 0;
+let adminEnabled = true;
 /** The workspace self-host Slack's auth.test reports, for webhook installation checks. */
 let botTeam = "T_none";
 
@@ -56,6 +69,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   slackCalls.length = 0;
+  adminEnabled = true;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const { method } = params;
@@ -75,7 +89,7 @@ beforeEach(() => {
           ok: true,
           user: {
             tz: user === creator ? "Europe/London" : "Invalid/Zone",
-            is_admin: user === admin,
+            is_admin: user === admin && adminEnabled,
             is_owner: user === owner,
           },
         });
@@ -304,15 +318,16 @@ async function observeModel(name: string, ...script: StreamPart[][]) {
       }),
   });
   const stub = await getAgentByName(env.THREAD_AGENT, name);
+  const resolve = vi.fn<ModelKeyProvider["resolve"]>((_team, spec) =>
+    Promise.resolve({ model, spec }),
+  );
   const wire = vi.fn<typeof wireThread>((bindings, workspace) =>
-    wireThread(bindings, workspace, {
-      models: { resolve: (_team, spec) => Promise.resolve({ model, spec }) },
-    }),
+    wireThread(bindings, workspace, { models: { resolve } }),
   );
   await runInDurableObject(stub, (agent) => {
     Object.defineProperty(agent, "wireTask", { value: wire });
   });
-  return { model, wire };
+  return { model, resolve, wire };
 }
 
 function runRows(f: Fixture, run: ScheduleOccurrence) {
@@ -360,6 +375,351 @@ it("previews the exact prompt and only confirms the creator's draft in its own t
     /active · One time · .*Europe\/London · <#C_SCHEDULE> · Remind &lt;@U_CREATOR&gt;/,
   );
   expect(slackCalls.map(({ method }) => method)).not.toContain("conversations.replies");
+});
+
+it("quotes the pinned model and keeps using it after the workspace picks a cheaper default", async () => {
+  const f = await fixture("model-override");
+  const confirmation = await observeModel(
+    threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
+  );
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-fable-5-2",
+  });
+  const prompt = "Post a summary of open pull requests.";
+  await post(f.team, { text: `every Monday at 9 with ${opus.id} ${prompt}`, thread: parent });
+  const quote = (spec: typeof opus | typeof haiku) =>
+    formatUsd(
+      microUsd(
+        Math.ceil(
+          quoteModelCost(spec, {
+            inputTokensEstimate: estimateScheduledInput(prompt, creator),
+            maxOutputTokens: 32,
+          }) / 10_000,
+        ) * 10_000,
+      ),
+    );
+  expect(quote(opus)).not.toBe(quote(haiku));
+  expect(latestPost()).toContain(`Estimated cost up to ${quote(opus)} per run.`);
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  expect(confirmation.resolve).toHaveBeenCalledExactlyOnceWith(f.team, opus);
+  const [saved] = await f.list();
+  if (!saved?.timerId || saved.nextFireAt === null) throw new Error("Schedule is not armed");
+  expect(saved).toMatchObject({ model: opus, prompt });
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-haiku-5-5",
+  });
+  await post(f.team, { text: "schedules" });
+  expect(latestPost()).toContain("`anthropic:claude-opus-5-5`");
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    occurrence: saved.nextFireAt,
+  });
+  const firing = await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(job, { id: saved.timerId });
+  await deliver(job, "chosen-model");
+  expect(firing.resolve).toHaveBeenCalledExactlyOnceWith(f.team, opus);
+  const id = taskId.parse(`schedule:${saved.id}:${String(job.occurrence)}`);
+  const rows = (await f.ledger()).filter((entry) => "taskId" in entry && entry.taskId === id);
+  expect(rows).toMatchObject([
+    { kind: "reserve", modelSpec: opus },
+    { kind: "settle", modelSpec: opus },
+  ]);
+  if (env.DB)
+    await expect(
+      f.workspace.taskReceipt({ workspaceId: f.team, taskId: id }),
+    ).resolves.toMatchObject({ models: [opus] });
+});
+
+it("requires the draft author to confirm and checks their current role", async () => {
+  const f = await fixture("draft-model-role");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+  adminEnabled = false;
+  await post(f.team, { text: "confirm", thread: parent, user: admin });
+  expect(latestPost()).toContain("Ask a workspace admin to pin this model");
+  expect(await f.list()).toEqual([]);
+});
+
+it("checks an existing draft against the new default at confirmation", async () => {
+  const f = await fixture("draft-model-default");
+  await post(f.team, {
+    text: "every Monday at 9 with claude-sonnet-5-5 post an update",
+    thread: parent,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-sonnet-5-5`.");
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-haiku-5-5",
+  });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  expect(latestPost()).toContain("use the workspace default (anthropic:claude-haiku-5-5)");
+  expect(await f.list()).toEqual([]);
+});
+
+it("fires a timer while confirmation is waiting for the Slack role", async () => {
+  const f = await fixture("fire-during-role-lookup");
+  const saved = await approve(f, "every Monday at 9 post a summary");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+
+  const roleGate = new AbortController();
+  const waiting = new Promise<void>((resolve) => {
+    roleGate.signal.addEventListener(
+      "abort",
+      () => {
+        resolve();
+      },
+      { once: true },
+    );
+  });
+  const lookup = vi.fn(() => waiting);
+  network.use(
+    http.post("https://slack.com/api/users.info", async () => {
+      await lookup();
+      return HttpResponse.json({ ok: true, user: { id: admin, is_admin: true } });
+    }),
+  );
+  const confirmation = f.workspace.confirmScheduleDraft({
+    workspaceId: f.team,
+    orgId: saved.orgId ?? undefined,
+    channelId: channel,
+    threadTs: parent,
+    memberId: admin,
+  });
+  const occurrence = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  let fire: Promise<void> | undefined;
+  try {
+    await expect.poll(() => lookup.mock.calls.length).toBe(1);
+    fire = f.workspace.fireSchedule(occurrence, { id: saved.timerId });
+    await expect
+      .poll(() => f.queue.send.mock.calls[0]?.[0])
+      .toMatchObject({
+        kind: "schedule",
+        ...occurrence,
+      });
+  } finally {
+    roleGate.abort();
+    await Promise.all([confirmation, fire]);
+  }
+  await expect(confirmation).resolves.toMatchObject({ kind: "saved" });
+});
+
+it("clears the previous draft when a member's costlier replacement is refused", async () => {
+  const f = await fixture("refused-replacement");
+  await post(f.team, { text: "every Monday at 9 post a summary", thread: parent });
+  expect(latestPost()).toContain("Reply `confirm` in this thread to save it");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+  });
+  expect(latestPost()).toContain("Ask a workspace admin to pin this model");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+  expect(await f.list()).toEqual([]);
+});
+
+it("asks an admin to retry when Slack cannot verify their role at confirmation", async () => {
+  const f = await fixture("role-lookup-failed");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: admin,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  network.use(
+    http.post("https://slack.com/api/users.info", () =>
+      HttpResponse.json({ ok: false, error: "internal_error" }),
+    ),
+  );
+  await post(f.team, { text: "confirm", thread: parent, user: admin });
+  expect(latestPost()).toBe("Couldn't check your Slack role, try again.");
+  expect(await f.list()).toEqual([]);
+});
+
+it("lets a Slack owner pin a costlier model", async () => {
+  const f = await fixture("owner-model-pin");
+  await post(f.team, {
+    text: `every Monday at 9 with ${opus.id} post an update`,
+    thread: parent,
+    user: owner,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-opus-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent, user: owner });
+  expect(await f.list()).toMatchObject([{ creator: owner, model: opus }]);
+});
+
+async function enableOpenAi(f: Fixture) {
+  await f.workspace.saveModelKey({
+    workspaceId: f.team,
+    setBy: admin,
+    input: { provider: "openai", key: `sk-${"t".repeat(40)}` },
+  });
+  if (env.DB) await f.workspace.setAiMode({ workspaceId: f.team, setBy: admin, mode: "own" });
+}
+
+async function removeOpenAi(f: Fixture) {
+  if (env.DB) await f.workspace.setAiMode({ workspaceId: f.team, setBy: admin, mode: "credits" });
+  expect(
+    await f.workspace.removeModelKey({ workspaceId: f.team, removedBy: admin, provider: "openai" }),
+  ).toBe(true);
+}
+
+it("rejects confirmation if the draft's model key was removed", async () => {
+  const f = await fixture("draft-model-key-removed");
+  await enableOpenAi(f);
+  const text = "every Monday at 9 with model=openai:gpt-6.1-sol post an update";
+  const { resolve } = await observeModel(
+    threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
+  );
+  await post(f.team, { text, thread: parent });
+  expect(latestPost()).toContain("Uses model `openai:gpt-6.1-sol`.");
+  await removeOpenAi(f);
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const refusal = latestPost();
+  expect(refusal).toContain("That model isn't available in this workspace. Try one of these IDs:");
+  expect(await f.list()).toEqual([]);
+  expect(resolve).not.toHaveBeenCalled();
+  await post(f.team, { text, thread: parent });
+  expect(latestPost()).toBe(refusal);
+});
+
+it
+  .skipIf(!env.DB)
+  .each(["openrouter:anthropic/claude-opus-5.5", "openrouter:google/gemma-4-31b-it:free"])(
+  "refuses to pin %s on hosted credits in Slack",
+  async (model) => {
+    const f = await fixture(`unavailable-model-${model.endsWith(":free") ? "free" : "paid"}`);
+    await post(f.team, { text: `every Monday at 9, with model=${model}: post`, thread: parent });
+    expect(latestPost()).toContain(
+      "That model isn't available in this workspace. Try one of these IDs:",
+    );
+    await post(f.team, { text: "confirm", thread: parent });
+    expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+    expect(await f.list()).toEqual([]);
+  },
+);
+
+it("refuses conflicting model selections in the create_schedule tool", async () => {
+  const f = await fixture("conflicting-models");
+  const { model } = await observeModel(
+    threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
+    toolCall("create_schedule", {
+      request: `every Monday at 9 with ${opus.id} post a summary`,
+      model: haiku.id,
+    }),
+    reply(answer),
+  );
+  await post(f.team, { text: "Set up a weekly report", ts: parent });
+  expect(promptText(model, 1)).toContain("Choose one model for this schedule.");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+});
+
+it("refuses a costlier model in the create_schedule tool for a member", async () => {
+  const f = await fixture("tool-model-price");
+  const { model } = await observeModel(
+    confirmThread(f),
+    toolCall("create_schedule", {
+      request: "every Monday at 9 post a summary",
+      model: opus.id,
+    }),
+    reply(answer),
+  );
+  await post(f.team, { text: "Please set up a weekly summary using Opus.", thread: parent });
+  const result = promptText(model, 1);
+  expect(result).toContain("Ask a workspace admin to pin this model");
+  expect(result).toContain("anthropic:claude-sonnet-5-5");
+  await post(f.team, { text: "confirm", thread: parent });
+  expect(latestPost()).toContain("You don't have an open schedule draft in this thread.");
+});
+
+it.each([
+  ["every Monday at 9 with openai:gpt-6.1-sol post an update", "paused"],
+  ["remind me tomorrow at 9 with openai:gpt-6.1-sol to post an update", "done"],
+])("DMs the creator and leaves %s %s after model access is lost", async (text, status) => {
+  const f = await fixture(`model-key-removed-${status}`);
+  await enableOpenAi(f);
+  await observeModel(
+    threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
+  );
+  const saved = await approve(f, text, false);
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    occurrence: saved.nextFireAt,
+  });
+  await f.workspace.fireSchedule(job, { id: saved.timerId });
+  const nextTimer = (await f.list())[0]?.timerId;
+  if (status === "paused") expect(nextTimer).toBeTruthy();
+  await removeOpenAi(f);
+  const { resolve } = await observeSchedule(job, saved);
+  slackCalls.length = 0;
+  expect((await deliver(job, "removed-key")).explicitAcks).toEqual(["removed-key"]);
+  expect(resolve).not.toHaveBeenCalled();
+  const id = `schedule:${saved.id}:${String(job.occurrence)}`;
+  expect((await f.ledger()).some((entry) => "taskId" in entry && entry.taskId === id)).toBe(false);
+  expect(await f.list()).toMatchObject([{ status, timerId: null, nextFireAt: null }]);
+  if (nextTimer) expect(await readTimer(f, nextTimer)).toBeUndefined();
+  expect(await runRows(f, job)).toEqual([{ state: "failed", attempts: 1, anchor_ts: null }]);
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([creator]);
+  expect(slackPosts().map((body) => body.get("channel"))).toEqual(["D_PRIVATE"]);
+  expect(latestPost()).toContain("model `openai:gpt-6.1-sol` is unavailable");
+});
+
+it("migrates a draft and schedule without a model and uses the current default", async () => {
+  const f = await fixture("legacy-model");
+  await post(f.team, { text: "remind me tomorrow at 9 to check the build", ts: parent });
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec("UPDATE schedule_drafts SET payload = json_remove(payload, '$.model')");
+  });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  await runInDurableObject(f.workspace, async (agent, state) => {
+    state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN model");
+    await agent.onStart();
+  });
+  const [saved] = await f.list();
+  if (!saved?.timerId || saved.nextFireAt === null) throw new Error("Schedule is not armed");
+  expect(saved.model).toBeNull();
+  expect(
+    await f.workspace.setDefaultModel({
+      workspaceId: f.team,
+      setBy: admin,
+      value: "anthropic:claude-haiku-5-5",
+    }),
+  ).toBe(true);
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    occurrence: saved.nextFireAt,
+  });
+  const { resolve } = await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(job, { id: saved.timerId });
+  await deliver(job, "legacy-model");
+  expect(resolve).toHaveBeenCalledExactlyOnceWith(f.team, haiku);
 });
 
 it("accepts DMs, reports a UTC fallback, and drops cancelled and expired drafts", async () => {
@@ -1379,13 +1739,13 @@ async function githubFixture(name: string, installationId: number) {
         : HttpResponse.json({ id: installationId }),
     ),
   );
-  const { model, wire } = await observeModel(confirmThread(f));
+  const { model, resolve, wire } = await observeModel(confirmThread(f));
   wire.mockImplementation((bindings, workspace) =>
     wireThread({ ...bindings, ...githubBindings }, workspace, {
-      models: { resolve: (_team, spec) => Promise.resolve({ model, spec }) },
+      models: { resolve },
     }),
   );
-  return { ...f, model, org };
+  return { ...f, model, resolve, org };
 }
 
 type GitHubFixture = Awaited<ReturnType<typeof githubFixture>>;
@@ -1550,10 +1910,14 @@ it("checks GitHub repo access and skips the test after confirming", async () => 
 
 it("authenticates GitHub deliveries, deduplicates and runs with a trimmed, untrusted event", async () => {
   const f = await githubFixture("github-run", githubInstallation);
-  const saved = await saveGitHubSchedule(
-    f,
-    "on github issue opened in Acme/API label bug: summarize",
-  );
+  await post(f.team, {
+    text: `on github issue opened in acme/api label "bug" with ${haiku.id}: summarize`,
+    thread: parent,
+  });
+  expect(latestPost()).toContain("Uses model `anthropic:claude-haiku-5-5`.");
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const [saved] = await f.list();
+  if (!saved) throw new Error("GitHub schedule was not saved");
   const deliveryId = crypto.randomUUID();
   expect(await postGitHub({ secret: "" })).toBe(404);
   expect(await postGitHub({ signature: null })).toBe(401);
@@ -1588,6 +1952,7 @@ it("authenticates GitHub deliveries, deduplicates and runs with a trimmed, untru
     );
   expect(await rows()).toEqual([{ trigger: "github", github_delivery: deliveryId, payload }]);
   await deliver(job, "github");
+  expect(f.resolve).toHaveBeenCalledExactlyOnceWith(f.team, haiku);
   const user = f.model.doStreamCalls[0]?.prompt.filter(({ role }) => role === "user");
   expect(user?.[1]).toMatchObject({
     content: [

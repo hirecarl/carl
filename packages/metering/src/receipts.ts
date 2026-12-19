@@ -1,5 +1,5 @@
-import { microUsd } from "@carl/core";
-import type { LedgerEntry, MicroUsd, SpendKind, TaskReceipt } from "@carl/core";
+import { microUsd, modelOptionValue } from "@carl/core";
+import type { LedgerEntry, MicroUsd, ModelSpec, SpendKind, TaskReceipt } from "@carl/core";
 import { applyFee } from "./cost.js";
 
 /**
@@ -29,6 +29,7 @@ export function buildReceipt(
   const charged = new Map<SpendKind, number>();
   const holds = new Map<SpendKind, number[]>();
   const open = new Set<string>();
+  const models = new Map<string, ModelSpec>();
   let latest: { taskId: TaskReceipt["taskId"]; at: number } | undefined;
   let tokens: { input: number; output: number } | undefined;
   for (const entry of entries) {
@@ -39,6 +40,7 @@ export function buildReceipt(
       holds.set(entry.spendKind, [...(holds.get(entry.spendKind) ?? []), entry.amount]);
     } else if (entry.kind === "settle") {
       charged.set(entry.spendKind, (charged.get(entry.spendKind) ?? 0) + entry.amount);
+      if (entry.modelSpec) models.set(modelOptionValue(entry.modelSpec), entry.modelSpec);
       if (entry.tokens) {
         tokens = {
           input: (tokens?.input ?? 0) + entry.tokens.input,
@@ -64,6 +66,7 @@ export function buildReceipt(
     ownKey: modelHolds.length > 0 && modelHolds.every((amount) => amount === 0),
     usedSandbox: holds.has("sandbox"),
     model: cost("model"),
+    ...(models.size > 0 && { models: [...models.values()] }),
     sandbox: cost("sandbox"),
     tools: cost("tool"),
     fee: microUsd(total - costTotal),

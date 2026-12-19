@@ -262,8 +262,8 @@ async function fixture(name: string, visibility: "workspace" | "private" = "work
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-async function approve(f: Fixture) {
-  await f.post(request);
+async function approve(f: Fixture, draft = request) {
+  await f.post(draft);
   // The test run after confirm answers without tools.
   await wireModel(confirmThread(f), textModel("Test digest"));
   expect(await f.post("confirm")).toContain("Saved schedule");
@@ -436,6 +436,82 @@ it("links a scheduled approval to the card in the creator's DM", async () => {
       [channel, anchor],
     ]),
   );
+});
+
+it("pauses on approval when the pinned model is unavailable, before calling the tool or model", async () => {
+  const f = await fixture("approval-model-unavailable");
+  const call = mockLinear();
+  await f.workspace.saveModelKey({
+    workspaceId: f.team,
+    setBy: creator,
+    input: { provider: "openai", key: `sk-${"t".repeat(40)}` },
+  });
+  if (env.DB) await f.workspace.setAiMode({ workspaceId: f.team, setBy: creator, mode: "own" });
+  const job = await approve(
+    f,
+    "every Monday at 9 with openai:gpt-6.1-sol post a digest of last week's Linear issues",
+  );
+  const model = new FakeLanguageModel({
+    doStream: () =>
+      Promise.resolve({
+        stream: simulateReadableStream<StreamPart>({
+          chunks: step("write", "call_tool", {
+            name: `${connectionId}/${writeTool}`,
+            arguments: {},
+          }),
+        }),
+      }),
+  });
+  const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
+  await wireModel(name, model);
+  await deliver(job);
+  expect(model.doStreamCalls).toHaveLength(1);
+  const thread = await getAgentByName(env.THREAD_AGENT, name);
+  const approval = await runInDurableObject(thread, (_agent, state) =>
+    state.storage.sql
+      .exec<{ id: string }>("SELECT id FROM approvals WHERE status = 'pending'")
+      .one(),
+  );
+  const [active] = await f.list();
+  const timerId = active?.timerId;
+  if (!timerId) throw new Error("Schedule did not arm its next timer");
+  if (env.DB) await f.workspace.setAiMode({ workspaceId: f.team, setBy: creator, mode: "credits" });
+  expect(
+    await f.workspace.removeModelKey({
+      workspaceId: f.team,
+      removedBy: creator,
+      provider: "openai",
+    }),
+  ).toBe(true);
+  const before = await f.ledger();
+  await thread.decideApproval({
+    kind: "approval",
+    approvalId: approval.id,
+    workspaceId: f.team,
+    thread: name,
+    memberId: creator,
+    decision: "approve",
+    cardChannel: dm,
+    cardTs: anchor,
+  });
+  expect(call).not.toHaveBeenCalled();
+  expect(model.doStreamCalls).toHaveLength(1);
+  expect(await f.ledger()).toEqual(before);
+  expect(await f.list()).toMatchObject([{ status: "paused", timerId: null, nextFireAt: null }]);
+  await expect(
+    runInDurableObject(f.workspace, (agent) => agent.getScheduleById(timerId)),
+  ).resolves.toBeUndefined();
+  expect(
+    slackCalls.some(({ method, body }) => {
+      const text = body.get("text");
+      return (
+        method === "chat.postMessage" &&
+        body.get("channel") === dm &&
+        typeof text === "string" &&
+        text.includes("model `openai:gpt-6.1-sol` is unavailable")
+      );
+    }),
+  ).toBe(true);
 });
 
 it("test-runs a new schedule with preset reads only and posts no approval card", async () => {

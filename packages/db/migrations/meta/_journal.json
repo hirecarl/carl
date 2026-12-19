@@ -127,6 +127,13 @@
       "when": 1796877835822,
       "tag": "0017_drop_org_ai_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797584118884,
+      "tag": "0018_ledger_model",
+      "breakpoints": true
     }
   ]
 }

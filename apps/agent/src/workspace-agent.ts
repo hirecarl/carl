@@ -18,6 +18,7 @@ import {
   mcpOwnApp,
   memberId,
   microUsd,
+  modelSpec,
   oauthClientsFor,
   presetNotSetUp,
   orgId,
@@ -163,6 +164,7 @@ const spendRequest = z.object({
   taskId,
   kind: z.enum(["model", "sandbox", "tool"]),
   maxCost: z.int().nonnegative().transform(microUsd),
+  modelSpec: modelSpec.optional(),
 });
 const eventIdentifier = z.string().min(1);
 const expectedOrgId = orgId.optional();
@@ -234,6 +236,11 @@ export class WorkspaceAgent extends Agent<Env> {
   override async onStart() {
     const account = workspaceId.parse(this.name);
     const { config, logger } = this;
+    const mode = modeServices(this.env, config);
+    const chat = new SlackChatPlatform(
+      { botToken: async (workspace) => (await mode.credentials(workspace)).token },
+      logger,
+    );
     const memory = new WorkspaceMemory(this.sql.bind(this));
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
@@ -241,6 +248,13 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      modelPolicy: async (member) => {
+        const role = await chat.memberRole(account, member);
+        if (role === "lookup_failed") return { role };
+        const { choices, model } = await this.threadModel(account);
+        const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
+        return { role, choices, defaultModel };
+      },
       arm: async (payload) =>
         (
           await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
@@ -253,12 +267,7 @@ export class WorkspaceAgent extends Agent<Env> {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
       },
     });
-    const mode = modeServices(this.env, config);
     const currentOrg = async () => (await mode.credentials(account)).orgId;
-    const chat = new SlackChatPlatform(
-      { botToken: async (workspace) => (await mode.credentials(workspace)).token },
-      logger,
-    );
     const ledger = new WorkspaceLedger(account, this.sql.bind(this));
     const limits = new WorkspaceLimits(this.sql.bind(this), mode.defaultMemberLimit);
     const limitFor = (member: MemberId) => limits.memberLimit(member);
@@ -626,21 +635,24 @@ export class WorkspaceAgent extends Agent<Env> {
   dashboardSchedules(scope: Omit<ScheduleList, "channelId">) {
     const parsed = scheduleList.parse({ ...scope, channelId: undefined });
     const store = this.schedulesFor(parsed.workspaceId);
-    return store.list(parsed).map(({ id, creator, prompt, rule, tz, status, nextFireAt }) => {
-      const own = creator === parsed.memberId;
-      return {
-        id,
-        prompt: own ? prompt : shortSchedulePrompt(prompt),
-        schedule: describeSchedule(rule),
-        tz,
-        status,
-        nextFireAt,
-        runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
-          ...run,
-          permalink: own ? permalink : null,
-        })),
-      };
-    });
+    return store
+      .list(parsed)
+      .map(({ id, creator, prompt, rule, tz, status, nextFireAt, model }) => {
+        const own = creator === parsed.memberId;
+        return {
+          id,
+          prompt: own ? prompt : shortSchedulePrompt(prompt),
+          schedule: describeSchedule(rule),
+          tz,
+          status,
+          nextFireAt,
+          model,
+          runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
+            ...run,
+            permalink: own ? permalink : null,
+          })),
+        };
+      });
   }
 
   recordActivity(raw: ActivityChange) {

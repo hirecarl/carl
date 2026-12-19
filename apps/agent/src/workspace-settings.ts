@@ -1,4 +1,4 @@
-import { WORKSPACE_INSTRUCTIONS_LIMIT, memberId } from "@carl/core";
+import { WORKSPACE_INSTRUCTIONS_LIMIT, memberId, modelSpec } from "@carl/core";
 import type { MemberId, ModelSpec } from "@carl/core";
 import type { KeyProvider } from "@carl/slack";
 import type { Agent } from "agents";
@@ -22,11 +22,6 @@ export const modelKeyInput = z
     path: ["key"],
     error: "That doesn't look like a key for this provider.",
   });
-
-const modelSpec = z.object({
-  provider: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter"]),
-  id: z.string().min(1).max(200),
-});
 
 /** Saved trimmed; an empty value removes the instructions. */
 export const workspaceInstructionsInput = z

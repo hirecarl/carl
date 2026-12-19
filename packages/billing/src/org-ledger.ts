@@ -1,4 +1,12 @@
-import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
+import {
+  ValidationError,
+  auditRow,
+  memberId,
+  microUsd,
+  modelSpec,
+  reservationId,
+  taskId,
+} from "@carl/core";
 import type { MicroUsd, OrgId, TaskReceipt } from "@carl/core";
 import { createDb, ledgerEntries } from "@carl/db";
 import { buildReceipt } from "@carl/metering";
@@ -29,6 +37,7 @@ const rows = z.array(
     spendKind: z.enum(["model", "sandbox", "tool"]).nullable(),
     idempotencyKey: z.string(),
     priceTableVersion: z.string().nullable(),
+    modelSpec: modelSpec.nullable(),
     inputTokens: z.int().nonnegative().nullable(),
     outputTokens: z.int().nonnegative().nullable(),
   }),
@@ -45,6 +54,7 @@ const selection = {
   spendKind: ledgerEntries.spendKind,
   idempotencyKey: ledgerEntries.idempotencyKey,
   priceTableVersion: ledgerEntries.priceTableVersion,
+  modelSpec: ledgerEntries.modelSpec,
   inputTokens: ledgerEntries.inputTokens,
   outputTokens: ledgerEntries.outputTokens,
 };
@@ -185,14 +195,18 @@ const taskEntry = z
     taskId,
     spendKind: z.enum(["model", "sandbox", "tool"]),
     priceTableVersion: z.string(),
+    modelSpec: modelSpec.nullable(),
     inputTokens: z.number().nullable(),
     outputTokens: z.number().nullable(),
   })
-  .transform(({ inputTokens, outputTokens, ...entry }) =>
-    inputTokens === null || outputTokens === null
-      ? entry
-      : { ...entry, tokens: { input: inputTokens, output: outputTokens } },
-  );
+  .transform(({ inputTokens, outputTokens, modelSpec: spec, ...entry }) => ({
+    ...entry,
+    ...(spec && { modelSpec: spec }),
+    ...(inputTokens !== null &&
+      outputTokens !== null && {
+        tokens: { input: inputTokens, output: outputTokens },
+      }),
+  }));
 
 /**
  * One page of an organization's usage: a receipt per task (the same one customers get in

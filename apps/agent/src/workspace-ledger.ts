@@ -1,4 +1,12 @@
-import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
+import {
+  ValidationError,
+  auditRow,
+  memberId,
+  microUsd,
+  modelSpec,
+  reservationId,
+  taskId,
+} from "@carl/core";
 import type {
   Ledger,
   LedgerAccount,
@@ -22,6 +30,11 @@ const ledgerRow = z.object({
   priceTableVersion: z.string().min(1),
   createdAt: z.int().nonnegative(),
 });
+const usageRow = ledgerRow
+  .extend({ modelSpec: z.string().nullable() })
+  .transform(({ modelSpec: value, ...entry }) =>
+    value === null ? entry : { ...entry, modelSpec: modelSpec.parse(JSON.parse(value)) },
+  );
 
 export class WorkspaceLedger implements Ledger {
   constructor(
@@ -37,15 +50,21 @@ export class WorkspaceLedger implements Ledger {
       task_id TEXT NOT NULL,
       spend_kind TEXT NOT NULL,
       price_table_version TEXT NOT NULL,
+      model_spec TEXT,
       created_at INTEGER NOT NULL
     )`;
     sql`CREATE INDEX IF NOT EXISTS ledger_reservation ON ledger_entries (reservation_id)`;
     sql`CREATE INDEX IF NOT EXISTS ledger_created_at ON ledger_entries (created_at)`;
+    if (!sql`PRAGMA table_info(ledger_entries)`.some(({ name }) => name === "model_spec")) {
+      sql`DROP VIEW IF EXISTS ledger_rows`;
+      sql`ALTER TABLE ledger_entries ADD COLUMN model_spec TEXT`;
+    }
     sql`CREATE INDEX IF NOT EXISTS ledger_member_task ON ledger_entries (member_id, task_id)`;
     sql`CREATE VIEW IF NOT EXISTS ledger_rows AS SELECT rowid AS id,
       idempotency_key AS idempotencyKey, kind, amount_micro_usd AS amount,
       reservation_id AS reservationId, member_id AS memberId, task_id AS taskId,
-      spend_kind AS spendKind, price_table_version AS priceTableVersion, created_at AS createdAt
+      spend_kind AS spendKind, price_table_version AS priceTableVersion, created_at AS createdAt,
+      model_spec AS modelSpec
       FROM ledger_entries`;
     sql`CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger_entries
       BEGIN SELECT RAISE(ABORT, 'ledger entries are append only'); END`;
@@ -60,10 +79,11 @@ export class WorkspaceLedger implements Ledger {
     }
     this.sql`INSERT INTO ledger_entries (
       idempotency_key, kind, amount_micro_usd, reservation_id, member_id, task_id, spend_kind,
-      price_table_version, created_at
+      price_table_version, created_at, model_spec
     ) VALUES (
       ${entry.idempotencyKey}, ${entry.kind}, ${entry.amount}, ${entry.reservationId},
-      ${entry.memberId}, ${entry.taskId}, ${entry.spendKind}, ${entry.priceTableVersion}, ${entry.createdAt}
+      ${entry.memberId}, ${entry.taskId}, ${entry.spendKind}, ${entry.priceTableVersion}, ${entry.createdAt},
+      ${entry.modelSpec ? JSON.stringify(entry.modelSpec) : null}
     ) ON CONFLICT (idempotency_key) DO NOTHING`;
     return Promise.resolve();
   }
@@ -79,7 +99,7 @@ export class WorkspaceLedger implements Ledger {
           WHERE createdAt >= ${from} AND createdAt < ${until} ORDER BY id`
         : this.sql`SELECT * FROM ledger_rows WHERE reservationId = ${filter.reservationId}
           AND createdAt >= ${from} AND createdAt < ${until} ORDER BY id`;
-    return Promise.resolve(ledgerRow.array().parse(rows));
+    return Promise.resolve(usageRow.array().parse(rows));
   }
 
   balance(account: LedgerAccount) {

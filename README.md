@@ -100,6 +100,8 @@ Carl reads your Linear workspace and replies with a text summary in the thread.
 
 Reply `confirm` in the thread to create it. Scheduled tasks can also read your connected tools, for reports built from live data.
 
+To choose a model for this schedule, use `@Carl every Monday at 9 with claude-opus-5-5 post a summary`. The model must be available in your workspace's model settings.
+
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
 
 **4. Notes to action items.** Needs no integrations.

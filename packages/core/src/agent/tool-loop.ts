@@ -66,6 +66,7 @@ export async function runToolLoop<Result>(
       taskId: id,
       kind: "model",
       maxCost,
+      modelSpec: spec,
     });
     const invocation = new StoppedSpend(spec, inputTokensEstimate, stoppedUsage);
     const stepAbort = new AbortController();

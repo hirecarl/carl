@@ -1120,6 +1120,14 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
   await expect(api().taskDefaults(caller)).resolves.toMatchObject({ memberChannels: undefined });
   if (!("cost" in defaults)) throw new Error("Expected defaults");
   expect(defaults.cost).toBeGreaterThan(0);
+  const opus = { provider: "anthropic", id: "claude-opus-5-5" };
+  expect(defaults.models.map(({ spec }) => spec.id)).toEqual([
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+  ]);
+  const adminDefaults = await api().taskDefaults({ ...caller, memberId: installer });
+  if (!("models" in adminDefaults)) throw new Error("Expected admin defaults");
+  expect(adminDefaults.models.find(({ spec }) => spec.id === opus.id)?.cost).toBeGreaterThan(0);
 
   const first = await create();
   if (!("created" in first)) throw new Error("Expected a task");
@@ -1132,6 +1140,7 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
         schedule: "Every Monday and Friday at 09:00",
         tz: "Africa/Lagos",
         status: "active",
+        model: null,
       },
     ],
   });
@@ -1141,6 +1150,25 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
     channelId: "D_INSTALLER",
     threadTs: null,
   });
+  const selected = { model: "anthropic:claude-opus-5-5" };
+  await expect(create({ ...selected, isAdmin: true }, { isAdmin: true })).resolves.toEqual({
+    notice:
+      "Ask a workspace admin to pin this model, use the workspace default (anthropic:claude-sonnet-5-5), or pick a cheaper model.",
+  });
+  for (const id of ["claude-haiku-5-5", "claude-sonnet-5-5"])
+    await expect(create({ model: `anthropic:${id}` })).resolves.toHaveProperty("created");
+
+  const asAdmin = { memberId: installer };
+  const withModel = await create(selected, asAdmin);
+  expect(withModel).toHaveProperty("created");
+  expect(withModel).not.toEqual(first);
+  await expect(create(selected, asAdmin)).resolves.toEqual(withModel);
+  const listed = await api().schedules({ ...caller, ...asAdmin });
+  if (!("schedules" in listed)) throw new Error("Expected schedules");
+  expect(listed.schedules.map(({ model }) => model)).toContainEqual(opus);
+  const unavailable = await create({ model: "openai:gpt-6.1-sol" });
+  if (!("notice" in unavailable)) throw new Error("Expected an unavailable model notice");
+  expect(unavailable.notice).toContain("That model isn't available");
 
   const wrongChannel = { notice: "Choose a public channel that you and Carl are both in." };
   joined = ["CIN", "CPRIVATE", "COLD", "CNOTTHEIRS"];
@@ -1166,6 +1194,14 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
   await expect(create({}, { orgId: "someone-else" })).resolves.toEqual(refused);
   await expect(api().taskDefaults({ ...caller, memberId: "U_GUEST" })).resolves.toEqual({
     role: "ineligible",
+  });
+  network.use(
+    http.post("https://slack.com/api/users.info", () =>
+      HttpResponse.json({ ok: false, error: "internal_error" }),
+    ),
+  );
+  await expect(create(selected, asAdmin)).resolves.toEqual({
+    notice: "Couldn't check your Slack role, try again.",
   });
 });
 

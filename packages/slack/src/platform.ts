@@ -8,7 +8,7 @@ import type {
   Logger,
   MemberId,
   MemberProfiles,
-  MemberRole,
+  MemberRoleLookup,
   ThreadRef,
   WorkspaceId,
 } from "@carl/core";
@@ -292,7 +292,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     }
   }
 
-  async memberRole(workspace: WorkspaceId, member: MemberId): Promise<MemberRole> {
+  async memberRole(workspace: WorkspaceId, member: MemberId): Promise<MemberRoleLookup> {
     try {
       const client = await this.client(workspace);
       const { user } = await slackCall(
@@ -313,7 +313,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
         workspaceId: workspace,
         slack_code: slackErrorCode(error),
       });
-      return "ineligible";
+      return "lookup_failed";
     }
   }
 

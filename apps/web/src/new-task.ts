@@ -74,6 +74,7 @@ export async function newTaskPage(request: Request, web: Services, id: string) {
     connections: usable(task, listed.connections),
     tz: defaults.tz,
     cost: defaults.cost,
+    models: defaults.models,
     channels: channels &&
       theirs && {
         ...channels,
@@ -92,6 +93,7 @@ const form = z
     repeat: days,
     time: z.string().regex(/^\d{2}:\d{2}$/),
     connection: z.union([connectionId, z.literal("").transform(() => null)]),
+    model: z.string().max(250).optional(),
   })
   .and(
     z.discriminatedUnion("to", [
@@ -106,7 +108,7 @@ export async function newTaskAction(request: Request, web: Services) {
   const fields = form.safeParse(input);
   if (!fields.success)
     return { notice: "Fill in what Carl should do, when, and where to post it." };
-  const { team, prompt, repeat, time, connection } = fields.data;
+  const { team, prompt, repeat, time, connection, model } = fields.data;
   const scope = await dashboardCaller(request, web, team);
   if (scope instanceof Response) return scope;
   const { caller } = scope;
@@ -114,7 +116,14 @@ export async function newTaskAction(request: Request, web: Services) {
   if (!binding) return { notice: dashboardUnavailable };
   if (!caller) return { notice: fullMemberRequired };
   const channelId = fields.data.to === "channel" ? fields.data.channel : undefined;
-  const task = { prompt, days: repeat, time, channelId, connectionId: connection };
+  const task = {
+    prompt,
+    days: repeat,
+    time,
+    channelId,
+    connectionId: connection,
+    ...(model && { model }),
+  };
   const result = await agentData(() => binding.createSchedule({ ...caller, task }));
   if (!result) return { notice: dashboardUnavailable };
   if ("notice" in result) return { notice: plainText(result.notice) };

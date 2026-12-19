@@ -26,6 +26,7 @@ export function newReservation(
     spendKind: request.kind,
     amount: request.maxCost,
     priceTableVersion: PRICE_TABLE_VERSION,
+    ...(request.modelSpec && { modelSpec: request.modelSpec }),
     createdAt,
   };
   return { reservation, entry };

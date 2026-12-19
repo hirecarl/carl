@@ -24,7 +24,8 @@ export { instructionsModal, instructionsPreview } from "./home/instructions.js";
 export { providerKeySavedNotice } from "./home/keys.js";
 export { MAX_HOME_FACTS, memoryPreview } from "./home/memory.js";
 export { MAX_HOME_RECEIPTS } from "./home/receipts.js";
-export { modelName, modelOptionValue } from "./home/model.js";
+export { modelName } from "./home/model.js";
+export { modelOptionValue } from "@carl/core";
 export type {
   AutoTopUpHome,
   HomeState,
