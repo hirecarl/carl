@@ -2,6 +2,7 @@ import {
   connectionId,
   encodeBase64Url,
   inboundMessage,
+  mcpPresets,
   memberId,
   taskId,
   workspaceId,
@@ -803,10 +804,20 @@ it("rejects disabled and private grants, reconnects an expired grant, and remove
 const issuer = "https://issuer.example.test";
 
 /** An OAuth server with dynamic registration and PKCE in front of a fixture MCP server. */
-function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: readonly string[]) {
+function mockOAuthMcp(
+  url: string,
+  offered: readonly FixtureTool[],
+  scopes?: readonly string[],
+  metadataDocuments = false,
+) {
   const { origin, pathname } = new URL(url);
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
-  const pkce = { challenge: null as string | null, registered: 0, exchanges: 0 };
+  const pkce = {
+    challenge: null as string | null,
+    clientId: null as string | null,
+    registered: 0,
+    exchanges: 0,
+  };
   network.use(
     http.get(resource, () =>
       HttpResponse.json({
@@ -825,6 +836,7 @@ function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: rea
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
+        ...(metadataDocuments && { client_id_metadata_document_supported: true }),
       }),
     ),
     http.post(`${issuer}/register`, async ({ request }) => {
@@ -870,12 +882,13 @@ function mockOAuthMcp(url: string, offered: readonly FixtureTool[], scopes?: rea
 }
 
 /** Follows the OAuth redirect from a connect page and returns the approved callback URL. */
-function approve(begin: Response, pkce: { challenge: string | null }) {
+function approve(begin: Response, pkce: { challenge: string | null; clientId?: string | null }) {
   expect(begin.status).toBe(302);
   const authorize = new URL(z.url().parse(begin.headers.get("location")));
   expect(authorize.origin).toBe(issuer);
   expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
   pkce.challenge = authorize.searchParams.get("code_challenge");
+  pkce.clientId = authorize.searchParams.get("client_id");
   const callback = new URL(z.url().parse(authorize.searchParams.get("redirect_uri")));
   callback.searchParams.set("state", z.string().parse(authorize.searchParams.get("state")));
   callback.searchParams.set("code", "fixture-authorization-code");
@@ -1638,7 +1651,7 @@ it("shows the recorded failure on a repeat OAuth callback after a restart", asyn
   expect(first.status).toBe(400);
   const failed = await first.text();
   expect(failed).toContain("Connection failed");
-  expect(failed).toContain("Reference: authorization");
+  expect(failed).toContain("Reference: authorization:invalid_grant");
   expect(failed).not.toContain(providerBody);
   const initialExchanges = exchanges;
   expect(initialExchanges).toBeGreaterThan(0);
@@ -1660,6 +1673,73 @@ it("shows the recorded failure on a repeat OAuth callback after a restart", asyn
   expect(stale.status).toBe(400);
   expect(await stale.text()).toContain("Reference: no_pending_state");
   await resumed.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("uses a client metadata document where the server supports one", async () => {
+  const target = "https://documents.example.test/mcp";
+  const pkce = mockOAuthMcp(target, [], undefined, true);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target, private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect(pkce.clientId).toBe(`${root}/mcp/client/T_MCP_OAUTH`);
+  expect(pkce.registered).toBe(0);
+  expect((await browser(callback.href)).status).toBe(200);
+  const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
+it("registers a client for Apollo even though it advertises client metadata documents", async () => {
+  const apollo = mcpPresets["apollo-io"].url;
+  const pkce = mockOAuthMcp(apollo, [], undefined, true);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target: "apollo-io", private: true },
+  });
+  const link = connectUrl(start.text);
+  const callback = approve(await browser(link), pkce);
+  expect(pkce.registered).toBe(1);
+  expect(pkce.clientId).toBe("oauth-fixture");
+  expect((await browser(callback.href)).status).toBe(200);
+  expect(pkce.exchanges).toBe(1);
+  const connected = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id: connected } });
+});
+
+it("drops a saved metadata document ID when Apollo signs in again", async () => {
+  const preset = mcpPresets["apollo-io"] as { registerClient?: true };
+  const pkce = mockOAuthMcp(mcpPresets["apollo-io"].url, [], undefined, true);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  // A connection that started before Apollo switched to registration.
+  delete preset.registerClient;
+  let first: URL;
+  try {
+    const start = await stub.mcpCommand({
+      actor: admin,
+      ...anchor,
+      action: { kind: "connect", target: "apollo-io", private: true },
+    });
+    first = approve(await browser(connectUrl(start.text)), pkce);
+  } finally {
+    preset.registerClient = true;
+  }
+  expect(pkce.clientId).toBe(`${root}/mcp/client/T_MCP_OAUTH`);
+  const id = connectionId.parse(first.searchParams.get("state")?.split(".")[1]);
+  const again = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "reconnect", id },
+  });
+  const callback = approve(await browser(connectUrl(again.text)), pkce);
+  expect(pkce.registered).toBe(1);
+  expect(pkce.clientId).toBe("oauth-fixture");
+  expect((await browser(callback.href)).status).toBe(200);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
 it("signs in to Gmail with the pre-registered Google client and keeps it private", async () => {

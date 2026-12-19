@@ -352,12 +352,13 @@ export class WorkspaceMcp {
   }
 
   /** The web app's Connections page with an outcome, for connections started there. */
-  private toWeb(row: McpConnection, outcome: "connected" | "failed") {
+  private toWeb(row: McpConnection, outcome: "connected" | "failed", reference?: string) {
     const { webUrl } = this.services;
     if (row.origin_channel !== webOrigin || !webUrl) return undefined;
     const url = new URL("/app/connections", webUrl);
     url.searchParams.set("team", row.workspace_id);
     url.searchParams.set(outcome, row.id);
+    if (reference) url.searchParams.set("reference", reference);
     return new Response(null, {
       status: 302,
       headers: {
@@ -1202,16 +1203,15 @@ export class WorkspaceMcp {
       if (state.kind === "repeat") {
         this.services.logger.info("mcp.callback.repeat", { connectionId: row.id });
         if (state.status === "active") return this.toWeb(row, "connected") ?? connectedPage();
-        return (
-          this.toWeb(row, "failed") ??
-          failedPage(undefined, `already_used:${state.lastErrorCode ?? "unknown"}`)
-        );
+        const reference = `already_used:${state.lastErrorCode ?? "unknown"}`;
+        return this.toWeb(row, "failed", reference) ?? failedPage(undefined, reference);
       }
       if (state.kind !== "accepted") return reject(state.kind);
       let reason = "authorization";
       try {
-        const authorized = await this.services.client.callback(row, request);
-        const ready = authorized ? await this.services.client.ready(row) : undefined;
+        const signIn = await this.services.client.callback(row, request);
+        if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
+        const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
         if (ready?.state === "ready") return await this.connected(row, true);
         if (ready && "phase" in ready) reason = ready.phase;
       } catch (error) {
@@ -1230,7 +1230,7 @@ export class WorkspaceMcp {
       auth ? "authorization_failed" : "connect_failed",
     );
     this.services.logger.warn("mcp.connect.failed", { connectionId: row.id, auth, reason });
-    return this.toWeb(row, "failed") ?? failedPage(undefined, reason);
+    return this.toWeb(row, "failed", reason) ?? failedPage(undefined, reason);
   }
 
   private async registrationRefused(row: McpConnection) {

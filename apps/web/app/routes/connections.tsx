@@ -39,6 +39,7 @@ export function shouldRevalidate({
   const outcome = new URLSearchParams(currentUrl.search);
   outcome.delete("connected");
   outcome.delete("failed");
+  outcome.delete("reference");
   const clearedParams =
     !formMethod &&
     currentUrl.pathname === nextUrl.pathname &&
@@ -300,7 +301,12 @@ export default function Connections({ loaderData: data, actionData }: Route.Comp
       {data.connected && (
         <Notice>{data.connected} is connected. Carl sent you the details in Slack.</Notice>
       )}
-      {data.failed && <Notice>Couldn't connect {data.failed}. Try reconnecting it.</Notice>}
+      {data.failed && (
+        <Notice>
+          Couldn't connect {data.failed}. Try reconnecting it.
+          {data.reference && <span className="fine"> Reference: {data.reference}</span>}
+        </Notice>
+      )}
       {!data.team ? (
         <div className="panel">
           <Empty>

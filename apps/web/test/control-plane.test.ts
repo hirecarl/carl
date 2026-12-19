@@ -1533,6 +1533,47 @@ it("keeps the plan routes owner-only and off when no price is configured", async
   expect(response.headers.get("Location")).toBe("/app/billing?error=plan-unavailable#plan");
 });
 
+it("shows a failed sign-in's reference code on the Connections page", async () => {
+  const owner = await signIn("WebReference");
+  mockSlackInstall(
+    "TREFERENCE",
+    vi.fn(() => HttpResponse.json({ ok: true })),
+  );
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const list = vi.fn<ConnectionsBinding["list"]>().mockResolvedValue({
+    role: "admin",
+    connections: [
+      {
+        id: "c_aaaaaaaa",
+        name: "Apollo",
+        preset: "apollo-io",
+        host: "mcp.apollo.io",
+        status: "needs_auth",
+        private: true,
+      },
+    ],
+    notSetUp: [],
+    ownAppRedirectUrl: "https://carl.example.test/mcp/callback",
+  });
+  const services = () =>
+    webServices({ ...env, CARL_AGENT: { ...dashboardBinding(), list } }, Date.now);
+  const page = (query: string) =>
+    connectionsPage(
+      new Request(`${origin}/app/connections${query}`, { headers: { Cookie: owner.cookie } }),
+      services(),
+    );
+  const failed = await page(
+    "?team=TREFERENCE&failed=c_aaaaaaaa&reference=authorization%3Ainvalid_client",
+  );
+  if (failed instanceof Response) throw new Error("Expected connections data");
+  expect(failed).toMatchObject({ failed: "Apollo", reference: "authorization:invalid_client" });
+  // Anything that isn't a short code is dropped.
+  const junk = await page("?team=TREFERENCE&failed=c_aaaaaaaa&reference=%3Cb%3Ehi");
+  if (junk instanceof Response) throw new Error("Expected connections data");
+  expect(junk).toMatchObject({ failed: "Apollo", reference: undefined });
+});
+
 it("lists and starts connections for the signed-in Slack member through the agent", async () => {
   const owner = await signIn("WebConnect");
   const stranger = await signIn("WebStranger");

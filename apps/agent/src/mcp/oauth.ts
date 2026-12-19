@@ -122,8 +122,29 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     private readonly cipher: McpCrypto,
     private readonly bearer: (id: string) => (() => Promise<string | undefined>) | undefined,
     private readonly preRegistered: (id: string) => Promise<PreRegisteredSignIn | undefined>,
+    private readonly registers: (id: string) => boolean = () => false,
   ) {
     super(storage, workspace, callback, clientMetadataUrl ? { clientMetadataUrl } : {});
+    this.metadataUrl = clientMetadataUrl;
+    // The SDK reads this to choose a client ID metadata document over dynamic registration, and
+    // the connection it serves is only known later, so decide on each read.
+    Object.defineProperty(this, "clientMetadataUrl", {
+      get: () => this.ownMetadataUrl(),
+      configurable: true,
+    });
+  }
+
+  private readonly metadataUrl: string | undefined;
+
+  private ownMetadataUrl() {
+    let id: string;
+    try {
+      id = this.serverId;
+    } catch {
+      // The SDK sets the connection before it signs in.
+      return this.metadataUrl;
+    }
+    return this.registers(id) ? undefined : this.metadataUrl;
   }
 
   override get clientMetadata() {
@@ -210,7 +231,12 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     context?: Parameters<DurableObjectOAuthClientProvider["clientInformation"]>[0],
   ) {
     if (this.retired) return;
-    if (!this.signInFirst) return this.read("client", clientInformation);
+    if (!this.signInFirst) {
+      const saved = await this.read("client", clientInformation);
+      // A metadata document's ID saved before its preset switched to registration.
+      if (saved?.client_id === this.metadataUrl && !this.ownMetadataUrl()) return;
+      return saved;
+    }
     const generation = this.generation;
     const signIn = await this.preRegistered(this.serverId);
     // Refuse before the redirect rather than try dynamic registration the vendor lacks.

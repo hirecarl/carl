@@ -111,6 +111,11 @@ interface McpPresetDefinition {
   readonly auth: "oauth" | "bearer";
   /** OAuth presets whose vendor has no dynamic client registration. */
   readonly oauthClient?: PreRegisteredClient;
+  /**
+   * OAuth presets whose vendor advertises client ID metadata documents but rejects them when
+   * exchanging the code: Carl registers a client dynamically instead.
+   */
+  readonly registerClient?: true;
   /** Personal data such as mail: the connection is private to the member who connects it. */
   readonly private?: true;
   /**
@@ -1165,6 +1170,9 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     // server's OAuth metadata on 2026-12-17. Members can send from their linked mailboxes.
     url: "https://mcp.apollo.io/mcp",
     auth: "oauth",
+    // Apollo's token endpoint answered a client metadata document's ID with invalid_client
+    // on 2026-12-19, after its consent screen accepted it.
+    registerClient: true,
     private: true,
     aliases: ["apollo.io", "apollo sales"],
     docs: "https://docs.apollo.io/docs/apollo-mcp",

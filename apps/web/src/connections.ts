@@ -16,6 +16,12 @@ const outcome = z.object({
   team: workspaceId.optional(),
   connected: connectionId.optional(),
   failed: connectionId.optional(),
+  /** A short code for why a sign-in failed, never provider text. */
+  reference: z
+    .string()
+    .regex(/^[a-z0-9_.:-]{1,64}$/i)
+    .optional()
+    .catch(undefined),
 });
 const form = z.discriminatedUnion("intent", [
   z.object({
@@ -69,7 +75,7 @@ function presetsFor(role: MemberRole, notSetUp: readonly McpPreset[]) {
 
 export async function connectionsPage(request: Request, services: Services) {
   const params = new URL(request.url).searchParams;
-  const { connected, failed } = outcome.safeParse(Object.fromEntries(params)).data ?? {};
+  const { connected, failed, reference } = outcome.safeParse(Object.fromEntries(params)).data ?? {};
   const context = await dashboardCaller(request, services);
   if (context instanceof Response) return context;
   const { caller, team } = context;
@@ -87,6 +93,7 @@ export async function connectionsPage(request: Request, services: Services) {
       ownAppRedirectUrl: undefined,
       connected: undefined,
       failed: undefined,
+      reference: undefined,
     };
   const query = (params.get("q") ?? "").trim().slice(0, 100);
   const matches = (...values: string[]) =>
@@ -111,6 +118,7 @@ export async function connectionsPage(request: Request, services: Services) {
       ? named(connected)
       : undefined,
     failed: named(failed),
+    reference: named(failed) ? reference : undefined,
   };
 }
 
