@@ -62,6 +62,19 @@ function unsignedServerCall(input: RequestInfo | URL, init: RequestInit | undefi
   return target.href === url.href && !headers.has("authorization");
 }
 
+const oauthErrors =
+  /\b(invalid_client|invalid_grant|invalid_request|invalid_scope|invalid_target|unauthorized_client|unsupported_grant_type|access_denied|server_error|temporarily_unavailable)\b/;
+
+/** An OAuth error code, or a fixed label, from the SDK's sign-in error text. */
+function authErrorCode(error: string | undefined) {
+  if (!error) return "unknown";
+  const code = oauthErrors.exec(error)?.[1];
+  if (code) return code;
+  if (/during authorization/i.test(error)) return "interrupted";
+  if (/state/i.test(error)) return "state";
+  return "other";
+}
+
 export class WorkspaceMcpClient {
   private readonly guardedFetch;
 
@@ -191,10 +204,15 @@ export class WorkspaceMcpClient {
     await this.manager.removeServer(row.sdk_server_id);
   }
 
+  /** Finishes a sign-in. A refusal carries a short code, never the provider's message. */
   async callback(row: McpConnection, request: Request) {
     await this.register(row, true);
-    if (!this.manager.isCallbackRequest(request)) return false;
-    return (await this.manager.handleCallbackRequest(request)).authSuccess;
+    if (!this.manager.isCallbackRequest(request))
+      return { authorized: false, code: "not_callback" };
+    const result = await this.manager.handleCallbackRequest(request);
+    return result.authSuccess
+      ? { authorized: true }
+      : { authorized: false, code: authErrorCode(result.authError) };
   }
 
   async ready(row: McpConnection) {

@@ -473,6 +473,10 @@ export class WorkspaceAgent extends Agent<Env> {
         );
         return { client, scopes: client.scopes ? client.scopes.split(/ +/) : undefined };
       },
+      (id) => {
+        const preset = state.store.get(id)?.preset;
+        return preset ? mcpPresets[preset].registerClient === true : false;
+      },
     );
   }
 
