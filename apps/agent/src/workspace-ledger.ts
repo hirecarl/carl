@@ -1,5 +1,13 @@
 import { ValidationError, auditRow, memberId, microUsd, reservationId, taskId } from "@carl/core";
-import type { Ledger, LedgerAccount, LedgerEntry, LedgerFilter, WorkspaceId } from "@carl/core";
+import type {
+  Ledger,
+  LedgerAccount,
+  LedgerEntry,
+  LedgerFilter,
+  MemberId,
+  TaskId,
+  WorkspaceId,
+} from "@carl/core";
 import type { Agent } from "agents";
 import { z } from "zod";
 
@@ -33,6 +41,7 @@ export class WorkspaceLedger implements Ledger {
     )`;
     sql`CREATE INDEX IF NOT EXISTS ledger_reservation ON ledger_entries (reservation_id)`;
     sql`CREATE INDEX IF NOT EXISTS ledger_created_at ON ledger_entries (created_at)`;
+    sql`CREATE INDEX IF NOT EXISTS ledger_member_task ON ledger_entries (member_id, task_id)`;
     sql`CREATE VIEW IF NOT EXISTS ledger_rows AS SELECT rowid AS id,
       idempotency_key AS idempotencyKey, kind, amount_micro_usd AS amount,
       reservation_id AS reservationId, member_id AS memberId, task_id AS taskId,
@@ -76,6 +85,19 @@ export class WorkspaceLedger implements Ledger {
   balance(account: LedgerAccount) {
     this.checkAccount(account);
     return Promise.resolve(microUsd(0));
+  }
+
+  reservationIds({ member, tasks }: { member?: MemberId; tasks: readonly TaskId[] }) {
+    if (!tasks.length) return [];
+    const selected = JSON.stringify(tasks);
+    const rows =
+      member === undefined
+        ? this.sql`SELECT DISTINCT reservation_id AS id FROM ledger_entries
+          WHERE kind = 'reserve' AND task_id IN (SELECT value FROM json_each(${selected}))`
+        : this.sql`SELECT DISTINCT reservation_id AS id FROM ledger_entries
+          WHERE kind = 'reserve' AND member_id = ${member}
+            AND task_id IN (SELECT value FROM json_each(${selected}))`;
+    return rows.map(({ id }) => reservationId.parse(id));
   }
 
   paidSettlementKeys(since: number) {

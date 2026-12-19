@@ -1,4 +1,3 @@
-import { taskCharges } from "@carl/billing";
 import type { ActivityRow } from "./connections-binding.js";
 import { agentData } from "./dashboard-session.js";
 import type { Services } from "./dashboard-session.js";
@@ -17,16 +16,9 @@ export async function activityPage(request: Request, services: Services) {
   const data = await loadWorkspaceData(request, services, async (binding, caller) => {
     const result = await binding.activity(caller);
     if (result.role === "ineligible") return result;
-    const [directory, charges] = await Promise.all([
-      result.rows.length
-        ? agentData(() => binding.directory({ ...caller, kind: "channels" }))
-        : undefined,
-      taskCharges(
-        services.db,
-        caller.orgId,
-        result.rows.map(({ taskId }) => taskId),
-      ),
-    ]);
+    const directory = result.rows.length
+      ? await agentData(() => binding.directory({ ...caller, kind: "channels" }))
+      : undefined;
     const names = new Map(directory?.names.map(({ id, name }) => [id, name]));
     const rows = result.rows.map((row) => ({
       taskId: row.taskId,
@@ -37,7 +29,7 @@ export async function activityPage(request: Request, services: Services) {
       connection: row.connection,
       startedAt: row.startedAt,
       updatedAt: row.updatedAt,
-      cost: charges.get(row.taskId),
+      cost: row.cost,
     }));
     return { role: result.role, rows, canAudit: result.canAudit };
   });

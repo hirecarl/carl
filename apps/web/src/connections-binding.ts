@@ -24,6 +24,7 @@ export interface ActivityRow {
   readonly startedAt: number;
   readonly updatedAt: number;
   readonly prompt?: string | undefined;
+  readonly cost?: MicroUsd;
 }
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";

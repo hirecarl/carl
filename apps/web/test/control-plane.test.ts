@@ -37,7 +37,12 @@ import { authForm } from "../src/auth-form.js";
 import { wireWeb } from "../src/index.js";
 import { connectionPage, connectionsAction, connectionsPage } from "../src/connections.js";
 import type { ConnectionsBinding } from "../src/connections-binding.js";
-import { schedulesPage, settingsAction, settingsPage } from "../src/dashboard-settings.js";
+import {
+  schedulesAction,
+  schedulesPage,
+  settingsAction,
+  settingsPage,
+} from "../src/dashboard-settings.js";
 import { newTaskAction, newTaskPage, readyMadePage } from "../src/new-task.js";
 import { appPage, overviewPage, usagePage } from "../src/page-data.js";
 import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
@@ -1682,6 +1687,91 @@ function dashboardBinding(): ConnectionsBinding {
   };
 }
 
+it("binds dashboard reads and writes to the signed-in organization's workspace", async () => {
+  const a = await signIn("ScopeA");
+  const b = await signIn("ScopeB");
+  for (const [owner, team] of [
+    [a, "TSCOPEA"],
+    [b, "TSCOPEB"],
+  ] as const) {
+    mockSlackInstall(team, () => HttpResponse.json({ ok: true }));
+    const install = await startInstall(owner);
+    expect((await installCallback(install.cookie, install.state)).status).toBe(302);
+  }
+  const binding = dashboardBinding();
+  const settings = vi.spyOn(binding, "settings");
+  const activity = vi.spyOn(binding, "activity");
+  const audit = vi.spyOn(binding, "audit");
+  const schedules = vi.spyOn(binding, "schedules");
+  const list = vi.spyOn(binding, "list");
+  const detail = vi.spyOn(binding, "detail");
+  const defaults = vi.spyOn(binding, "taskDefaults");
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const request = new Request(`${origin}/app?team=TSCOPEA&installed=1&org=${a.org}`, {
+    headers: { Cookie: b.cookie },
+  });
+  const id = "c_aaaaaaaa";
+  const caller = { workspaceId: "TSCOPEB", memberId: "UScopeB", orgId: b.org };
+  await expect(overviewPage(request, services)).resolves.toMatchObject({
+    team: "TSCOPEB",
+    active: { workspaces: [{ teamId: "TSCOPEB" }] },
+  });
+  await settingsPage(request, services, "channels");
+  await activityPage(request, services);
+  const context = new RouterContextProvider();
+  context.set(servicesContext, () => services);
+  await auditLoader({ request, context });
+  await schedulesPage(request, services);
+  await connectionsPage(request, services);
+  await connectionPage(request, services, id);
+  await newTaskPage(request, services, "own");
+  for (const read of [settings, activity, schedules, list, defaults]) {
+    expect(read).toHaveBeenCalled();
+    for (const args of read.mock.calls) expect(args).toEqual([caller]);
+  }
+  expect(audit).toHaveBeenCalledExactlyOnceWith({ ...caller, filter: "all" });
+  expect(detail).toHaveBeenCalledExactlyOnceWith({ ...caller, id });
+
+  const writes = [
+    [settingsAction, "changeSettings", { kind: "instructions", text: "Foreign instructions" }],
+    [
+      settingsAction,
+      "forgetLearnedFact",
+      {
+        kind: "forget-learned-fact",
+        id: "1",
+        query: "",
+        confirm: "yes",
+      },
+    ],
+    [schedulesAction, "changeSchedule", { action: "delete", scheduleId: "abc234", confirm: "yes" }],
+    [connectionsAction, "run", { intent: "disconnect", id, confirm: "yes" }],
+    [
+      newTaskAction,
+      "createSchedule",
+      {
+        prompt: "Check open issues",
+        repeat: repeats[0]?.value ?? "",
+        time: "09:00",
+        connection: "",
+        to: "me",
+      },
+    ],
+  ] as const;
+  for (const [action, method, fields] of writes) {
+    const spy = vi.spyOn(binding, method);
+    const form = new Request(request.url, {
+      method: "POST",
+      headers: { Cookie: b.cookie, Origin: origin },
+      body: new URLSearchParams({ team: "TSCOPEA", ...fields }),
+    });
+    await expect(action(form, services)).resolves.toEqual({
+      notice: "Sign in with a full member account for this Slack workspace.",
+    });
+    expect(spy).not.toHaveBeenCalled();
+  }
+});
+
 const openRouterTeam = "TROUTER";
 const openRouterKey = "sk-or-v1-fixture-dashboard-secret";
 const openRouterExchange = "https://openrouter.ai/api/v1/auth/keys";
@@ -1838,6 +1928,32 @@ it("rejects an OpenRouter callback with the wrong nonce or dashboard session", a
   expect(dashboard.changeSettings).not.toHaveBeenCalled();
 });
 
+it("keeps an OpenRouter verifier with its workspace within the same dashboard session", async () => {
+  const dashboard = await openRouterDashboard();
+  const otherTeam = "TROUTERSECOND";
+  mockSlackInstall(otherTeam, () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(dashboard.owner);
+  expect((await installCallback(install.cookie, install.state)).status).toBe(302);
+
+  const { callback } = await dashboard.authorize();
+  const exchange = vi.fn(() => HttpResponse.json({ key: openRouterKey }));
+  network.use(http.post(openRouterExchange, exchange));
+  await dashboard.expectNotice(
+    await dashboard.finish(callback.replace(`/${openRouterTeam}/`, `/${otherTeam}/`)),
+    "Start OpenRouter sign-in again.",
+    otherTeam,
+  );
+  expect(exchange).not.toHaveBeenCalled();
+  expect(dashboard.changeSettings).not.toHaveBeenCalled();
+  await dashboard.expectNotice(await dashboard.finish(callback), providerKeySavedNotice);
+  expect(dashboard.changeSettings).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: openRouterTeam,
+    orgId: dashboard.owner.org,
+    memberId: "UWebOpenRouter",
+    action: { kind: "save-key", provider: "openrouter", key: openRouterKey },
+  });
+});
+
 it("rejects an expired OpenRouter verifier before exchange", async () => {
   const dashboard = await openRouterDashboard();
   const { callback, nonce } = await dashboard.authorize();
@@ -1968,17 +2084,10 @@ it("loads Activity with optional channel names and handles unavailable or inelig
     startedAt: 1,
     updatedAt: 2,
   } as const;
-  await env.DB.prepare(
-    `INSERT INTO ledger_entries
-    (id, org_id, kind, amount_micro_usd, task_id, idempotency_key, created_at)
-    VALUES ('activity-cost', ?, 'settle', 123000, ?, 'activity-cost', 0)`,
-  )
-    .bind(session.org.id, item.taskId)
-    .run();
   activity.mockResolvedValue({
     role: "member",
     rows: [
-      item,
+      { ...item, cost: microUsd(123_000) },
       { ...item, taskId: taskId.parse("dm"), channelId: "D_HIDDEN", link: "http://example.test" },
       { ...item, taskId: taskId.parse("private"), channelId: "G_HIDDEN" },
       { ...item, taskId: taskId.parse("scheduled"), kind: "schedule", prompt: "Check open issues" },
