@@ -189,9 +189,9 @@ export default function Terms() {
 
       <h2>11. Governing law</h2>
       <p>
-        These terms are governed by the laws of the Dubai International Financial Centre (DIFC), and
-        disputes will be handled by the DIFC Courts, unless the law where you are based gives you
-        the right to bring a claim elsewhere.
+        These terms are governed by the laws of the State of Wyoming, United States, without regard
+        to conflict-of-law rules. Disputes will be handled by the state or federal courts located in
+        Wyoming, unless the law where you are based gives you the right to bring a claim elsewhere.
       </p>
 
       <h2>12. Changes to these terms</h2>
