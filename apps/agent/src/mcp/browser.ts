@@ -27,7 +27,7 @@ async function page(title: string, body: ReturnType<typeof html>, status = 200) 
 }
 
 function reference(reason?: string) {
-  return reason && /^[a-z0-9_.:-]{1,64}$/i.test(reason)
+  return reason && /^[a-z0-9_.:/-]{1,64}$/i.test(reason)
     ? html`<p><small>Reference: ${reason}</small></p>`
     : "";
 }

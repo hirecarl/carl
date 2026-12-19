@@ -19,7 +19,7 @@ const outcome = z.object({
   /** A short code for why a sign-in failed, never provider text. */
   reference: z
     .string()
-    .regex(/^[a-z0-9_.:-]{1,64}$/i)
+    .regex(/^[a-z0-9_.:/-]{1,64}$/i)
     .optional()
     .catch(undefined),
 });
