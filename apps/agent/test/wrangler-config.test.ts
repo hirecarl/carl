@@ -1,7 +1,10 @@
+import { parseAgentEnv } from "@carl/config";
+import { ConfigError } from "@carl/core";
 import { parse } from "jsonc-parser";
 import type { ParseError } from "jsonc-parser";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { URL } from "node:url";
+import { parseEnv } from "node:util";
 import { expect, it } from "vitest";
 import { z } from "zod";
 
@@ -11,7 +14,7 @@ const config = z.looseObject({
   name: z.string(),
   migrations,
   queues: z.unknown(),
-  vars: z.unknown(),
+  vars: z.record(z.string(), z.json()),
   env: z
     .object({
       sandbox: z.looseObject({
@@ -59,3 +62,25 @@ it("adds the sandbox to the same self-host Worker with the same migrations, vars
   expect(agent.env?.sandbox.queues).toEqual(agent.queues);
   expect(agent.env?.sandbox.vars).toEqual(agent.vars);
 });
+
+it.each([{}, { MODEL_PROVIDER: "openrouter" }])(
+  "prompts for the secrets required at self-host startup with overrides %j",
+  (overrides) => {
+    const { vars } = loadConfig("../../../wrangler.jsonc");
+    const prompts = new Set(
+      [".dev.vars.example", ".env.example"]
+        .map((file) => new URL(`../../../${file}`, import.meta.url))
+        .filter((file) => existsSync(file))
+        .flatMap((file) => Object.keys(parseEnv(readFileSync(file, "utf8")))),
+    );
+    const env = { ...vars, ...overrides };
+    try {
+      expect(parseAgentEnv(env).CARL_MODE).toBe("selfhost");
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      expect(error.keys.filter((name) => !prompts.has(name))).toEqual([]);
+      const fixtures = Object.fromEntries(error.keys.map((name) => [name, "fixture-secret"]));
+      expect(parseAgentEnv({ ...env, ...fixtures }).CARL_MODE).toBe("selfhost");
+    }
+  },
+);
