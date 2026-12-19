@@ -18,13 +18,15 @@ import type {
   MemberId,
   MicroUsd,
   OrgId,
+  ReservationId,
   SpendKind,
   TaskId,
 } from "@carl/core";
 import { balances, createDb, ledgerEntries } from "@carl/db";
 import { clampSettlement } from "@carl/metering";
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { z } from "zod";
+import { workspaceReservations } from "./workspace-reservations.js";
 
 const amount = z.int().nonnegative().transform(microUsd);
 const entryFields = z.object({
@@ -246,11 +248,22 @@ export class D1LedgerRepository implements Ledger {
   }
 
   /** Every usage row of one task, for its receipt. */
-  async taskEntries(account: OrgId, task: TaskId): Promise<readonly LedgerEntry[]> {
+  async taskEntries(
+    account: OrgId,
+    task: TaskId,
+    reservations: readonly ReservationId[],
+  ): Promise<readonly LedgerEntry[]> {
+    if (reservations.length === 0) return [];
     const rows = await this.db
       .select()
       .from(ledgerEntries)
-      .where(and(eq(ledgerEntries.orgId, account), eq(ledgerEntries.taskId, task)))
+      .where(
+        and(
+          eq(ledgerEntries.orgId, account),
+          eq(ledgerEntries.taskId, task),
+          workspaceReservations(reservations),
+        ),
+      )
       .orderBy(asc(ledgerEntries.createdAt), asc(ledgerEntries.id));
     return readRow(ledgerRows, rows);
   }
@@ -260,30 +273,62 @@ export class D1LedgerRepository implements Ledger {
     account: OrgId,
     member: MemberId,
     limit: number,
+    reservations: (tasks: readonly TaskId[]) => readonly ReservationId[],
   ): Promise<readonly LedgerEntry[]> {
-    const latest = await this.db
-      .select({ taskId: ledgerEntries.taskId })
-      .from(ledgerEntries)
-      .where(
-        and(
-          eq(ledgerEntries.orgId, account),
-          eq(ledgerEntries.memberId, member),
-          eq(ledgerEntries.kind, "settle"),
-          // Channel learning is workspace spend that no member asked for.
-          sql`${ledgerEntries.taskId} NOT LIKE 'knowledge:%'`,
-        ),
-      )
-      .groupBy(ledgerEntries.taskId)
-      .orderBy(sql`max(${ledgerEntries.createdAt}) desc`)
-      .limit(limit)
-      .all();
-    const tasks = latest.flatMap(({ taskId: id }) => (id === null ? [] : [id]));
-    if (tasks.length === 0) return [];
+    const {
+      id,
+      orgId,
+      memberId,
+      kind,
+      taskId: task,
+      reservationId: reservation,
+      createdAt,
+    } = ledgerEntries;
+    const scope = and(eq(orgId, account), eq(memberId, member));
+    const tasks = new Set<TaskId>();
+    const pageSize = 50;
+    let cursor: { id: string; at: number } | undefined;
+    // Rank tasks by their latest workspace settlement. The newest settlement for a shared task
+    // ID can belong to another workspace, so verify each reservation before counting the task.
+    while (tasks.size < limit) {
+      const page = await this.db
+        .select({ id, at: createdAt, task, reservation })
+        .from(ledgerEntries)
+        .where(
+          and(
+            scope,
+            eq(kind, "settle"),
+            // Channel learning is workspace spend that no member asked for.
+            sql`${task} NOT LIKE 'knowledge:%'`,
+            cursor && sql`(${createdAt}, ${id}) < (${cursor.at}, ${cursor.id})`,
+          ),
+        )
+        .orderBy(desc(createdAt), desc(id))
+        .limit(pageSize)
+        .all();
+      const candidates = page.map((row) => ({ ...row, task: taskId.parse(row.task) }));
+      const local = new Set(reservations([...new Set(candidates.map((row) => row.task))]));
+      for (const row of candidates) {
+        if (row.reservation !== null && local.has(reservationId.parse(row.reservation))) {
+          tasks.add(row.task);
+          if (tasks.size === limit) break;
+        }
+      }
+      if (page.length < pageSize) break;
+      cursor = page.at(-1);
+    }
+    if (tasks.size === 0) return [];
     const rows = await this.db
       .select()
       .from(ledgerEntries)
-      .where(and(eq(ledgerEntries.orgId, account), inArray(ledgerEntries.taskId, tasks)))
-      .orderBy(asc(ledgerEntries.createdAt), asc(ledgerEntries.id));
+      .where(
+        and(
+          scope,
+          sql`${task} IN (SELECT value FROM json_each(${JSON.stringify([...tasks])}))`,
+          workspaceReservations(reservations([...tasks])),
+        ),
+      )
+      .orderBy(asc(createdAt), asc(id));
     return readRow(ledgerRows, rows);
   }
 

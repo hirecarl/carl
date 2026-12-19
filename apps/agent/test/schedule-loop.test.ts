@@ -1482,6 +1482,30 @@ it("lets the creator or a workspace admin or owner edit the end date and re-arm 
   expect((await f.list())[0]).toEqual(paused);
 });
 
+it("keeps schedule history and end-date edits in the calling workspace", async () => {
+  const a = await fixture("end-date-scope-a");
+  const b = await fixture("end-date-scope-b");
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01T08:00Z"));
+  const saved = await approve(a, "every day at 9 until Mar 3, post a report");
+  for (const command of [
+    `schedule runs ${saved.id}`,
+    `schedule ${saved.id} until Mar 5`,
+    `schedule ${saved.id} no end date`,
+    `schedule run ${saved.id}`,
+    `schedule pause ${saved.id}`,
+    `schedule resume ${saved.id}`,
+    `schedule delete ${saved.id}`,
+  ]) {
+    await post(b.team, { text: command, user: admin });
+    expect(latestPost()).toContain("find");
+  }
+  expect(await a.list()).toEqual([saved]);
+  expect(await b.list()).toEqual([]);
+  expect(await readTimer(a, saved.timerId)).toBeDefined();
+  expect(a.queue.send).not.toHaveBeenCalled();
+  expect(b.queue.send).not.toHaveBeenCalled();
+});
+
 it("creates, rotates and removes a webhook, sending its URL only privately", async () => {
   const f = await fixture("webhook-commands");
   const saved = await approve(f, "every day at 9 post a summary");

@@ -1,4 +1,4 @@
-import { auditSpend } from "@carl/billing";
+import { auditSpend, taskCharges } from "@carl/billing";
 import {
   ConfigError,
   InsufficientFundsError,
@@ -122,7 +122,7 @@ import { SpendNotices } from "./spend-notices.js";
 import { shortSchedulePrompt } from "./slack-text.js";
 import { reportWindow, usageSummary, weeklyUsage } from "./spend-summary.js";
 import { workspaceAdmins } from "./wiring/admins.js";
-import { agentConfig, agentLogger } from "./wiring/config.js";
+import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
 import { selfHostGeneration } from "./wiring/knowledge-install.js";
 import { modeServices } from "./wiring/mode.js";
 import { carlPaused } from "./pause.js";
@@ -662,10 +662,24 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.record(change);
   }
 
-  dashboardActivity(raw: z.input<typeof activityScope>) {
+  async dashboardActivity(raw: z.input<typeof activityScope>) {
     const { workspaceId, memberId, orgId } = activityScope.parse(raw);
     const schedules = this.schedulesFor(workspaceId);
-    return (this.activity?.list(memberId, orgId) ?? []).map(({ scheduleId, ...row }) => {
+    const rows = this.activity?.list(memberId, orgId) ?? [];
+    const tasks = rows.map(({ taskId }) => taskId);
+    const db = this.env.DB;
+    const charges =
+      orgId && db && tasks.length
+        ? await taskCharges(
+            db,
+            orgId,
+            tasks,
+            this.spendFor(workspaceId).ledger.reservationIds({ member: memberId, tasks }),
+          ).catch((error: unknown) => {
+            this.logger.warn("activity.charges_failed", { workspaceId, code: errorCode(error) });
+          })
+        : undefined;
+    return rows.map(({ scheduleId, ...row }) => {
       const schedule =
         row.kind === "schedule" && scheduleId ? schedules.get(scheduleId) : undefined;
       const prompt =
@@ -675,7 +689,8 @@ export class WorkspaceAgent extends Agent<Env> {
         schedule.orgId === (orgId ?? null)
           ? shortSchedulePrompt(schedule.prompt)
           : undefined;
-      return { ...row, prompt };
+      const cost = charges?.get(row.taskId);
+      return { ...row, prompt, ...(cost !== undefined && { cost }) };
     });
   }
 

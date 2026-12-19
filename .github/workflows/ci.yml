@@ -33,3 +33,22 @@ jobs:
             fi
           done
           pnpm --filter @carl/agent exec wrangler deploy --dry-run --outdir dist --env hosted
+
+  deploy-button:
+    runs-on: ubuntu-24.04
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack pnpm install --frozen-lockfile
+      - run: node --test scripts/check-deploy-button.test.mjs
+      - run: node scripts/check-deploy-button.mjs
+      - run: corepack pnpm --filter @carl/agent exec vitest run --project config
+      - run: corepack pnpm run --if-present build
+      - run: corepack pnpm run deploy --dry-run --outdir "$RUNNER_TEMP/deploy-button"

@@ -36,6 +36,7 @@ import type {
 import { buildReceipt, monthlyPeriod, summarizeUsage } from "@carl/metering";
 import type { D1SlackInstallations } from "@carl/slack";
 import type { SpendBudget } from "../spend-summary.js";
+import type { WorkspaceLedger } from "../workspace-ledger.js";
 
 export interface BillingAccount {
   readonly gate: BillingGate;
@@ -85,7 +86,7 @@ export interface WorkspaceBilling {
 export interface WorkspaceServices {
   readonly workspaceId: WorkspaceId;
   /** Self-host: the ledger. Hosted: a per-workspace mirror of the org ledger for limits. */
-  readonly workspaceLedger: Ledger;
+  readonly workspaceLedger: WorkspaceLedger;
   readonly memberLimit: (member: MemberId) => MicroUsd | undefined;
   readonly storage: DurableObjectStorage;
   readonly logger: Logger;
@@ -169,12 +170,20 @@ export function hostedBilling(
     },
     async receipt(task) {
       const org = await linkedOrg();
-      return org && buildReceipt(await ledger.taskEntries(org, task), feeBps);
+      return (
+        org &&
+        buildReceipt(
+          await ledger.taskEntries(org, task, workspaceLedger.reservationIds({ tasks: [task] })),
+          feeBps,
+        )
+      );
     },
     async receipts(member, limit) {
       const org = await linkedOrg();
       if (!org) return [];
-      const entries = await ledger.recentTaskEntries(org, member, limit);
+      const entries = await ledger.recentTaskEntries(org, member, limit, (tasks) =>
+        workspaceLedger.reservationIds({ member, tasks }),
+      );
       const byTask = new Map<TaskId, LedgerEntry[]>();
       for (const entry of entries) {
         if ("taskId" in entry)

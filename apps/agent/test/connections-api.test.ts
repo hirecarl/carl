@@ -1,5 +1,12 @@
-import { memberId, orgId, taskId, workspaceId } from "@carl/core";
-import { D1SlackInstallations, importTokenKey, providerKeySavedNotice } from "@carl/slack";
+import { D1LedgerRepository } from "@carl/billing";
+import { memberId, microUsd, orgId, taskId, workspaceId } from "@carl/core";
+import {
+  D1SlackInstallations,
+  importTokenKey,
+  modelOptionValue,
+  providerKeySavedNotice,
+} from "@carl/slack";
+import { seedActivePlan } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
 import { applyD1Migrations, createExecutionContext, runInDurableObject } from "cloudflare:test";
@@ -158,11 +165,12 @@ beforeEach(() => {
   );
 });
 
-async function install(name: string, knowledgeConsent = false) {
+async function install(name: string, knowledgeConsent = false, org = orgId.parse(`web-${name}`)) {
   const team = workspaceId.parse(`T_WEB_${name}`);
-  const org = orgId.parse(`web-${name}`);
   if (!env.DB) throw new Error("Expected D1");
-  await env.DB.prepare("INSERT INTO orgs (id, created_at) VALUES (?, 0)").bind(org).run();
+  await env.DB.prepare("INSERT INTO orgs (id, created_at) VALUES (?, 0) ON CONFLICT DO NOTHING")
+    .bind(org)
+    .run();
   const installations = new D1SlackInstallations(
     env.DB,
     await importTokenKey(env.SLACK_TOKEN_ENCRYPTION_KEY),
@@ -172,7 +180,7 @@ async function install(name: string, knowledgeConsent = false) {
       teamId: team,
       orgId: org,
       botUserId: memberId.parse("U_CARL"),
-      botToken: "xoxb-fixture-web",
+      botToken: `xoxb-fixture-${name}`,
       installerUserId: installer,
       knowledgeConsent,
     },
@@ -258,6 +266,19 @@ hosted("keeps custom OAuth app credentials encrypted and scoped to the connectio
   expect(await detail(foreign)).toEqual({ role: "ineligible" });
   const otherWorkspace = { ...caller, workspaceId: other.team, orgId: other.org };
   expect(await detail(otherWorkspace)).toEqual({ role: "admin" });
+  await expect(cipher.open(other.team, id, ownAppPurpose(org), sealed)).rejects.toThrow();
+  for (const kind of ["reconnect", "disconnect"] as const) {
+    await expect(api().run({ ...otherWorkspace, action: { kind, id } })).resolves.toEqual({
+      kind: "message",
+      text: "I couldn't find that connection. Use `connections` to check the ID.",
+    });
+  }
+  const otherApp = { clientId: "other-customer-id", clientSecret: "other-customer-secret" };
+  await expect(
+    api().run({ ...otherWorkspace, action: { ...action, app: otherApp } }),
+  ).resolves.toMatchObject({ kind: "redirect" });
+  expect(await read()).toBe(sealed);
+  expect(await detail(caller)).toMatchObject({ connection: { id, ownAppSaved: true } });
   expect(await api().list(member)).not.toHaveProperty("ownAppRedirectUrl");
   const publicData = JSON.stringify([result, listed, saved, memberDetail]);
   expect(publicData).not.toContain(app.clientId);
@@ -384,6 +405,71 @@ async function startTavily(caller: Parameters<ConnectionsApi["list"]>[0], person
   );
 }
 
+hosted("attributes dashboard charges and receipts to each workspace's reservations", async () => {
+  const a = await install("activity-cost-a");
+  const b = await install("activity-cost-b", false, a.org);
+  if (!env.DB) throw new Error("Expected D1");
+  await seedActivePlan(env.DB, a.org);
+  await new D1LedgerRepository(env.DB).append(a.org, {
+    kind: "topup",
+    amount: microUsd(1_000_000),
+    idempotencyKey: "dashboard-activity-credit",
+    createdAt: Date.now(),
+  });
+  const dashboard = api();
+  const task = taskId.parse("shared-task");
+  const prepare = async ({ team, org }: typeof a, amount: number) => {
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+    const caller = { workspaceId: team, orgId: org, memberId: installer };
+    await workspace.recordActivity({
+      ...caller,
+      taskId: task,
+      at: Date.now(),
+      event: "start",
+      kind: "schedule",
+      scheduleId: null,
+      channelId: "D_INSTALLER",
+    });
+    const hold = await workspace.reserve(
+      {
+        ...caller,
+        taskId: task,
+        kind: "model",
+        maxCost: microUsd(100_000),
+      },
+      org,
+    );
+    if (hold.kind !== "reserved") throw new Error(`Expected a reservation, got ${hold.kind}`);
+    await workspace.settle(hold.reservation.id, microUsd(amount));
+    return { caller, workspace };
+  };
+  const left = await prepare(a, 10_000);
+  const right = await prepare(b, 20_000);
+  for (const [{ caller, workspace }, expected] of [
+    [left, 11_000],
+    [right, 22_000],
+  ] as const) {
+    await expect(dashboard.activity(caller)).resolves.toMatchObject({
+      rows: [{ taskId: task, cost: expected }],
+    });
+    await expect(
+      workspace.taskReceipt({ workspaceId: caller.workspaceId, taskId: task }),
+    ).resolves.toMatchObject({ total: expected });
+    await expect(dashboard.settings(caller)).resolves.toMatchObject({
+      receipts: [{ taskId: task, total: expected }],
+    });
+  }
+
+  await env.DB.exec("ALTER TABLE ledger_entries RENAME TO unavailable_ledger_entries");
+  try {
+    const result = await dashboard.activity(left.caller);
+    expect(result).toMatchObject({ role: "admin", rows: [{ taskId: task, status: "running" }] });
+    expect(result).not.toHaveProperty("rows.0.cost");
+  } finally {
+    await env.DB.exec("ALTER TABLE unavailable_ledger_entries RENAME TO ledger_entries");
+  }
+});
+
 hosted(
   "connects from the web, DMs the summary and returns the browser to the web app",
   async () => {
@@ -481,6 +567,8 @@ hosted("lets full members browse and forget learned facts in the installed org",
   const caller = { workspaceId: team, orgId: org, memberId: "U_MEMBER" };
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
   const dashboard = api();
+  const other = await install("learned-other", true, org);
+  const otherCaller = { ...caller, workspaceId: other.team };
   const query = "Atla";
   await expect(dashboard.learnedFacts({ ...caller, query: "" })).resolves.toEqual({
     facts: [],
@@ -527,6 +615,17 @@ hosted("lets full members browse and forget learned facts in the installed org",
     );
     return id;
   });
+  slackTeam = other.team;
+  for (const search of ["", query]) {
+    await expect(dashboard.learnedFacts({ ...otherCaller, query: search })).resolves.toEqual({
+      facts: [],
+      more: false,
+    });
+  }
+  await expect(dashboard.forgetLearnedFact({ ...otherCaller, id })).resolves.toEqual({
+    notice: "That fact is no longer available.",
+  });
+  slackTeam = team;
   for (const other of [
     { ...caller, orgId: "wrong-org" },
     ...["U_GUEST", "U_UNKNOWN", "U_FOREIGN"].map((memberId) => ({ ...caller, memberId })),
@@ -730,6 +829,137 @@ hosted("checks provider keys, keeps them secret, and requires a key in own-key m
     log.mockRestore();
   }
 });
+
+hosted("keeps dashboard settings and OpenRouter keys local to each workspace", async () => {
+  const a = await install("settings-a", true);
+  const b = await install("settings-b", true, a.org);
+  const scope = { workspaceId: a.team, orgId: a.org, memberId: installer };
+  const other = { ...scope, workspaceId: b.team };
+  const dashboard = api();
+  const change = (
+    caller: typeof scope,
+    action: Parameters<ConnectionsApi["changeSettings"]>[0]["action"],
+  ) => dashboard.changeSettings({ ...caller, action });
+  const key = "sk-or-v1-fixture-settings-scope";
+  network.use(http.get("https://openrouter.ai/api/v1/key", () => new HttpResponse(null)));
+  await expect(change(scope, { kind: "save-key", provider: "openrouter", key })).resolves.toEqual({
+    notice: providerKeySavedNotice,
+    keySaved: true,
+  });
+  await expect(change(scope, { kind: "mode", mode: "own" })).resolves.toEqual({
+    notice: "AI mode saved.",
+  });
+  const aSettings = await dashboard.settings(scope);
+  const model =
+    aSettings.role === "admin" && "options" in aSettings.model
+      ? aSettings.model.options[0]
+      : undefined;
+  if (!model) throw new Error("Expected an own-key model");
+  await expect(change(scope, { kind: "model", value: modelOptionValue(model) })).resolves.toEqual({
+    notice: "Default model saved.",
+  });
+  await change(scope, { kind: "instructions", text: "Workspace A guidance." });
+  await change(scope, { kind: "default-limit", amount: "25" });
+  await change(scope, { kind: "member-limit", member: installer, amount: "10" });
+  await change(scope, { kind: "learning", channels: ["CPUBLIC"] });
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, a.team);
+  const memory = await workspace.changeChannelMemory(
+    { workspaceId: a.team, orgId: a.org, channelId: "CPUBLIC" },
+    { kind: "save", eventId: "Ev_memory_scope", text: "Workspace A saved fact." },
+    { memberId: installer, messageTs: "1.000001" },
+  );
+  if (memory.kind !== "saved") throw new Error("Expected a saved fact");
+  const original = await dashboard.settings(scope);
+  expect(original).toMatchObject({
+    instructions: "Workspace A guidance.",
+    model: { current: { provider: model.provider, id: model.id } },
+    memory: { facts: [{ id: memory.id }] },
+    aiMode: { mode: "own" },
+    learningChannels: ["CPUBLIC"],
+    spend: {
+      member: { limit: 10_000_000 },
+      workspace: { defaultLimit: { effective: 25_000_000 } },
+    },
+  });
+  expect("modelKeys" in original ? original.modelKeys?.providers : []).toContainEqual({
+    provider: "openrouter",
+    status: "stored",
+  });
+
+  const bSettings = await dashboard.settings(other);
+  expect(bSettings).toMatchObject({
+    instructions: undefined,
+    memory: { facts: [] },
+    aiMode: { mode: "credits" },
+    learningChannels: [],
+  });
+  expect("modelKeys" in bSettings ? bSettings.modelKeys?.providers : []).toContainEqual({
+    provider: "openrouter",
+    status: "unset",
+  });
+  const bModel =
+    bSettings.role === "admin" && "options" in bSettings.model
+      ? bSettings.model.options[0]
+      : undefined;
+  if (!bModel) throw new Error("Expected a credits model");
+  await expect(change(other, { kind: "model", value: modelOptionValue(bModel) })).resolves.toEqual({
+    notice: "Default model saved.",
+  });
+  await change(other, { kind: "instructions", text: "Workspace B guidance." });
+  await change(other, { kind: "default-limit", amount: "5" });
+  await change(other, { kind: "member-limit", member: installer, amount: "1" });
+  await change(other, { kind: "learning", channels: [] });
+  await change(other, { kind: "remove-key", provider: "openrouter" });
+  await expect(
+    change(other, { kind: "delete-fact", channelId: "CPUBLIC", id: memory.id }),
+  ).resolves.toEqual({ notice: "That fact is no longer saved." });
+  await expect(dashboard.settings(scope)).resolves.toEqual(original);
+});
+
+hosted(
+  "uses each workspace's Slack token and directory cache even within one organization",
+  async () => {
+    const a = await install("directory-a");
+    const b = await install("directory-b", false, a.org);
+    network.use(
+      http.post("https://slack.com/api/conversations.list", ({ request }) => {
+        const suffix = request.headers.get("Authorization")?.split("-").at(-1);
+        return HttpResponse.json({
+          ok: true,
+          channels: [
+            {
+              id: "CSHARED",
+              name: `channel-${suffix ?? "missing"}`,
+              is_channel: true,
+              is_private: false,
+              is_archived: false,
+            },
+          ],
+        });
+      }),
+      http.post("https://slack.com/api/users.list", ({ request }) => {
+        const suffix = request.headers.get("Authorization")?.split("-").at(-1);
+        return HttpResponse.json({
+          ok: true,
+          members: [{ id: installer, name: "member", real_name: `Member ${suffix ?? "missing"}` }],
+        });
+      }),
+    );
+    const dashboard = api();
+    for (const [{ team, org }, suffix] of [
+      [a, "a"],
+      [b, "b"],
+    ] as const) {
+      const caller = { workspaceId: team, orgId: org, memberId: installer };
+      await expect(dashboard.directory({ ...caller, kind: "channels" })).resolves.toMatchObject({
+        names: [{ id: "CSHARED", name: `channel-${suffix}` }],
+      });
+      await expect(dashboard.directory({ ...caller, kind: "members" })).resolves.toMatchObject({
+        names: [{ id: installer, name: `Member ${suffix}` }],
+      });
+    }
+  },
+);
 
 hosted(
   "keeps private schedule details scoped and refuses forged changes to another member's schedule",
@@ -974,6 +1204,42 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
     notice: "Couldn't check your Slack role, try again.",
   });
 });
+
+hosted(
+  "keeps web-created schedules, run history and connection choices in the selected workspace",
+  async () => {
+    const a = await install("web-schedule-a");
+    const b = await install("web-schedule-b", false, a.org);
+    const dashboard = api();
+    const caller = { workspaceId: a.team, orgId: a.org, memberId: installer };
+    const other = { ...caller, workspaceId: b.team };
+    await startTavily(caller);
+    const connectionId = z.string().parse((await dashboard.list(caller)).connections[0]?.id);
+    const task = { prompt: "Search for open issues.", days: [1], time: "09:00", connectionId };
+    const created = await dashboard.createSchedule({ ...caller, task });
+    if (!("created" in created)) throw new Error(created.notice);
+    const scheduleId = created.created;
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, a.team);
+    await workspace.recordScheduleTest({
+      workspaceId: a.team,
+      scheduleId,
+      occurrence: Date.now(),
+      outcome: "done",
+      cost: microUsd(1_000),
+      permalink: "https://team.slack.com/archives/CPUBLIC/p1000000",
+    });
+    await expect(dashboard.createSchedule({ ...other, task })).resolves.toHaveProperty("notice");
+    await expect(dashboard.schedules(other)).resolves.toEqual({ role: "admin", schedules: [] });
+    for (const action of ["run", "pause", "resume", "delete"] as const) {
+      await expect(
+        dashboard.changeSchedule({ ...other, action: { scheduleId, action } }),
+      ).resolves.toEqual({ notice: "Schedule not found." });
+    }
+    await expect(dashboard.schedules(caller)).resolves.toMatchObject({
+      schedules: [{ id: scheduleId, status: "active", runs: [{ trigger: "test", cost: 1_000 }] }],
+    });
+  },
+);
 
 hosted("keeps a task on a private connection to its owner's direct messages", async () => {
   const { team, org } = await install("private-task");

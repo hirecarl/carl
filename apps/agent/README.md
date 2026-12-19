@@ -12,6 +12,8 @@ You need a Slack workspace where you can install apps, a Cloudflare account with
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/hirecarl/carl)
 
+CI dry-runs the button on every PR, and maintainers test a real deploy by hand before each launch post.
+
 Enter the Slack signing secret, bot token, and `ANTHROPIC_API_KEY` from the Claude Console. Leave `OPENROUTER_API_KEY` blank unless you plan to use OpenRouter.
 
 For a CLI deploy, run these commands from the repository root. Wrangler prompts you for each secret.
