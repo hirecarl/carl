@@ -51,6 +51,24 @@ const columnRow = z.object({ name: z.string() });
 const valueRow = z.object({ sealed: z.string() });
 type CredentialKind = "bearer" | "oauth-app";
 const schemaRow = z.object({ sql: z.string() });
+const oauthStateRow = z.object({
+  status,
+  last_error_code: z.string().nullable(),
+  oauth_state: z.string().nullable(),
+  oauth_expires: z.int().nullable(),
+  oauth_used_state: z.string().nullable(),
+});
+type OAuthStateResult =
+  | { kind: "accepted" }
+  | { kind: "repeat"; status: McpStatus; lastErrorCode: string | null }
+  | {
+      kind:
+        | "unknown_connection"
+        | "not_waiting"
+        | "no_pending_state"
+        | "state_mismatch"
+        | "state_expired";
+    };
 
 /** A private connection's name is unique per owner; see `migrateNames`. */
 const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
@@ -59,7 +77,7 @@ const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
   visibility TEXT NOT NULL, owner_member_id TEXT NOT NULL, status TEXT NOT NULL,
   sdk_server_id TEXT NOT NULL UNIQUE, origin_channel TEXT NOT NULL, origin_thread_ts TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_error_code TEXT,
-  link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER
+  link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER, oauth_used_state TEXT
 )`;
 /** Tables whose rows reference a connection. */
 const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy"] as const;
@@ -89,6 +107,12 @@ export class McpStore {
     const { sql } = storage;
     this.sql = sql;
     sql.exec(connectionsTable);
+    // The name migration copies all columns in order, so add this column before rebuilding.
+    const connectionColumns = columnRow
+      .array()
+      .parse(sql.exec("PRAGMA table_info(mcp_connections)").toArray());
+    if (!connectionColumns.some(({ name }) => name === "oauth_used_state"))
+      sql.exec("ALTER TABLE mcp_connections ADD COLUMN oauth_used_state TEXT");
     sql.exec(`CREATE TABLE IF NOT EXISTS mcp_credentials (
       connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
       kind TEXT NOT NULL, sealed TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -261,8 +285,8 @@ export class McpStore {
 
   issueLink(id: string, nonce: string | null) {
     this.sql.exec(
-      `UPDATE mcp_connections SET link_nonce = ?, oauth_state = NULL, oauth_expires = NULL
-      WHERE id = ?`,
+      `UPDATE mcp_connections SET link_nonce = ?, oauth_state = NULL, oauth_expires = NULL,
+        oauth_used_state = NULL WHERE id = ?`,
       nonce,
       id,
     );
@@ -293,25 +317,38 @@ export class McpStore {
 
   setOAuthState(id: string, state: string, expires: number) {
     this.sql.exec(
-      "UPDATE mcp_connections SET oauth_state = ?, oauth_expires = ? WHERE id = ?",
+      "UPDATE mcp_connections SET oauth_state = ?, oauth_expires = ?, oauth_used_state = NULL WHERE id = ?",
       state,
       expires,
       id,
     );
   }
 
-  takeOAuthState(id: string, state: string) {
-    return (
-      this.sql
+  takeOAuthState(id: string, state: string): OAuthStateResult {
+    return this.storage.transactionSync(() => {
+      const raw = this.sql
         .exec(
-          `UPDATE mcp_connections SET oauth_state = NULL, oauth_expires = NULL
-      WHERE id = ? AND oauth_state = ? AND oauth_expires > ? RETURNING id`,
+          `SELECT status, last_error_code, oauth_state, oauth_expires, oauth_used_state
+          FROM mcp_connections WHERE id = ?`,
           id,
-          state,
-          Date.now(),
         )
-        .toArray().length === 1
-    );
+        .toArray()[0];
+      if (!raw) return { kind: "unknown_connection" };
+      const row = oauthStateRow.parse(raw);
+      if (row.oauth_used_state === state)
+        return { kind: "repeat", status: row.status, lastErrorCode: row.last_error_code };
+      if (!["pending", "failed", "needs_auth"].includes(row.status)) return { kind: "not_waiting" };
+      if (row.oauth_state === null) return { kind: "no_pending_state" };
+      if (row.oauth_state !== state) return { kind: "state_mismatch" };
+      if (row.oauth_expires === null || row.oauth_expires <= Date.now())
+        return { kind: "state_expired" };
+      this.sql.exec(
+        `UPDATE mcp_connections SET oauth_used_state = oauth_state, oauth_state = NULL,
+          oauth_expires = NULL WHERE id = ?`,
+        id,
+      );
+      return { kind: "accepted" };
+    });
   }
 
   saveCredential(id: string, kind: CredentialKind, sealed: string) {

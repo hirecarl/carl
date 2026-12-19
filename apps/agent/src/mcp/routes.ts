@@ -3,9 +3,9 @@ import type { WorkspaceId } from "@carl/core";
 import { slackBotWorkspace } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
-import { agentConfig } from "../wiring/config.js";
+import { agentConfig, agentLogger } from "../wiring/config.js";
 import { modeServices } from "../wiring/mode.js";
-import { connectLinkExpired } from "./browser.js";
+import { callbackRejected, connectLinkExpired } from "./browser.js";
 import { McpCrypto } from "./crypto.js";
 import { mcpCallbackState, mcpCallbackUrl, mcpClientMetadata, mcpClientUrl } from "./oauth.js";
 
@@ -77,22 +77,32 @@ mcpRoutes.get("/mcp/client/:workspaceId", (context) => {
   });
 });
 
+/**
+ * A HEAD request or a browser prefetch only checks the link. Hono runs GET routes for HEAD too, so
+ * without this a check would use up the one-time OAuth state before the real visit arrives.
+ */
+function linkCheck(request: Request) {
+  const purpose = request.headers.get("sec-purpose") ?? request.headers.get("purpose") ?? "";
+  return request.method === "HEAD" || /prefetch|prerender/i.test(purpose);
+}
+
 /** Forwards an OAuth callback to the workspace it names, if Carl is installed there. */
 async function forwardCallback(env: Env, request: Request, named: string | undefined) {
+  if (linkCheck(request))
+    return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
   const config = agentConfig(env);
   const baseUrl = config.mcp?.baseUrl;
   const url = new URL(request.url);
-  const target = workspaceId.safeParse(named);
   const callback = mcpCallbackState(url);
-  if (
-    !baseUrl ||
-    !sameHost(url, baseUrl) ||
-    !target.success ||
-    !callback ||
-    (callback.workspace !== undefined && callback.workspace !== target.data) ||
-    !(await installed(env, config, target.data))
-  )
-    return connectLinkExpired();
+  const reject = (reason: string) =>
+    callbackRejected(agentLogger(config.LOG_LEVEL), reason, callback?.id);
+  if (!baseUrl) return reject("not_configured");
+  if (!sameHost(url, baseUrl)) return reject("bad_host");
+  if (!callback) return reject("bad_state_format");
+  const target = workspaceId.safeParse(named ?? callback.workspace);
+  if (!target.success || (callback.workspace !== undefined && callback.workspace !== target.data))
+    return reject("workspace_mismatch");
+  if (!(await installed(env, config, target.data))) return reject("not_installed");
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, target.data);
   return workspace.mcpCallback(publicRequest(request, baseUrl));
 }
@@ -103,9 +113,5 @@ mcpRoutes.get("/mcp/callback/:workspaceId", (context) =>
 
 // Pre-registered OAuth apps have one redirect URL; the state's nonce names the workspace.
 mcpRoutes.get("/mcp/callback", (context) =>
-  forwardCallback(
-    context.env,
-    context.req.raw,
-    mcpCallbackState(new URL(context.req.url))?.workspace,
-  ),
+  forwardCallback(context.env, context.req.raw, undefined),
 );

@@ -1,3 +1,4 @@
+import type { Logger } from "@carl/core";
 import { html } from "hono/html";
 import { z } from "zod";
 import { page as setupPage } from "../setup.js";
@@ -25,15 +26,39 @@ async function page(title: string, body: ReturnType<typeof html>, status = 200) 
   });
 }
 
-export const connectLinkExpired = () =>
-  page("Connection link expired", html`<p>Ask Carl for a new link in Slack.</p>`, 400);
+function reference(reason?: string) {
+  return reason && /^[a-z0-9_.:-]{1,64}$/i.test(reason)
+    ? html`<p><small>Reference: ${reason}</small></p>`
+    : "";
+}
+
+export const connectLinkExpired = (reason?: string) =>
+  page(
+    "Connection link expired",
+    html`<p>Ask Carl for a new link in Slack.</p>
+      ${reference(reason)}`,
+    400,
+  );
+
+export function callbackRejected(logger: Logger, reason: string, connectionId?: string) {
+  logger.warn("mcp.callback.rejected", { connectionId, reason });
+  return connectLinkExpired(reason);
+}
 /** A preset this deployment can't sign in to: its vendor's OAuth client isn't configured. */
 export const notSetUpPage = (reason: string) =>
   page("Not set up on this deployment", html`<p>${reason}</p>`, 400);
 export const connectedPage = () =>
   page("Connected", html`<p>Return to Slack for the tool list.</p>`);
-export const failedPage = (help = "Return to Slack and ask Carl for a new connection link.") =>
-  page("Connection failed", html`<p>${help}</p>`, 400);
+export const failedPage = (
+  help = "Return to Slack and ask Carl for a new connection link.",
+  reason?: string,
+) =>
+  page(
+    "Connection failed",
+    html`<p>${help}</p>
+      ${reference(reason)}`,
+    400,
+  );
 
 interface KeyPreset {
   readonly name: string;
