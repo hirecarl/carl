@@ -76,17 +76,23 @@ function authErrorCode(error: string | undefined) {
   return "other";
 }
 
-const rpcBody = z.object({ method: z.string().regex(/^[a-z/_]{1,40}$/i) });
+const rpcBody = z.object({
+  id: z.union([z.string(), z.number()]).optional(),
+  method: z.string().regex(/^[a-z/_]{1,40}$/i),
+});
 
-/** The JSON-RPC method of an MCP request body, when it is a plain method name. */
-function rpcMethod(body: unknown) {
+/** The JSON-RPC request of an MCP request body, when it names a plain method. */
+function rpcRequest(body: unknown) {
   if (typeof body !== "string") return;
   try {
-    return rpcBody.safeParse(JSON.parse(body)).data?.method;
+    return rpcBody.safeParse(JSON.parse(body)).data;
   } catch {
     return;
   }
 }
+
+/** Lists Carl can do without: tools are what a connection is for. */
+const optionalLists = new Set(["resources/list", "resources/templates/list", "prompts/list"]);
 
 export class WorkspaceMcpClient {
   private readonly guardedFetch;
@@ -158,8 +164,11 @@ export class WorkspaceMcpClient {
         authProvider: provider,
         fetch: async (input, init) => {
           const response = await this.guardedFetch(input, init);
-          if (!response.ok && response.status !== 401) {
-            const method = rpcMethod(init?.body);
+          const request = response.ok ? undefined : rpcRequest(init?.body);
+          const optional =
+            request?.id !== undefined && optionalLists.has(request.method) ? request : undefined;
+          if (!response.ok && response.status !== 401 && !optional) {
+            const method = request?.method;
             this.httpFailures.set(
               row.id,
               `http_${String(response.status)}${method ? `:${method}` : ""}`,
@@ -168,6 +177,21 @@ export class WorkspaceMcpClient {
           if (row.auth === "bearer" && [401, 403].includes(response.status)) {
             await response.body?.cancel();
             throw new BearerRejected(keyRejected);
+          }
+          // Some servers fail a list they advertise (Apollo 404s resource templates).
+          // Answer it as unsupported, which discovery treats as an empty list.
+          if (optional && response.status !== 401) {
+            await response.body?.cancel();
+            this.logger.warn("mcp.discover.list_skipped", {
+              connectionId: row.id,
+              method: optional.method,
+              status: response.status,
+            });
+            return Response.json({
+              jsonrpc: "2.0",
+              id: optional.id,
+              error: { code: -32601, message: "List unavailable" },
+            });
           }
           // Some servers answer discovery unsigned. A configured app always starts with sign-in.
           if (provider.signInFirst && response.ok && unsignedServerCall(input, init, url)) {

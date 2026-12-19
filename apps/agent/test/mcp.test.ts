@@ -1769,6 +1769,39 @@ it("names why tool discovery failed after sign-in, without the server's message"
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
+it("connects when a server fails the resource and prompt lists it advertises", async () => {
+  const target = "https://lists.example.test/mcp";
+  const pkce = mockOAuthMcp(target, tools);
+  network.use(
+    http.post(target, async ({ request }) => {
+      if (!request.headers.get("authorization")) return;
+      const { id, method, params } = rpc.parse(await request.clone().json());
+      if (method === "initialize")
+        return HttpResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params?.protocolVersion,
+            capabilities: { tools: {}, resources: {}, prompts: {} },
+            serverInfo: { name: "fixture", version: "1.0" },
+          },
+        });
+      if (["resources/list", "resources/templates/list", "prompts/list"].includes(method))
+        return new HttpResponse("Not Found", { status: method === "prompts/list" ? 500 : 404 });
+    }),
+  );
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+  const start = await stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target, private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect((await browser(callback.href)).status).toBe(200);
+  const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
 it("signs in to Gmail with the pre-registered Google client and keeps it private", async () => {
   const google = "https://accounts.google.example.test";
   const seen = mockPreRegisteredMcp({
