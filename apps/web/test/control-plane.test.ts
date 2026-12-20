@@ -1574,6 +1574,69 @@ it("shows a failed sign-in's reference code on the Connections page", async () =
   expect(junk).toMatchObject({ failed: "Apollo", reference: undefined });
 });
 
+it("returns to the Connections list after a connection's page disconnects it", async () => {
+  const owner = await signIn("WebDisconnect");
+  mockSlackInstall(
+    "TDISCONNECT",
+    vi.fn(() => HttpResponse.json({ ok: true })),
+  );
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const apollo = {
+    id: "c_aaaaaaaa",
+    name: "Apollo",
+    preset: "apollo-io",
+    host: "mcp.apollo.io",
+    status: "active",
+    private: true,
+    tools: [],
+  } as const;
+  const run = vi
+    .fn<ConnectionsBinding["run"]>()
+    .mockResolvedValue({ kind: "message", text: "Disconnected Apollo." });
+  const detail = vi
+    .fn<ConnectionsBinding["detail"]>()
+    .mockResolvedValueOnce({ role: "admin" })
+    .mockResolvedValueOnce({ role: "admin", connection: apollo });
+  const list = vi
+    .fn<ConnectionsBinding["list"]>()
+    .mockResolvedValue({ role: "admin", connections: [], notSetUp: [] });
+  const services = () =>
+    webServices({ ...env, CARL_AGENT: { ...dashboardBinding(), run, detail, list } }, Date.now);
+  const disconnect = () =>
+    connectionsAction(
+      new Request(`${origin}/app/connections/c_aaaaaaaa`, {
+        method: "POST",
+        headers: { Cookie: owner.cookie, Origin: origin },
+        body: new URLSearchParams({
+          intent: "disconnect",
+          team: "TDISCONNECT",
+          id: "c_aaaaaaaa",
+          confirm: "yes",
+        }),
+      }),
+      services(),
+    );
+  const gone = await disconnect();
+  if (!(gone instanceof Response)) throw new Error("Expected a redirect");
+  expect(gone.status).toBe(303);
+  expect(gone.headers.get("Location")).toBe("/app/connections?team=TDISCONNECT&disconnected=1");
+  expect(detail).toHaveBeenLastCalledWith(expect.objectContaining({ id: "c_aaaaaaaa" }));
+  const shown = await connectionsPage(
+    new Request(`${origin}/app/connections?team=TDISCONNECT&disconnected=1`, {
+      headers: { Cookie: owner.cookie },
+    }),
+    services(),
+  );
+  if (shown instanceof Response) throw new Error("Expected connections data");
+  expect(shown.disconnected).toBe(true);
+  // A connection that is still there keeps its page and shows why.
+  run.mockResolvedValueOnce({ kind: "message", text: "Only the connection owner can do that." });
+  await expect(disconnect()).resolves.toEqual({
+    notice: "Only the connection owner can do that.",
+  });
+});
+
 it("lists and starts connections for the signed-in Slack member through the agent", async () => {
   const owner = await signIn("WebConnect");
   const stranger = await signIn("WebStranger");
