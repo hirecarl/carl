@@ -16,6 +16,8 @@ const outcome = z.object({
   team: workspaceId.optional(),
   connected: connectionId.optional(),
   failed: connectionId.optional(),
+  /** Set after a connection's own page disconnects it. */
+  disconnected: z.literal("1").optional().catch(undefined),
   /** A short code for why a sign-in failed, never provider text. */
   reference: z
     .string()
@@ -75,7 +77,8 @@ function presetsFor(role: MemberRole, notSetUp: readonly McpPreset[]) {
 
 export async function connectionsPage(request: Request, services: Services) {
   const params = new URL(request.url).searchParams;
-  const { connected, failed, reference } = outcome.safeParse(Object.fromEntries(params)).data ?? {};
+  const { connected, failed, reference, disconnected } =
+    outcome.safeParse(Object.fromEntries(params)).data ?? {};
   const context = await dashboardCaller(request, services);
   if (context instanceof Response) return context;
   const { caller, team } = context;
@@ -94,6 +97,7 @@ export async function connectionsPage(request: Request, services: Services) {
       connected: undefined,
       failed: undefined,
       reference: undefined,
+      disconnected: false,
     };
   const query = (params.get("q") ?? "").trim().slice(0, 100);
   const matches = (...values: string[]) =>
@@ -119,6 +123,7 @@ export async function connectionsPage(request: Request, services: Services) {
       : undefined,
     failed: named(failed),
     reference: named(failed) ? reference : undefined,
+    disconnected: disconnected === "1",
   };
 }
 
@@ -163,6 +168,14 @@ export async function connectionsAction(request: Request, services: Services) {
   const result = await agentData(() => binding.run({ ...caller, action }));
   if (!result) return { notice: dashboardUnavailable };
   if (result.kind === "redirect") return redirect(result.url, 303);
+  // A removed connection has no page left, so go back to the list.
+  if (action.kind === "disconnect") {
+    const detail = await agentData(() => binding.detail({ ...caller, id: action.id }));
+    if (detail && detail.role !== "ineligible" && !detail.connection) {
+      const list = new URLSearchParams({ team: data.team, disconnected: "1" });
+      return redirect(`/app/connections?${list.toString()}`, 303);
+    }
+  }
   return { notice: plainText(result.text) };
 }
 

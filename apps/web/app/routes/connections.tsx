@@ -40,6 +40,7 @@ export function shouldRevalidate({
   outcome.delete("connected");
   outcome.delete("failed");
   outcome.delete("reference");
+  outcome.delete("disconnected");
   const clearedParams =
     !formMethod &&
     currentUrl.pathname === nextUrl.pathname &&
@@ -288,7 +289,7 @@ export default function Connections({ loaderData: data, actionData }: Route.Comp
   const [searchParams, setSearchParams] = useSearchParams();
   // The outcome banner shows once; a reload keeps the chosen workspace only.
   useEffect(() => {
-    if (searchParams.has("connected") || searchParams.has("failed")) {
+    if (["connected", "failed", "disconnected"].some((key) => searchParams.has(key))) {
       const team = searchParams.get("team");
       setSearchParams(team ? { team } : {}, { replace: true, preventScrollReset: true });
     }
@@ -301,6 +302,7 @@ export default function Connections({ loaderData: data, actionData }: Route.Comp
       {data.connected && (
         <Notice>{data.connected} is connected. Carl sent you the details in Slack.</Notice>
       )}
+      {data.disconnected && <Notice>Disconnected. Carl can no longer use that connection.</Notice>}
       {data.failed && (
         <Notice>
           Couldn't connect {data.failed}. Try reconnecting it.
