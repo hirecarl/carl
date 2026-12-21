@@ -305,19 +305,19 @@ export class ThreadAgent extends Agent<Env> {
         const pauseUnavailable = async (reason: string, pause: ScheduleFinish["pause"] = true) => {
           started = true;
           failedEarly();
-          try {
-            const notice =
-              pause === "model_unavailable" && run.schedule.status === "done"
-                ? `Carl skipped a run of schedule ${scheduleId} because its ${reason}`
-                : `Paused schedule ${scheduleId} because its ${reason}\nResume it with \`@carl schedule resume ${scheduleId}\` once access is restored.`;
-            await chat.postPrivateMessage(
-              { workspaceId, channelId, threadTs: destination.threadTs ?? "" },
-              creator,
-              notice,
-            );
-          } finally {
-            await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause });
-          }
+          const { paused } = await workspace.finishScheduleRun({
+            ...attempt,
+            outcome: "failed",
+            pause,
+          });
+          const notice = paused
+            ? `Paused schedule ${scheduleId} because its ${reason}\nResume it with \`@carl schedule resume ${scheduleId}\` once access is restored.`
+            : `Carl skipped a run of schedule ${scheduleId} because its ${reason}`;
+          await chat.postPrivateMessage(
+            { workspaceId, channelId, threadTs: destination.threadTs ?? "" },
+            creator,
+            notice,
+          );
         };
         if (scheduleModel && unavailableScheduleModel(scheduleModel, thread)) {
           agentLogger().warn("schedule.model.unavailable", {
@@ -391,14 +391,13 @@ export class ThreadAgent extends Agent<Env> {
           permalink: await permalink(),
         };
         if (result.outcome === "limit") {
-          try {
-            await chat.postMessage(
-              ref,
-              `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`,
-            );
-          } finally {
-            await workspace.finishScheduleRun({ ...report, outcome: "limited" });
-          }
+          const { paused } = await workspace.finishScheduleRun({ ...report, outcome: "limited" });
+          await chat.postMessage(
+            ref,
+            paused
+              ? `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`
+              : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
+          );
         } else {
           // A run waiting for its creator's approval counts as finished.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
