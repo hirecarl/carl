@@ -939,7 +939,15 @@ export class WorkspaceMcp {
         ? mcpPresets[row.preset].capabilities
         : "a custom connection; most calls need a member's approval";
       const isPrivate = row.visibility === "private";
-      return [{ connectionId: row.id, name: row.name, summary, private: isPrivate }];
+      return [
+        {
+          connectionId: row.id,
+          name: row.name,
+          summary,
+          private: isPrivate,
+          ...(row.preset && { preset: row.preset }),
+        },
+      ];
     });
   }
 

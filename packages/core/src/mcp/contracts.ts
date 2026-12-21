@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { JSONSchema7 } from "ai";
 import { memberId, orgId, taskId } from "../ids.js";
 
+import { mcpPreset } from "./presets.js";
+
 export const connectionId = z.string().regex(/^c_[a-z2-7]{8}$/);
 export const mcpActor = z.object({ memberId, orgId: orgId.optional() });
 export type McpActor = z.output<typeof mcpActor>;
@@ -86,6 +88,7 @@ export const mcpCatalogEntry = z.object({
   connectionId,
   name: z.string().min(1),
   summary: z.string(),
+  preset: mcpPreset.optional().catch(undefined),
   private: z.boolean(),
 });
 export type McpCatalogEntry = Readonly<z.output<typeof mcpCatalogEntry>>;

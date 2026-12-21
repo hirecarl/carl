@@ -132,7 +132,7 @@ beforeEach(() => {
         return HttpResponse.json({ ok: true, channel: { id: body.get("channel") } });
       if (method === "conversations.members")
         return HttpResponse.json({ ok: true, members: recipientInChannel ? [admin, owner] : [] });
-      if (method === "users.list")
+      if (method === "users.list" && deactivatedOwner)
         return HttpResponse.json({
           ok: true,
           members: [{ id: admin, is_admin: true, team_id: memberTeam }],
@@ -303,6 +303,12 @@ async function post(team: WorkspaceId, options: SlackPost) {
 
 function slackPosts() {
   return slackCalls.filter(({ method }) => method === "chat.postMessage").map(({ body }) => body);
+}
+
+function creatorNotices() {
+  return slackPosts()
+    .filter((body) => body.get("channel") === "D_PRIVATE")
+    .map((body) => body.get("text"));
 }
 
 function textOf(value: unknown) {
@@ -735,7 +741,36 @@ it.each([
   expect(latestPost()).toContain("model `openai:gpt-6.1-sol` is unavailable");
 });
 
-it("migrates a draft and schedule without a model and uses the current default", async () => {
+it("includes the connection fix in the creator's pause DM", async () => {
+  const f = await fixture("connection-pause-reason");
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  const connection = "c_aaaaaaaa";
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE schedules SET connection_id = ? WHERE id = ?",
+      connection,
+      saved.id,
+    );
+  });
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    occurrence: saved.nextFireAt,
+  });
+  await f.workspace.fireSchedule(job);
+  slackCalls.length = 0;
+
+  expect((await deliver(job, "connection-pause")).explicitAcks).toEqual(["connection-pause"]);
+  expect(await f.list()).toMatchObject([{ status: "paused" }]);
+  expect(creatorNotices()).toEqual([
+    expect.stringContaining(
+      `Paused schedule ${saved.id} because its connection \`${connection}\` is unavailable. I couldn't find that connection. Use \`connections\` to check the ID.`,
+    ),
+  ]);
+});
+
+it("migrates an older schedule and uses the current default model", async () => {
   const f = await fixture("legacy-model");
   await post(f.team, { text: "remind me tomorrow at 9 to check the build", ts: parent });
   await runInDurableObject(f.workspace, (_agent, state) => {
@@ -745,6 +780,7 @@ it("migrates a draft and schedule without a model and uses the current default",
   await runInDurableObject(f.workspace, async (agent, state) => {
     state.storage.sql.exec("DROP TRIGGER schedule_revision");
     state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN model");
+    state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN failure_notified");
     await agent.onStart();
   });
   const [saved] = await f.list();
@@ -1021,17 +1057,150 @@ it("pauses on insufficient hosted credits or an exhausted self-host member limit
   expect(next.nextFireAt).toBeGreaterThan(saved.nextFireAt);
   slackCalls.length = 0;
   expect((await deliver(job, "limited")).explicitAcks).toEqual(["limited"]);
-  expect(slackPosts()).toHaveLength(1);
-  expect(latestPost()).toContain(`Paused schedule ${saved.id}:`);
-  expect(latestPost()).toContain(
+  const threadPosts = slackPosts().filter((body) => body.get("channel") !== "D_PRIVATE");
+  expect(threadPosts).toHaveLength(1);
+  const [threadPost] = threadPosts;
+  expect(threadPost?.get("text")).toContain(`Paused schedule ${saved.id}:`);
+  expect(threadPost?.get("text")).toContain(
     env.DB ? "https://carl.example.test/app" : "your monthly spend limit",
   );
-  expect(latestPost()).toContain(`@carl schedule resume ${saved.id}`);
-  expect(slackPosts()[0]?.get("thread_ts")).toBe(parent);
+  expect(threadPost?.get("text")).toContain(`@carl schedule resume ${saved.id}`);
+  expect(threadPost?.get("thread_ts")).toBe(parent);
+  expect(creatorNotices()).toEqual([expect.stringContaining(`@carl schedule resume ${saved.id}`)]);
+  expect(creatorNotices()[0]).toContain(
+    env.DB ? "Add credits at https://carl.example.test/app/billing" : "Ask a workspace admin",
+  );
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([creator]);
   expect(model.doStreamCalls).toHaveLength(0);
   expect(await runRows(f, key)).toEqual([{ state: "limited", anchor_ts: null, attempts: 1 }]);
   expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null, nextFireAt: null });
   expect(await readTimer(f, next.timerId)).toBeUndefined();
+});
+
+it("DMs the creator about a pause during an existing failure streak", async () => {
+  const f = await fixture("failure-streak-pause", false);
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  const first = { workspaceId: f.team, scheduleId: saved.id, occurrence: saved.nextFireAt };
+  await f.workspace.fireSchedule(first);
+  const started = await f.workspace.startScheduleRun(first);
+  if (started.kind !== "run") throw new Error("First run did not start");
+  slackCalls.length = 0;
+
+  await f.workspace.finishScheduleRun({ ...first, attempt: started.attempt, outcome: "failed" });
+  expect(creatorNotices()).toEqual([expect.stringContaining(`Scheduled task ${saved.id} failed`)]);
+
+  const [next] = await f.list();
+  const job = scheduleJob.parse({ kind: "schedule", ...first, occurrence: next?.nextFireAt });
+  await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(job);
+  expect((await deliver(job, "streak-pause")).explicitAcks).toEqual(["streak-pause"]);
+  expect(await f.list()).toMatchObject([{ status: "paused" }]);
+  expect(creatorNotices()).toEqual([
+    expect.stringContaining(`Scheduled task ${saved.id} failed`),
+    expect.stringContaining(`Paused schedule ${saved.id}`),
+  ]);
+});
+
+async function startNextRun(f: Fixture) {
+  const [schedule] = await f.list();
+  if (schedule?.nextFireAt == null) throw new Error("Schedule is not armed");
+  const key = {
+    workspaceId: f.team,
+    scheduleId: schedule.id,
+    occurrence: schedule.nextFireAt,
+  };
+  await f.workspace.fireSchedule(key);
+  const started = await f.workspace.startScheduleRun(key);
+  if (started.kind !== "run") throw new Error("Scheduled run did not start");
+  return { ...key, attempt: started.attempt };
+}
+
+it("DMs the next failure after the creator resumes a connection-paused schedule", async () => {
+  const f = await fixture("failure-after-resume");
+  const { id } = await approve(f, "every weekday at 9 post an update", false);
+  slackCalls.length = 0;
+
+  await f.workspace.finishScheduleRun({
+    ...(await startNextRun(f)),
+    outcome: "failed",
+    pause: "connection_unavailable",
+  });
+  expect(await f.list()).toMatchObject([{ status: "paused" }]);
+  await post(f.team, { text: `schedule resume ${id}` });
+  expect(await f.list()).toMatchObject([{ status: "active" }]);
+  await post(f.team, { text: `schedule run ${id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  const started = await f.workspace.startScheduleRun(job);
+  if (started.kind !== "run") throw new Error("Manual run did not start");
+  await f.workspace.finishScheduleRun({ ...job, attempt: started.attempt, outcome: "failed" });
+  expect(creatorNotices()).toEqual([
+    expect.stringContaining(`Paused schedule ${id}`),
+    expect.stringContaining(`Scheduled task ${id} failed`),
+  ]);
+});
+
+it("DMs the creator about a pause even if cancelling the timer throws", async () => {
+  const f = await fixture("pause-cancel-failed");
+  const { id } = await approve(f, "every weekday at 9 post an update", false);
+  const run = await startNextRun(f);
+  await runInDurableObject(f.workspace, (agent) => {
+    vi.spyOn(agent, "cancelSchedule").mockRejectedValueOnce(new Error("Timer cancellation failed"));
+  });
+  slackCalls.length = 0;
+
+  expect(
+    await f.workspace.finishScheduleRun({
+      ...run,
+      outcome: "failed",
+      pause: "connection_unavailable",
+    }),
+  ).toEqual({ state: "failed", paused: true });
+  expect(await f.list()).toMatchObject([{ status: "paused", timerId: null }]);
+  expect(await runRows(f, run)).toMatchObject([{ state: "failed", attempts: 1 }]);
+  expect(creatorNotices()).toEqual([expect.stringContaining(`Paused schedule ${id}`)]);
+});
+
+it("ends the failure streak when a run finishes waiting for approval", async () => {
+  const f = await fixture("failure-after-waiting");
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  slackCalls.length = 0;
+
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  const waiting = await startNextRun(f);
+  await f.workspace.finishScheduleRun({ ...waiting, outcome: "done", waiting: true });
+  const history = await f.workspace.listScheduleRuns({
+    workspaceId: f.team,
+    orgId: saved.orgId ?? undefined,
+    memberId: creator,
+    isAdmin: false,
+    scheduleId: saved.id,
+  });
+  expect(history?.runs[0]).toMatchObject({ occurrence: waiting.occurrence, outcome: "waiting" });
+  expect(creatorNotices()).toHaveLength(1);
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  expect(creatorNotices()).toEqual(
+    Array(2).fill(expect.stringContaining(`Scheduled task ${saved.id} failed`)),
+  );
+});
+
+it("accepts a legacy boolean pause from an older ThreadAgent", async () => {
+  const f = await fixture("legacy-pause");
+  const { id } = await approve(f, "every weekday at 9 post an update", false);
+  const run = await startNextRun(f);
+  slackCalls.length = 0;
+
+  expect(await f.workspace.finishScheduleRun({ ...run, outcome: "failed", pause: true })).toEqual({
+    state: "failed",
+    paused: true,
+  });
+  expect(await f.list()).toMatchObject([{ status: "paused" }]);
+  expect(creatorNotices()).toEqual([
+    expect.stringContaining(`Paused schedule ${id} because its connection`),
+  ]);
 });
 
 it("acks a failed run after billing settles and ignores its redelivery", async () => {
@@ -1053,7 +1222,14 @@ it("acks a failed run after billing settles and ignores its redelivery", async (
   expect((await deliver(job, "failed-redelivery", 2)).explicitAcks).toEqual(["failed-redelivery"]);
   expect(await runRows(f, key)).toEqual([{ state: "failed", anchor_ts: anchor, attempts: 1 }]);
   expect(model.doStreamCalls).toHaveLength(1);
-  expect(slackPosts()).toHaveLength(1);
+  expect(creatorNotices()).toEqual([
+    `Scheduled task ${saved.id} failed: an internal error.\n<${permalink}|View run>\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
+  ]);
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([creator]);
   expect(stop).toHaveBeenCalledTimes(stopCalls);
   const task = `schedule:${saved.id}:${String(key.occurrence)}`;
   expect(
@@ -1108,6 +1284,147 @@ it("requeues a setup failure before any Slack post or reservation", async () => 
   expect(await runRows(f, key)).toEqual([{ state: "done", anchor_ts: anchor, attempts: 2 }]);
   expect(model.doStreamCalls).toHaveLength(1);
   expect(slackPosts()).toHaveLength(1);
+});
+
+it("DMs when setup retries are exhausted and acknowledges the final delivery", async () => {
+  const f = await fixture("retries-exhausted");
+  const saved = await approve(f, "every weekday at 9 post an update", false);
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    occurrence: saved.nextFireAt,
+  });
+  const { wire } = await observeSchedule(job, saved);
+  wire.mockRejectedValue(new Error("private setup error"));
+  await f.workspace.fireSchedule(job);
+  slackCalls.length = 0;
+
+  for (const attempt of [1, 2]) {
+    expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
+    expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
+    // Only the check that the owner is still active.
+    expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
+  }
+  const final = await deliver(job, "exhausted", 3);
+  expect(final.explicitAcks).toEqual(["exhausted"]);
+  expect(final.retryMessages).toEqual([]);
+  expect((await deliver(job, "redelivery", 4)).explicitAcks).toEqual(["redelivery"]);
+  expect(await runRows(f, job)).toMatchObject([{ state: "failed", attempts: 3 }]);
+  expect(creatorNotices()).toEqual([
+    `Scheduled task ${saved.id} failed: an internal error.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
+  ]);
+});
+
+it.each([true, false])(
+  "delivers one DM per streak when the first send succeeds = %s",
+  async (firstSendSucceeds) => {
+    const f = await fixture(`failure-streak-${String(firstSendSucceeds)}`);
+    const saved = await approve(f, "every weekday at 9 post an update", false);
+    await observeModel(
+      scheduleThreadName(
+        scheduleJob.parse({
+          kind: "schedule",
+          workspaceId: f.team,
+          scheduleId: saved.id,
+          occurrence: saved.nextFireAt,
+        }),
+        saved,
+      ),
+    );
+    let fail = true;
+    network.use(
+      http.post("https://slack.com/api/chat.stopStream", () =>
+        HttpResponse.json(fail ? { ok: false, error: "private_provider_detail" } : { ok: true }),
+      ),
+    );
+    if (!firstSendSucceeds) {
+      network.use(
+        http.post(
+          "https://slack.com/api/conversations.open",
+          () => HttpResponse.json({ ok: false, error: "private_slack_detail" }),
+          { once: true },
+        ),
+      );
+    }
+    const logs = vi.spyOn(console, "log");
+    slackCalls.length = 0;
+
+    for (const [outcome, notices] of [
+      ["failed", Number(firstSendSucceeds)],
+      ["failed", 1],
+      ["failed", 1],
+      ["done", 1],
+      ["failed", 2],
+    ] as const) {
+      const [schedule] = await f.list();
+      const job = scheduleJob.parse({
+        kind: "schedule",
+        workspaceId: f.team,
+        scheduleId: saved.id,
+        occurrence: schedule?.nextFireAt,
+      });
+      fail = outcome === "failed";
+      await f.workspace.fireSchedule(job);
+      const delivered = await deliver(job, String(job.occurrence));
+      expect(delivered.explicitAcks).toEqual([String(job.occurrence)]);
+      expect(delivered.retryMessages).toEqual([]);
+      expect(await runRows(f, job)).toMatchObject([{ state: outcome, attempts: 1 }]);
+      expect(creatorNotices()).toHaveLength(notices);
+    }
+    const sendErrors = logs.mock.calls
+      .flat()
+      .filter((line) => String(line).includes("schedule.notice.failed"));
+    expect(sendErrors).toEqual(
+      firstSendSucceeds
+        ? []
+        : ['{"level":"warn","event":"schedule.notice.failed","fields":{"code":"upstream"}}'],
+    );
+  },
+);
+
+it("keeps a newer streak's notice when an earlier send fails late", async () => {
+  const f = await fixture("late-failed-notice");
+  await approve(f, "every weekday at 9 post an update", false);
+  const first = await startNextRun(f);
+  const successful = await startNextRun(f);
+  const next = await startNextRun(f);
+  const repeated = await startNextRun(f);
+  let signalSend: (() => void) | undefined;
+  const sending = new Promise<void>((resolve) => {
+    signalSend = resolve;
+  });
+  let releaseSend: (() => void) | undefined;
+  const blocked = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  network.use(
+    http.post(
+      "https://slack.com/api/conversations.open",
+      async () => {
+        signalSend?.();
+        await blocked;
+        return HttpResponse.json({ ok: false, error: "private_slack_detail" });
+      },
+      { once: true },
+    ),
+  );
+  slackCalls.length = 0;
+
+  await runInDurableObject(f.workspace, async (agent) => {
+    const finishing = agent.finishScheduleRun({ ...first, outcome: "failed" });
+    try {
+      await Promise.race([sending, finishing]);
+      await agent.finishScheduleRun({ ...successful, outcome: "done" });
+      await agent.finishScheduleRun({ ...next, outcome: "failed" });
+      expect(creatorNotices()).toHaveLength(1);
+    } finally {
+      releaseSend?.();
+      await finishing;
+    }
+    await agent.finishScheduleRun({ ...repeated, outcome: "failed" });
+  });
+  expect(creatorNotices()).toHaveLength(1);
 });
 
 it("reclaims a stale running claim and reuses its recorded anchor", async () => {
@@ -1227,6 +1544,25 @@ it.runIf(Boolean(env.DB))(
 
 const confirmThread = (f: Fixture) =>
   threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent });
+
+it.each([true, false])(
+  "keeps test run failures and limits in the thread (funded = %s)",
+  async (funded) => {
+    const f = await fixture(`test-run-stop-${String(funded)}`, funded);
+    await observeModel(confirmThread(f));
+    network.use(
+      http.post("https://slack.com/api/chat.stopStream", () =>
+        HttpResponse.json({ ok: false, error: "internal_error" }),
+      ),
+    );
+    const saved = await approve(f, "every weekday at 9 post an update");
+    expect(creatorNotices()).toEqual([]);
+    expect(slackCalls.some(({ method }) => method === "conversations.open")).toBe(false);
+    expect(saved.status).toBe("active");
+    await post(f.team, { text: `schedule runs ${saved.id}` });
+    expect(latestPost()).toContain(`· test · ${funded ? "failed" : "limited"} ·`);
+  },
+);
 
 function promptText(model: FakeLanguageModel, call: number) {
   return JSON.stringify(model.doStreamCalls[call]?.prompt);
@@ -2217,7 +2553,7 @@ it("transfers future charges and revokes the webhook while queued and running oc
       attempt: 1,
       outcome: "limited",
     }),
-  ).resolves.toEqual({ paused: false, owner: creator });
+  ).resolves.toEqual({ state: "limited", paused: false });
   expect((await f.list())[0]?.status).toBe("active");
 
   await observeSchedule(queued, saved);
@@ -2237,6 +2573,32 @@ it("transfers future charges and revokes the webhook while queued and running oc
       expect.arrayContaining([expect.objectContaining({ kind: "reserve", memberId: member })]),
     );
   }
+});
+
+it("sends failure notices to the owner of the run after a handover", async () => {
+  const f = await fixture("handover-notices");
+  const saved = await approve(f, "every weekday at 9 post an update");
+  const notified = () =>
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users"));
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  const old = await startNextRun(f);
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  await clickOffer(f, offerKey(), admin);
+
+  slackCalls.length = 0;
+  await expect(
+    f.workspace.finishScheduleRun({ ...old, outcome: "failed", pause: "connection_unavailable" }),
+  ).resolves.toEqual({ state: "failed", paused: false });
+  expect(notified()).toEqual([creator]);
+  expect(creatorNotices()).toEqual([expect.stringContaining("skipped a run")]);
+  expect(await f.list()).toMatchObject([{ creator: admin, status: "active" }]);
+
+  // The old owner's failures don't use up the new owner's first notice.
+  slackCalls.length = 0;
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  expect(notified()).toEqual([admin]);
 });
 
 it("rejects replaced, edited, expired and cancelled offers and records a decline", async () => {
@@ -2551,6 +2913,7 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       enqueue: () => Promise.resolve(),
       deactivated: () => Promise.resolve(false),
       notifyAdmins: () => Promise.resolve(),
+      notify: () => Promise.resolve(),
       canManage: () => Promise.resolve(false),
       validateRecipient: () => Promise.resolve(undefined),
       sendDm: () => Promise.resolve(),

@@ -95,7 +95,19 @@ export const scheduleAnchor = scheduleAttempt.extend({ anchorTs: timestamp });
 export type ScheduleAnchor = z.infer<typeof scheduleAnchor>;
 export const scheduleFinish = scheduleAttempt.extend({
   outcome: z.enum(["queued", "done", "failed", "limited"]),
-  pause: z.union([z.literal(true), z.literal("model_unavailable")]).optional(),
+  // Remove the legacy boolean once all ThreadAgents have been deployed.
+  pause: z
+    .union([
+      z.enum(["connection_unavailable", "model_unavailable", "not_installed"]),
+      z.literal(true).transform(() => "connection_unavailable" as const),
+    ])
+    .optional(),
+  reason: z
+    .string()
+    .transform((reason) => reason.slice(0, 300))
+    .optional(),
+  /** The task runner's spend-limit message, built from a typed billing error. */
+  limitMessage: z.string().optional(),
   /** A done run that waits for its creator's approval. */
   waiting: z.literal(true).optional(),
   ...runReport,

@@ -55,6 +55,7 @@ import type { Selection } from "./mcp/workspace.js";
 import { memoryCommand } from "./memory-commands.js";
 import { sameModel } from "./model-choices.js";
 import { carlPaused, pausedMessage } from "./pause.js";
+import { chooseReplyModel, parseReplyModel } from "./reply-model.js";
 import { scheduleCommand } from "./schedule-commands.js";
 import type {
   ScheduleFinish,
@@ -86,7 +87,7 @@ interface TaskOptions {
   readonly route?:
     { readonly connectionIds: readonly string[]; readonly actor: McpActor } | undefined;
   readonly scheduleId?: string | undefined;
-  readonly scheduleModel?: ModelSpec | undefined;
+  readonly modelOverride?: ModelSpec | undefined;
   readonly permalink?: () => Promise<string | null>;
 }
 
@@ -96,10 +97,10 @@ interface ApprovalContext {
   readonly orgId: OrgId | undefined;
   /** Set for a scheduled run, which has no member present: the creator decides by DM. */
   readonly scheduleId?: string | undefined;
-  readonly scheduleModel?: ModelSpec | undefined;
+  readonly modelOverride?: ModelSpec | undefined;
 }
 
-function unavailableScheduleModel(model: ModelSpec, wiring: ThreadWiring) {
+function unavailableModel(model: ModelSpec, wiring: ThreadWiring) {
   return !wiring.modelChoices.some((choice) => sameModel(choice, model));
 }
 
@@ -147,17 +148,17 @@ export class ThreadAgent extends Agent<Env> {
   private readonly results = new TaskResults(this.sql.bind(this), this.approvals.waitingTasks());
 
   run(rawJob: MessageJob): Promise<void> {
-    const { message, eventId } = messageJob.parse(rawJob);
-    if (threadAgentName(message) !== this.name) {
+    const { message: inbound, eventId } = messageJob.parse(rawJob);
+    if (threadAgentName(inbound) !== this.name) {
       throw new ValidationError("Job thread does not match this agent");
     }
 
     return this.executor.run(async () => {
-      const { workspaceId, channelId, threadTs, userId, messageTs } = message;
+      const { workspaceId, channelId, threadTs, userId, messageTs } = inbound;
       const ref = { workspaceId, channelId, threadTs };
       let recorded: (() => Promise<void>) | undefined;
       try {
-        if (message.trigger === "follow-up" && !(await this.ctx.storage.get("engaged"))) return;
+        if (inbound.trigger === "follow-up" && !(await this.ctx.storage.get("engaged"))) return;
         // Slack can deliver one post with different event IDs. The post is recorded when the run
         // ends, so a run the platform cut short (a restart) can be retried by the queue.
         const key = "recent-message-ts";
@@ -166,7 +167,7 @@ export class ThreadAgent extends Agent<Env> {
         recorded = () =>
           this.ctx.storage.put(key, [...seen.slice(1 - recentMessageLimit), messageTs]);
 
-        const wiring = await this.wireTask(this.env, workspaceId, undefined, message);
+        const wiring = await this.wireTask(this.env, workspaceId, undefined, inbound);
         const {
           deps,
           chat,
@@ -184,6 +185,8 @@ export class ThreadAgent extends Agent<Env> {
           await replyPrivately(deps.chat, ref, userId, notEligible);
           return;
         }
+        const request = parseReplyModel(inbound.text);
+        const message = request ? { ...inbound, text: request.text } : inbound;
         const input = {
           id: taskId.parse(eventId),
           ref,
@@ -194,15 +197,16 @@ export class ThreadAgent extends Agent<Env> {
           text: message.text,
           commands: carlCommands(message, wiring),
         };
-        const command = parseMcpCommand(message);
-        const usage = command
-          ? undefined
-          : await usageCommand(message, {
-              store: workspace,
-              isAdmin: (member) => admins.isAdmin(member),
-            });
+        const command = request ? undefined : parseMcpCommand(message);
+        const usage =
+          request || command
+            ? undefined
+            : await usageCommand(message, {
+                store: workspace,
+                isAdmin: (member) => admins.isAdmin(member),
+              });
         const instructions =
-          command || usage
+          request || command || usage
             ? undefined
             : await instructionsCommand(message, {
                 store: workspace,
@@ -232,10 +236,11 @@ export class ThreadAgent extends Agent<Env> {
             ...scheduleCommands(wiring, message),
             testRun: (schedule: ScheduleRecord) => saved.push(schedule),
           };
-          const reply =
-            (await scheduleCommand(message, schedules)) ??
-            (await memoryCommand(message, memory(message))) ??
-            (await knowledgeCommand(message, knowledge(message)));
+          const reply = request
+            ? undefined
+            : ((await scheduleCommand(message, schedules)) ??
+              (await memoryCommand(message, memory(message))) ??
+              (await knowledgeCommand(message, knowledge(message))));
           if (reply) {
             await chat.postMessage(ref, reply);
             // A test run is a task, so it is admitted like one: not while Carl is paused or
@@ -244,7 +249,22 @@ export class ThreadAgent extends Agent<Env> {
               for (const schedule of saved) await this.testSchedule(schedule, ref, wiring);
             }
           } else if (await this.admitted(wiring, ref, userId)) {
-            await this.whileRunning((signal) => this.executeTask({ ...input, signal }, wiring));
+            const selection =
+              request &&
+              (await chooseReplyModel(request, wiring.modelChoices, model, () =>
+                chat.memberRole(workspaceId, userId),
+              ));
+            if (selection && "error" in selection) {
+              await chat.postMessage(ref, selection.error);
+              return;
+            }
+            if (selection?.note) await chat.postMessage(ref, selection.note);
+            const modelOverride = selection?.model;
+            await this.whileRunning((signal) =>
+              this.executeTask({ ...input, model: modelOverride ?? model, signal }, wiring, {
+                modelOverride,
+              }),
+            );
           }
         }
         if (message.trigger !== "follow-up") await this.ctx.storage.put("engaged", true);
@@ -280,10 +300,11 @@ export class ThreadAgent extends Agent<Env> {
 
       const attempt = { workspaceId, scheduleId, occurrence, attempt: run.attempt };
       const { creator, channelId, prompt, orgId, connectionId, notes, rule } = run.schedule;
-      const scheduleModel = run.schedule.model ?? undefined;
+      const modelOverride = run.schedule.model ?? undefined;
       const id = taskId.parse(`schedule:${scheduleId}:${String(occurrence)}`);
       let started = run.anchorTs !== null;
       let cost: (() => number) | undefined;
+      let permalink: (() => Promise<string | null>) | undefined;
       try {
         const wired = await this.wireTask(this.env, workspaceId);
         if ((wired.orgId ?? null) !== orgId) throw new NotInstalledError();
@@ -291,7 +312,7 @@ export class ThreadAgent extends Agent<Env> {
         cost = meter.cost;
         const thread = { ...wired, deps: { ...wired.deps, billing: meter.billing } };
         const { chat, maxOutputTokens } = thread;
-        const model = scheduleModel ?? thread.model;
+        const model = modelOverride ?? thread.model;
         const actor = { memberId: creator, orgId: orgId ?? undefined };
         const route = connectionId ? { connectionIds: [connectionId], actor } : undefined;
         // A run that ends before its task starts still shows in the creator's activity.
@@ -302,34 +323,22 @@ export class ThreadAgent extends Agent<Env> {
             { event: "start", kind: "schedule", scheduleId, channelId },
           );
         };
-        const pauseUnavailable = async (reason: string, pause: ScheduleFinish["pause"] = true) => {
+        const pauseUnavailable = async (
+          pause: NonNullable<ScheduleFinish["pause"]>,
+          reason?: string,
+        ) => {
           started = true;
           failedEarly();
-          const { paused } = await workspace.finishScheduleRun({
-            ...attempt,
-            outcome: "failed",
-            pause,
-          });
-          const notice = paused
-            ? `Paused schedule ${scheduleId} because its ${reason}\nResume it with \`@carl schedule resume ${scheduleId}\` once access is restored.`
-            : `Carl skipped a run of schedule ${scheduleId} because its ${reason}`;
-          await chat.postPrivateMessage(
-            { workspaceId, channelId, threadTs: destination.threadTs ?? "" },
-            creator,
-            notice,
-          );
+          await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause, reason });
         };
-        if (scheduleModel && unavailableScheduleModel(scheduleModel, thread)) {
+        if (modelOverride && unavailableModel(modelOverride, thread)) {
           agentLogger().warn("schedule.model.unavailable", {
             workspaceId,
             scheduleId,
-            provider: scheduleModel.provider,
-            modelId: scheduleModel.id,
+            provider: modelOverride.provider,
+            modelId: modelOverride.id,
           });
-          await pauseUnavailable(
-            `model \`${modelOptionValue(scheduleModel)}\` is unavailable.`,
-            "model_unavailable",
-          );
+          await pauseUnavailable("model_unavailable");
           return;
         }
         if (route && connectionId) {
@@ -341,8 +350,10 @@ export class ThreadAgent extends Agent<Env> {
               taskId: id,
               connectionId,
             });
-            const reason = selected?.notices[0] ?? "MCP connections are not configured.";
-            await pauseUnavailable(`connection \`${connectionId}\` is unavailable. ${reason}`);
+            await pauseUnavailable(
+              "connection_unavailable",
+              selected?.notices[0] ?? "MCP connections are not configured.",
+            );
             return;
           }
         }
@@ -377,12 +388,12 @@ export class ThreadAgent extends Agent<Env> {
           },
         );
         const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
-        const permalink = taskLink(chat, ref, id);
+        permalink = taskLink(chat, ref, id);
         started = true;
         const result = await this.executeTask({ ...input, text: prompt }, thread, {
           route,
           scheduleId,
-          scheduleModel,
+          modelOverride,
           permalink,
         });
         const report = {
@@ -391,7 +402,11 @@ export class ThreadAgent extends Agent<Env> {
           permalink: await permalink(),
         };
         if (result.outcome === "limit") {
-          const { paused } = await workspace.finishScheduleRun({ ...report, outcome: "limited" });
+          const { paused } = await workspace.finishScheduleRun({
+            ...report,
+            outcome: "limited",
+            limitMessage: result.message,
+          });
           await chat.postMessage(
             ref,
             paused
@@ -412,14 +427,16 @@ export class ThreadAgent extends Agent<Env> {
         } else {
           logger.error("schedule.run.failed", { workspaceId, taskId: id, code: errorCode(error) });
         }
-        const retry = !started && !notInstalled;
+        let retry = !started && !notInstalled;
         try {
-          await workspace.finishScheduleRun({
+          const { state } = await workspace.finishScheduleRun({
             ...attempt,
             outcome: retry ? "queued" : "failed",
             ...(cost && { cost: cost() }),
-            ...(notInstalled && { pause: true }),
+            permalink: await permalink?.(),
+            ...(notInstalled && { pause: "not_installed" as const }),
           });
+          retry &&= state !== "failed";
         } catch (finishError) {
           logger.error("schedule.finish.failed", {
             workspaceId,
@@ -441,7 +458,7 @@ export class ThreadAgent extends Agent<Env> {
     const { id: scheduleId, creator, prompt, connectionId, orgId, rule } = schedule;
     const { chat, maxOutputTokens } = wiring;
     const model = schedule.model ?? wiring.model;
-    if (schedule.model && unavailableScheduleModel(schedule.model, wiring)) {
+    if (schedule.model && unavailableModel(schedule.model, wiring)) {
       await chat.postMessage(
         ref,
         `Test run skipped because model \`${modelOptionValue(model)}\` is unavailable.`,
@@ -716,6 +733,7 @@ export class ThreadAgent extends Agent<Env> {
     wiring: ThreadWiring,
   ) {
     const task = { id: row.task_id, ref: row.thread, memberId: row.requester };
+    const modelOverride = state.modelOverride ?? state.scheduleModel;
     let running: AbortSignal | undefined;
     const outcome = await this.activity.track(
       task,
@@ -723,7 +741,7 @@ export class ThreadAgent extends Agent<Env> {
       { event: "resume" },
       () => running?.aborted === true,
       async () => {
-        if (state.scheduleModel && unavailableScheduleModel(state.scheduleModel, wiring)) {
+        if (modelOverride && unavailableModel(modelOverride, wiring)) {
           if (row.schedule_id !== null) {
             await (
               await wiring.workspace()
@@ -739,7 +757,7 @@ export class ThreadAgent extends Agent<Env> {
           await wiring.chat.postPrivateMessage(
             row.thread,
             row.requester,
-            `Carl stopped this run because model \`${modelOptionValue(state.scheduleModel)}\` is unavailable.`,
+            `Carl stopped this run because model \`${modelOptionValue(modelOverride)}\` is unavailable.`,
           );
           return { outcome: "failed" };
         }
@@ -774,11 +792,12 @@ export class ThreadAgent extends Agent<Env> {
             { workspaceId: row.thread.workspaceId, scheduleId },
             { notes: "", testRun: false },
           );
+    const modelOverride = state.modelOverride ?? state.scheduleModel;
     const task: TaskInput = {
       id: row.task_id,
       ref: row.thread,
       memberId: row.requester,
-      model: state.scheduleModel ?? wiring.model,
+      model: modelOverride ?? wiring.model,
       maxOutputTokens: wiring.maxOutputTokens,
       resume: { state, result },
       ...(trigger ? { trigger, commands: carlCommands(trigger, wiring) } : {}),
@@ -788,7 +807,7 @@ export class ThreadAgent extends Agent<Env> {
       task,
       orgId: row.org_id ?? undefined,
       scheduleId: row.schedule_id ?? undefined,
-      scheduleModel: state.scheduleModel,
+      modelOverride,
     };
     const deps = this.taskDeps(wiring, this.approvalsFor(context, wiring));
     const { mcp } = state;
@@ -825,7 +844,7 @@ export class ThreadAgent extends Agent<Env> {
 
   /** Stores the paused task, posts the approval message and arms its 24-hour expiry. */
   private async requestApproval(
-    { task, orgId, scheduleId, scheduleModel }: ApprovalContext,
+    { task, orgId, scheduleId, modelOverride }: ApprovalContext,
     wiring: ThreadWiring,
     { call, state }: { readonly call: PendingCall; readonly state: SuspendedTask },
   ) {
@@ -838,7 +857,7 @@ export class ThreadAgent extends Agent<Env> {
       trigger: task.trigger,
       scheduleId,
       call,
-      state: scheduleModel ? { ...state, scheduleModel } : state,
+      state: modelOverride ? { ...state, modelOverride } : state,
       now: Date.now(),
     });
     await this.schedule(new Date(expiresAt), "expireApproval", { id });
@@ -1004,7 +1023,7 @@ export class ThreadAgent extends Agent<Env> {
     options: TaskOptions = {},
   ): Promise<TaskOutcome> {
     const { mcp, orgId, coding } = wiring;
-    const { route, scheduleId, scheduleModel } = options;
+    const { route, scheduleId, modelOverride } = options;
     const reference =
       coding && !task.schedule?.githubPayload && startsCodingTask(task)
         ? parseGitHubReference(task.text)
@@ -1012,7 +1031,7 @@ export class ThreadAgent extends Agent<Env> {
     const { ref, memberId, id } = task;
     const trigger = task.trigger && (await this.withViewedChannel(task.trigger));
     const routed = trigger ? { ...task, trigger } : task;
-    const approvals = this.approvalsFor({ task: routed, orgId, scheduleId, scheduleModel }, wiring);
+    const approvals = this.approvalsFor({ task: routed, orgId, scheduleId, modelOverride }, wiring);
     // A test run never waits: the calls it would wait on are refused.
     const deps = this.taskDeps(wiring, task.schedule?.testRun ? undefined : approvals);
     if (mcp && (route || (!reference && task.prompt === undefined))) {

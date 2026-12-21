@@ -22,7 +22,7 @@ import { createTask, newTask, taskDefaults } from "./dashboard-tasks.js";
 import { learnedFactId, learnedFactSearch } from "./knowledge-runtime.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
-import { scheduleRoleLookupError } from "./schedule-model.js";
+import { modelRoleLookupError } from "./model-policy.js";
 import { scheduleChange } from "./schedule-records.js";
 import { agentConfig, agentLogger } from "./wiring/config.js";
 import { modeServices } from "./wiring/mode.js";
@@ -260,7 +260,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     const found = await this.#workspace(input.data);
     if (!found) return { notice: membersOnly };
     const role = await found.slack.memberRole(found.workspace, found.actor.memberId);
-    if (role === "lookup_failed") return { notice: scheduleRoleLookupError };
+    if (role === "lookup_failed") return { notice: modelRoleLookupError };
     if (role === "ineligible") return { notice: membersOnly };
     return createTask(found, input.data.task);
   }

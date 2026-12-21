@@ -11,9 +11,8 @@ import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
-import { scheduleModelError } from "./schedule-model.js";
-import type { ScheduleModelPolicy } from "./schedule-model.js";
-import { errorCode } from "./wiring/config.js";
+import { scheduleModelError } from "./model-policy.js";
+import type { ScheduleModelPolicy } from "./model-policy.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -24,6 +23,7 @@ import {
   handoverRequest,
   handoverDecision,
 } from "./schedule-records.js";
+import { errorCode } from "./wiring/config.js";
 import type {
   DraftOwner,
   StoredDraft,
@@ -67,7 +67,7 @@ const startRow = z.object({
 });
 const tableColumn = z.object({ name: z.string() });
 const hashRow = z.object({ webhook_hash: z.string().nullable() });
-const triggerRow = z.object({ trigger: scheduleTrigger, owner: memberId.nullable() });
+const finishedRow = startRow.pick({ trigger: true, anchorTs: true, owner: true });
 const revisionRow = z.object({ revision: z.number() });
 const offerRow = z.object({
   offer_id: z.uuid(),
@@ -198,6 +198,12 @@ interface ScheduleServices {
   validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
   sendOffer(schedule: ScheduleRecord, member: MemberId, id: string): Promise<void>;
   sendDm(member: MemberId, text: string): Promise<void>;
+  notify(
+    report: ScheduleFinish,
+    schedule: ScheduleRecord,
+    paused: boolean,
+    anchorTs: string | null,
+  ): Promise<void>;
 }
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
@@ -233,6 +239,7 @@ function eventOccurrence(after: number) {
 export class WorkspaceSchedules {
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
+  private readonly pendingFailureNotices = new Map<string, number>();
 
   constructor(
     private readonly sql: Agent<Env>["sql"],
@@ -258,7 +265,8 @@ export class WorkspaceSchedules {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       notes TEXT,
-      webhook_hash TEXT
+      webhook_hash TEXT,
+      failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
     const columns = columnNames(sql`PRAGMA table_info(schedules)`);
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
@@ -286,6 +294,8 @@ export class WorkspaceSchedules {
     )`;
     sql`CREATE INDEX IF NOT EXISTS schedule_offers_open
       ON schedule_offers (schedule_id) WHERE closed = 0`;
+    if (!columns.has("failure_notified"))
+      sql`ALTER TABLE schedules ADD COLUMN failure_notified INTEGER NOT NULL DEFAULT 0`;
     sql`CREATE TABLE IF NOT EXISTS schedule_drafts (
       key TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL,
@@ -516,8 +526,12 @@ export class WorkspaceSchedules {
     next: number | null,
     timer: string | null,
   ) {
+    const resumed = status === "active" && schedule.status !== "active";
     this.sql`UPDATE schedules SET status = ${status}, next_fire_at = ${next},
-      timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()} WHERE id = ${schedule.id}`;
+      timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()},
+      failure_notified = CASE WHEN ${Number(resumed)} = 1 THEN 0 ELSE failure_notified END
+      WHERE id = ${schedule.id}`;
+    if (resumed) this.pendingFailureNotices.delete(schedule.id);
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
@@ -664,10 +678,12 @@ export class WorkspaceSchedules {
           this.sql`UPDATE schedule_runs SET owner = ${schedule.creator}
             WHERE schedule_id = ${id} AND owner IS NULL`;
           this.sql`UPDATE schedules SET creator = ${target}, webhook_hash = NULL,
+            failure_notified = 0,
             updated_at = ${Date.now()} WHERE id = ${id}`;
         }
         this.dropOffer(id);
       });
+      if (decision === "accept") this.pendingFailureNotices.delete(id);
       this.services.audit(schedule.orgId ?? undefined, target, {
         kind: "schedule",
         action: decision === "accept" ? "handover_accepted" : "handover_declined",
@@ -1028,34 +1044,86 @@ export class WorkspaceSchedules {
    * Records a run's outcome. A terminal outcome adds a history row and drops the webhook payload
    * (ADR 0009); a retry records nothing.
    */
-  finish(request: ScheduleFinish) {
+  async finish(request: ScheduleFinish) {
     const { scheduleId, occurrence, attempt, outcome, pause } = request;
-    return this.serialize(async () => {
-      const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
-      const updated = this
-        .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
-          payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
-        WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
-          AND state = 'running' AND attempts = ${attempt} RETURNING trigger, owner`;
-      const row = updated[0];
-      if (row && state !== "queued") {
-        const { trigger } = triggerRow.parse(row);
+    const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
+    const finished = await this.serialize(async () => {
+      const finished = this.storage.transactionSync(() => {
+        const [row] = this
+          .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
+            payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
+          WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
+            AND state = 'running' AND attempts = ${attempt}
+          RETURNING trigger, anchor_ts AS anchorTs, owner`;
+        if (!row || state === "queued") return;
+        const { trigger, anchorTs, owner } = finishedRow.parse(row);
         const result = request.waiting && state === "done" ? "waiting" : state;
         this.recordHistory({ ...request, outcome: result }, trigger);
+        const schedule = this.get(scheduleId);
+        // After a handover, an old run's outcome belongs to its owner, not to the schedule.
+        const current = schedule === undefined || (owner ?? schedule.creator) === schedule.creator;
+        if (state === "done" && current) {
+          this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
+          this.pendingFailureNotices.delete(scheduleId);
+        }
+        const failed = result === "failed" || result === "limited";
+        const shouldPause = outcome === "limited" || pause !== undefined;
+        if (!failed && !shouldPause) return;
+        if (!schedule || schedule.status === "deleted") return;
+        const paused =
+          shouldPause &&
+          current &&
+          schedule.status !== "paused" &&
+          !(
+            schedule.status === "done" &&
+            (pause === "model_unavailable" || schedule.endAt !== null)
+          );
+        if (paused) this.updateTimer(schedule, "paused", null, null);
+        // A pause also counts as the notice for this streak.
+        const notify =
+          (paused || failed) &&
+          pause !== "not_installed" &&
+          (!current ||
+            this.sql`UPDATE schedules SET failure_notified = 1
+              WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
+              RETURNING id`.length > 0);
+        return {
+          schedule: { ...schedule, creator: owner ?? schedule.creator },
+          paused,
+          anchorTs,
+          notify,
+          current,
+        };
+      });
+      if (!finished) return;
+      if (finished.notify && finished.current) {
+        if (finished.paused) this.pendingFailureNotices.delete(scheduleId);
+        else this.pendingFailureNotices.set(scheduleId, occurrence);
       }
-      const schedule = row ? this.get(scheduleId) : undefined;
-      const owner = row ? (triggerRow.parse(row).owner ?? schedule?.creator) : undefined;
-      const paused = Boolean(
-        schedule &&
-        schedule.status !== "deleted" &&
-        schedule.status !== "paused" &&
-        owner === schedule.creator &&
-        (outcome === "limited" || pause) &&
-        !(schedule.status === "done" && (pause === "model_unavailable" || schedule.endAt !== null)),
-      );
-      if (paused && schedule) await this.stop(schedule, "paused");
-      return { paused, owner };
+      if (finished.paused && finished.schedule.timerId) {
+        try {
+          await this.services.cancel(finished.schedule.timerId);
+        } catch (error) {
+          this.services.logger.warn("schedule.pause.cancel.failed", { code: errorCode(error) });
+        }
+      }
+      return finished;
     });
+    if (finished?.notify) {
+      const notice = finished;
+      try {
+        await this.services.notify(request, notice.schedule, notice.paused, notice.anchorTs);
+      } catch (error) {
+        this.services.logger.warn("schedule.notice.failed", { code: errorCode(error) });
+        // A slow send can fail after a later run has already claimed a new notice.
+        if (!notice.paused && this.pendingFailureNotices.get(scheduleId) === occurrence)
+          this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
+      } finally {
+        if (!notice.paused && this.pendingFailureNotices.get(scheduleId) === occurrence)
+          this.pendingFailureNotices.delete(scheduleId);
+      }
+    }
+    return { state, paused: finished?.paused ?? false };
   }
 
   /** Adds one finished run to its schedule's history and keeps only the latest rows. */
