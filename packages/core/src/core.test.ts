@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { pendingCall } from "./agent/approval.js";
+import { mcpCatalogEntry } from "./mcp/contracts.js";
 import {
   ToolGate,
   ValidationError,
@@ -195,4 +197,26 @@ describe("tool gate", () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((chunk) => chunk.length <= 2_892 && !/&(?!amp;)/.test(chunk))).toBe(true);
   });
+});
+
+it("reads stored approvals and catalog entries with a removed preset", () => {
+  const stored = { connectionId: "c_aaaaaaaa", preset: "removed-preset" };
+  expect(
+    pendingCall.parse({
+      ...stored,
+      kind: "mcp",
+      toolCallId: "call-1",
+      tool: "create_draft",
+      connectionName: "Mail",
+      args: {},
+    }),
+  ).toMatchObject({ preset: undefined, tool: "create_draft" });
+  expect(
+    mcpCatalogEntry.parse({
+      ...stored,
+      name: "Mail",
+      summary: "Email",
+      private: true,
+    }),
+  ).toMatchObject({ preset: undefined, name: "Mail" });
 });
