@@ -12,7 +12,7 @@ import { quoteModelCost } from "@carl/metering";
 import { SlackChannels, memberChannels } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
 import { z } from "zod";
-import { canPinScheduleModel } from "./schedule-model.js";
+import { canChooseModel } from "./model-policy.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import type { agentConfig } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
@@ -76,7 +76,7 @@ export async function taskDefaults(services: TaskServices, isAdmin: boolean) {
     tz,
     cost: runCost(services, defaultModel),
     models: selection.choices
-      .filter((spec) => canPinScheduleModel(spec, defaultModel, isAdmin))
+      .filter((spec) => canChooseModel(spec, defaultModel, isAdmin))
       .map((spec) => ({ spec, cost: runCost(services, spec) })),
     memberChannels: channels?.names.map(({ id }) => id),
   };

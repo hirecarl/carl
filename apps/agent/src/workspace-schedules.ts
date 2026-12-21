@@ -10,8 +10,8 @@ import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
-import { scheduleModelError } from "./schedule-model.js";
-import type { ScheduleModelPolicy } from "./schedule-model.js";
+import { scheduleModelError } from "./model-policy.js";
+import type { ScheduleModelPolicy } from "./model-policy.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,

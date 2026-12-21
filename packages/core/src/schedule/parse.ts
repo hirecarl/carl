@@ -183,7 +183,10 @@ type ParseResult =
 
 function matchingModels(value: string, choices: readonly ModelSpec[]) {
   const qualified = choices.find((spec) => modelOptionValue(spec) === value);
-  return qualified ? [qualified] : choices.filter(({ id }) => id === value);
+  if (qualified) return [qualified];
+  const ids = choices.filter(({ id }) => id === value);
+  if (ids.length) return ids;
+  return choices.filter(({ provider, id }) => `${provider}/${id}` === value);
 }
 
 export function resolveScheduleModel(
