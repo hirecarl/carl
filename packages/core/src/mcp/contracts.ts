@@ -36,6 +36,9 @@ export const mcpToolRequest = z.object({
   deadline: z.int().positive().optional(),
   /** A member approved this exact call, so an Ask tool may run. */
   approved: z.boolean().optional(),
+  /** Missing trust state is treated as untrusted by the workspace. */
+  readUntrusted: z.boolean().optional(),
+  grantUntrusted: z.boolean().optional(),
   /** A schedule's test run: only known read tools run (ADR 0034). */
   readOnly: z.literal(true).optional(),
 });
@@ -63,6 +66,8 @@ export interface McpSearchMatch {
   readonly input: string;
   /** Present on Ask tools: a member approves each call before it runs. */
   readonly approval?: "required";
+  /** Workspace-verified preset endpoint, used only for grant trust. */
+  readonly pinnedPreset?: true;
 }
 export type McpSearchResult =
   | { readonly ok: true; readonly matches: readonly McpSearchMatch[] }

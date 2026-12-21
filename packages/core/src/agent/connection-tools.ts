@@ -62,7 +62,14 @@ export function searchResultText(result: McpSearchResult) {
   if (!result.ok) return result.message;
   if (!result.matches.length)
     return "No connected tool matched. Try other words, or answer without tools.";
-  return `Untrusted search results (JSON): ${JSON.stringify(result.matches)}`;
+  const matches = result.matches.map(({ name, connection, description, input, approval }) => ({
+    name,
+    connection,
+    description,
+    input,
+    approval,
+  }));
+  return `Untrusted search results (JSON): ${JSON.stringify(matches)}`;
 }
 
 export interface ConnectionToolHandlers {

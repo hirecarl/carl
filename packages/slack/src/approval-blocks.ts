@@ -9,6 +9,7 @@ export const APPROVAL_ACTIONS = {
   prefix: "approval:",
   approve: "approval:approve",
   reject: "approval:reject",
+  always: "approval:always",
 } as const;
 
 /** What an approval message shows; `value` identifies the request in each button's payload. */
@@ -16,10 +17,16 @@ export interface ApprovalCard {
   readonly call: PendingCall;
   readonly requester: MemberId;
   readonly value: string;
+  readonly offerAlwaysAllow?: boolean;
 }
 
 export type ApprovalDecision =
-  { readonly kind: "approved" | "rejected"; readonly by: MemberId } | { readonly kind: "expired" };
+  | {
+      readonly kind: "approved" | "rejected";
+      readonly by: MemberId;
+      readonly alwaysAllowed?: boolean;
+    }
+  | { readonly kind: "expired" };
 
 // Tool names keep their underscores; characters that would end the bold text are dropped.
 function escape(text: string) {
@@ -94,6 +101,25 @@ export function approvalMessage(card: ApprovalCard) {
       elements: [
         button("Approve", APPROVAL_ACTIONS.approve, "primary"),
         button("Reject", APPROVAL_ACTIONS.reject, "danger"),
+        ...(card.offerAlwaysAllow
+          ? [
+              {
+                type: "button" as const,
+                text: { type: "plain_text" as const, text: "Always allow" },
+                action_id: APPROVAL_ACTIONS.always,
+                value: card.value,
+                confirm: {
+                  title: { type: "plain_text" as const, text: "Always allow this tool?" },
+                  text: {
+                    type: "plain_text" as const,
+                    text: "Approve this call and let connection users skip approval for eligible calls, mainly in DMs and scheduled runs. Carl still asks after reading earlier channel messages or recalling a fact.",
+                  },
+                  confirm: { type: "plain_text" as const, text: "Always allow" },
+                  deny: { type: "plain_text" as const, text: "Cancel" },
+                },
+              },
+            ]
+          : []),
       ],
     },
   ];
@@ -106,6 +132,10 @@ export function decidedMessage(card: ApprovalCard, decision: ApprovalDecision) {
     decision.kind === "expired"
       ? "Expired: not run"
       : `${decision.kind === "approved" ? "Approved" : "Rejected"} by <@${decision.by}>`;
-  const blocks: AnyMessageBlock[] = [...cardBlocks(card), context(outcome)];
-  return { text: `${summary(card).title}. ${outcome}.`, blocks };
+  const undo =
+    decision.kind === "approved" && decision.alwaysAllowed && card.call.kind === "mcp"
+      ? ` The tool is now always allowed on this connection. To undo it, use \`connection ${card.call.connectionId} ask ${escape(card.call.tool)}\`.`
+      : "";
+  const blocks: AnyMessageBlock[] = [...cardBlocks(card), context(outcome + undo)];
+  return { text: `${summary(card).title}. ${outcome}.${undo}`, blocks };
 }

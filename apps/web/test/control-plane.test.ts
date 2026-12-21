@@ -28,6 +28,7 @@ import {
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
+import ConnectionDetail from "../app/routes/connection.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import Schedules from "../app/routes/schedules.js";
 import { loader as modelLoader } from "../app/routes/model.js";
@@ -1574,6 +1575,39 @@ it("shows a failed sign-in's reference code on the Connections page", async () =
   expect(junk).toMatchObject({ failed: "Apollo", reference: undefined });
 });
 
+it("renders Ask and shows Off for a tool with an inactive grant", async () => {
+  const loaderData = {
+    team: workspaceId.parse("TTOOLS"),
+    role: "admin",
+    preset: "linear",
+    notice: undefined,
+    connection: {
+      id: "c_aaaaaaaa",
+      name: "Linear",
+      host: "mcp.linear.app",
+      status: "active",
+      private: false,
+      tools: [{ name: "save_issue", policy: "off", alwaysAllowed: true }],
+    },
+  } satisfies Parameters<typeof ConnectionDetail>[0]["loaderData"];
+  const handler = createStaticHandler([
+    {
+      path: "/app/connections/c_aaaaaaaa",
+      element: createElement(ConnectionDetail, { loaderData }),
+    },
+  ]);
+  const context = await handler.query(new Request(`${origin}/app/connections/c_aaaaaaaa`));
+  if (context instanceof Response) throw new Error("Expected a connection page");
+  const router = createStaticRouter(handler.dataRoutes, context);
+  const stream = await renderToReadableStream(
+    createElement(StaticRouterProvider, { router, context }),
+  );
+  const html = await new Response(stream).text();
+  expect(html).toMatch(/<button[^>]*value="ask"[^>]*>Ask/);
+  expect(html).toContain(">Off</span>");
+  expect(html).not.toContain(">Always allow</span>");
+});
+
 it("returns to the Connections list after a connection's page disconnects it", async () => {
   const owner = await signIn("WebDisconnect");
   mockSlackInstall(
@@ -1635,6 +1669,27 @@ it("returns to the Connections list after a connection's page disconnects it", a
   await expect(disconnect()).resolves.toEqual({
     notice: "Only the connection owner can do that.",
   });
+  run.mockResolvedValueOnce({ kind: "message", text: "get_contact now asks before running." });
+  await expect(
+    connectionsAction(
+      new Request(`${origin}/app/connections/c_aaaaaaaa`, {
+        method: "POST",
+        headers: { Cookie: owner.cookie, Origin: origin },
+        body: new URLSearchParams({
+          intent: "ask",
+          team: "TDISCONNECT",
+          id: "c_aaaaaaaa",
+          tool: "get_contact",
+        }),
+      }),
+      services(),
+    ),
+  ).resolves.toEqual({ notice: "get_contact now asks before running." });
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: { kind: "ask", id: "c_aaaaaaaa", tool: "get_contact" },
+    }),
+  );
 });
 
 it("lists and starts connections for the signed-in Slack member through the agent", async () => {

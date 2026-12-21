@@ -123,6 +123,7 @@ interface McpPresetDefinition {
    * checked against its published tool list. Every other tool asks first.
    */
   readonly readOnly: ReadonlySet<string>;
+  readonly alwaysAllowWrites?: ReadonlyMap<string, readonly string[]>;
   /** What the read-only tools let Carl do, for the connected message. */
   readonly capabilities: string;
   /** Other words that name the preset in requests and in `connect`. */
@@ -139,6 +140,25 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     url: "https://mcp.linear.app/mcp",
     auth: "oauth",
     docs: "https://linear.app/docs/mcp",
+    alwaysAllowWrites: new Map([
+      // Legacy create argument confirmed by agent/mcp-task.test.ts.
+      ["create_issue", ["title"]],
+      // https://linear.app/integrations/slack and https://github.com/linear/linear/issues/1049
+      [
+        "save_issue",
+        [
+          "id",
+          "title",
+          "description",
+          "assignee",
+          "labels",
+          "priority",
+          "state",
+          "team",
+          "project",
+        ],
+      ],
+    ]),
     capabilities: "look up issues, projects, cycles, documents and comments",
     readOnly: new Set([
       // Verified against the live Linear server's tool list on 2026-12-05.
@@ -267,6 +287,14 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     auth: "oauth",
     docs: "https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-rovo-mcp-server-settings/",
     aliases: ["jira", "confluence"],
+    // https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/ (presets.test.ts)
+    // https://github.com/atlassian/atlassian-mcp-server/tree/main/skills
+    alwaysAllowWrites: new Map([
+      [
+        "createJiraIssue",
+        ["cloudId", "projectKey", "issueType", "summary", "description", "assignee"],
+      ],
+    ]),
     capabilities: "search and read Jira issues and Confluence pages",
     // Primary tools in Atlassian's read and search groups, from
     // https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/ on 2026-12-08.
@@ -442,6 +470,7 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     auth: "oauth",
     oauthClient: { vendor: "asana" },
     docs: "https://developers.asana.com/docs/using-asanas-mcp-server",
+    // https://developers.asana.com/docs/mcp-tools-reference (presets.test.ts)
     capabilities: "search and read tasks, projects, portfolios, status updates and teammates",
     // Read tools from https://developers.asana.com/docs/mcp-tools-reference on 2026-12-10.
     // Creates, updates, deletes and comments ask. `search_tasks` needs a paid Asana plan.
@@ -566,6 +595,11 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     url: "https://mcp.clickup.com/mcp",
     auth: "oauth",
     docs: "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+    // https://developer.clickup.com/docs/mcp-tools (presets.test.ts)
+    // https://developer.clickup.com/docs/mcp-tools
+    alwaysAllowWrites: new Map([
+      ["clickup_update_task", ["workspace_id", "task_id", "name", "description", "status"]],
+    ]),
     capabilities: "search and read tasks, comments, docs, chat messages, lists and time entries",
     // Tools of type Read with no side effects in https://developer.clickup.com/docs/mcp-tools
     // on 2026-12-11, without attachment downloads and the operator tools. Writes ask.

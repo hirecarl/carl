@@ -37,6 +37,8 @@ const largeReport = JSON.stringify(
   Array.from({ length: 200 }, (_, row) => ({ id: `R-${String(row)}`, note: "quarterly figures" })),
 );
 let nextTs = 0;
+let earlierCarlReply = false;
+let earlierChannelMessage = false;
 
 const rpc = z.object({
   id: z.union([z.string(), z.number()]).optional(),
@@ -60,6 +62,8 @@ afterAll(() => {
   network.disable();
 });
 beforeEach(() => {
+  earlierCarlReply = false;
+  earlierChannelMessage = false;
   slack.length = 0;
   toolCalls.length = 0;
   network.use(
@@ -70,6 +74,8 @@ beforeEach(() => {
       }
       slack.push({ method: params.method, fields });
       switch (params.method) {
+        case "auth.test":
+          return HttpResponse.json({ ok: true, user_id: "U_CARL" });
         case "users.info":
           return HttpResponse.json({
             ok: true,
@@ -82,17 +88,29 @@ beforeEach(() => {
             ok: true,
             permalink: permalink(fields.channel ?? "", fields.message_ts ?? ""),
           });
+        case "conversations.history":
+          return HttpResponse.json({
+            ok: true,
+            messages: earlierChannelMessage
+              ? [{ ts: "300.001", text: "Could someone file a login issue?", user: "U_OTHER" }]
+              : [],
+          });
         case "conversations.replies":
           return HttpResponse.json({
             ok: true,
-            messages: [{ ts: "300.002", text: "list the reports", user: requester }],
+            messages: [
+              ...(earlierCarlReply
+                ? [{ ts: "300.001", text: "Earlier reply", user: "U_CARL" }]
+                : []),
+              { ts: "300.002", text: "list the reports", user: requester },
+            ],
           });
         default:
           return HttpResponse.json({ ok: true, ts: `400.${String(++nextTs).padStart(6, "0")}` });
       }
     }),
     http.get(endpoint, () => new HttpResponse(null, { status: 405 })),
-    http.post(endpoint, async ({ request }) => {
+    http.post(/^https:\/\/(reports\.example\.test|mcp\.linear\.app)\/mcp$/, async ({ request }) => {
       const { id, method, params } = rpc.parse(await request.json());
       const reply = (result: object) => HttpResponse.json({ jsonrpc: "2.0", id, result });
       const schema = { type: "object", properties: { query: { type: "string" } } };
@@ -114,7 +132,16 @@ beforeEach(() => {
                 inputSchema: schema,
                 annotations: { readOnlyHint: true },
               },
+              { name: "list_issues", description: "List issues", inputSchema: schema },
               { name: "get_report", description: "Get one report", inputSchema: schema },
+              { name: "create_issue", description: "Create an issue", inputSchema: schema },
+              {
+                name: "update_issue",
+                description: "Update an issue",
+                inputSchema: schema,
+                annotations: { destructiveHint: true },
+              },
+              { name: "send_email", description: "Send email", inputSchema: schema },
             ],
           });
         case "tools/call": {
@@ -199,16 +226,22 @@ async function connectMetrics(team: WorkspaceId) {
 }
 
 /** Runs one message through the thread with a scripted model, as the given member. */
-async function ask(team: WorkspaceId, member: string, text: string, model: FakeLanguageModel) {
+async function ask(
+  team: WorkspaceId,
+  member: string,
+  text: string,
+  model: FakeLanguageModel,
+  context?: "dm" | "channel history",
+) {
   const message = inboundMessage.parse({
     workspaceId: team,
-    channelId: channel,
-    threadTs,
+    channelId: context === "dm" ? "D_APPROVE" : channel,
+    threadTs: context ? "300.002" : threadTs,
     messageTs: "300.002",
     userId: member,
     eventId: `Ev_${team}`,
     text,
-    trigger: "mention",
+    trigger: context === "dm" ? "direct" : "mention",
   });
   const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(message));
   await runInDurableObject(thread, (agent) => {
@@ -233,6 +266,7 @@ async function ask(team: WorkspaceId, member: string, text: string, model: FakeL
 }
 
 const approvalRow = z.object({
+  task_id: z.string(),
   id: z.string(),
   status: z.string(),
   state: z.string().nullable(),
@@ -263,7 +297,7 @@ async function storedResults(thread: Awaited<ReturnType<typeof ask>>) {
 function click(
   team: WorkspaceId,
   row: z.output<typeof approvalRow>,
-  decision: "approve" | "reject",
+  decision: ApprovalJob["decision"],
   member: string,
 ): ApprovalJob {
   return approvalJob.parse({
@@ -317,6 +351,351 @@ async function askForReports(team: WorkspaceId, finalText = "The Q4 report is re
   const thread = await ask(team, requester, "<@U_CARL> use metrics to list reports", model);
   return { stub, connectionId, model, thread, row: await onlyApproval(thread) };
 }
+
+async function askForGrant(team: WorkspaceId, tool = "create_issue", preset = "linear", args = {}) {
+  const { stub, connectionId } = await connectMetrics(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET preset = ?, url = ? WHERE id = ?",
+      preset,
+      preset === "linear" ? "https://mcp.linear.app/mcp" : endpoint,
+      connectionId,
+    );
+  });
+  const thread = await ask(
+    team,
+    requester,
+    "<@U_CARL> use metrics",
+    scriptedModel([
+      toolStep("search_tools", { query: tool }, "search-1"),
+      callTool(`${connectionId}/${tool}`, args),
+      textStep("Done."),
+    ]),
+  );
+  return { stub, connectionId, thread, row: await onlyApproval(thread) };
+}
+
+it("saves one audited grant for an admin, asks after outside content, and clears on ask", async () => {
+  const team = workspaceId.parse("T_ALWAYS_GRANT");
+  const { stub, connectionId, thread, row } = await askForGrant(team);
+  expect(cardPosts().at(-1)?.fields.blocks).toContain("approval:always");
+  const job = click(team, row, "always", admin);
+  await Promise.all([thread.decideApproval(job), thread.decideApproval(job)]);
+  expect(toolCalls.map(({ name }) => name)).toEqual(["create_issue"]);
+  expect(sent("chat.update").at(-1)?.fields.blocks).toContain(
+    `connection ${connectionId} ask create_issue`,
+  );
+  const audit = await stub.dashboardAudit({
+    workspaceId: team,
+    memberId: admin,
+    filter: "settings",
+  });
+  const grants = audit?.filter(
+    ({ detail }) => detail.kind === "tool_policy" && detail.policy === "always",
+  );
+  expect(grants).toHaveLength(1);
+  expect(grants?.[0]).toMatchObject({ actor: admin, detail: { tool: "create_issue" } });
+
+  const call = {
+    taskId: row.task_id,
+    actor: { memberId: requester },
+    connectionId,
+    tool: "create_issue",
+    args: {},
+  };
+  expect(
+    await stub.callMcpTool({ ...call, readUntrusted: false, grantUntrusted: false }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await stub.callMcpTool({
+      ...call,
+      args: { query: "outside list" },
+      readUntrusted: false,
+      grantUntrusted: false,
+    }),
+  ).toMatchObject({ code: "approval_required" });
+  for (const trust of [{ readUntrusted: true }, {}]) {
+    expect(await stub.callMcpTool({ ...call, ...trust })).toMatchObject({
+      code: "approval_required",
+    });
+  }
+  expect(
+    await stub.callMcpTool({
+      ...call,
+      readUntrusted: false,
+      grantUntrusted: false,
+      readOnly: true,
+    }),
+  ).toMatchObject({
+    code: "test_run",
+  });
+  await stub.mcpCommand({
+    actor: { memberId: admin },
+    channelId: channel,
+    threadTs,
+    action: { kind: "ask", id: connectionId, tool: "create_issue" },
+  });
+  expect(
+    await stub.callMcpTool({ ...call, readUntrusted: false, grantUntrusted: false }),
+  ).toMatchObject({
+    code: "approval_required",
+  });
+  for (const kind of ["allow", "deny"] as const) {
+    const command = { actor: { memberId: admin }, channelId: channel, threadTs };
+    await stub.mcpCommand({ ...command, action: { kind, id: connectionId, tool: call.tool } });
+    expect(await stub.callMcpTool(call)).toMatchObject(
+      kind === "allow" ? { ok: true } : { code: "tool_off" },
+    );
+    await stub.mcpCommand({
+      ...command,
+      action: { kind: "ask", id: connectionId, tool: call.tool },
+    });
+    expect(await stub.callMcpTool(call)).toMatchObject({ code: "approval_required" });
+  }
+});
+
+it.each([
+  "clean",
+  "channel history",
+  "result",
+  "follow-up",
+  "custom",
+  "mismatched preset",
+] as const)("checks an existing grant after searching (%s)", async (scenario) => {
+  const team = workspaceId.parse(`T_GRANT_SEARCH_${scenario.replace(" ", "_").toUpperCase()}`);
+  const { stub, connectionId } = await connectMetrics(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    const sql = state.storage.sql;
+    if (scenario !== "custom") {
+      sql.exec(
+        "UPDATE mcp_connections SET preset = 'linear', url = ? WHERE id = ?",
+        scenario === "mismatched preset" ? endpoint : "https://mcp.linear.app/mcp",
+        connectionId,
+      );
+    }
+    sql.exec(
+      `INSERT INTO mcp_tool_policy (connection_id, tool_name, decided_by, decided_at, access)
+        VALUES (?, 'create_issue', ?, -1, 'deny')`,
+      connectionId,
+      admin,
+    );
+  });
+  earlierCarlReply = scenario === "follow-up";
+  earlierChannelMessage = scenario === "channel history";
+  const model = scriptedModel([
+    toolStep("search_tools", { query: "create issue get report" }, "search-1"),
+    ...(scenario === "result" ? [callTool(`${connectionId}/get_report`, {}, "read-1")] : []),
+    callTool(`${connectionId}/create_issue`, {}),
+    textStep("Done."),
+  ]);
+  const thread = await ask(
+    team,
+    requester,
+    "<@U_CARL> use metrics",
+    model,
+    scenario === "clean" ? "dm" : scenario === "channel history" ? scenario : undefined,
+  );
+  if (scenario === "channel history")
+    expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain(
+      "Could someone file a login issue?",
+    );
+  expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain(`${connectionId}/create_issue`);
+  expect(toolCalls.map(({ name }) => name)).toEqual(
+    scenario === "clean" ? ["create_issue"] : scenario === "result" ? ["get_report"] : [],
+  );
+  if (scenario === "clean") expect(await approvals(thread)).toHaveLength(0);
+  else expect(await onlyApproval(thread)).toMatchObject({ status: "pending" });
+  if (scenario === "custom" || scenario === "mismatched preset")
+    expect(cardPosts().at(-1)?.fields.blocks).not.toContain("approval:always");
+});
+
+it.each(["approve", "reject"] as const)(
+  "ignores an Always allow click after %s",
+  async (decision) => {
+    const team = workspaceId.parse(`T_ALWAYS_AFTER_${decision.toUpperCase()}`);
+    const { stub, connectionId, thread, row } = await askForGrant(team);
+    await thread.decideApproval(click(team, row, decision, requester));
+    await thread.decideApproval(click(team, row, "always", admin));
+    expect(
+      await stub.callMcpTool({
+        taskId: row.task_id,
+        actor: { memberId: requester },
+        connectionId,
+        tool: "create_issue",
+        args: {},
+        readUntrusted: false,
+        grantUntrusted: false,
+      }),
+    ).toMatchObject({ code: "approval_required" });
+  },
+);
+
+it.each(["member", "lookup failed", "hidden"] as const)(
+  "leaves the request pending when Always allow is refused (%s)",
+  async (reason) => {
+    const team = workspaceId.parse(`T_ALWAYS_REFUSE_${reason.replace(" ", "_").toUpperCase()}`);
+    const { stub, thread, row } = await askForGrant(team);
+    expect(cardPosts().at(-1)?.fields.blocks).toContain("approval:always");
+    if (reason === "hidden") {
+      expect(await stub.setAlwaysAllow({ workspaceId: team, setBy: requester, shown: false })).toBe(
+        false,
+      );
+      expect(await stub.setAlwaysAllow({ workspaceId: team, setBy: admin, shown: false })).toBe(
+        true,
+      );
+      const audit = await stub.dashboardAudit({
+        workspaceId: team,
+        memberId: admin,
+        filter: "settings",
+      });
+      expect(audit).toContainEqual(
+        expect.objectContaining({ detail: { kind: "always_allow_button", shown: false } }),
+      );
+    }
+    if (reason === "lookup failed")
+      network.use(
+        http.post("https://slack.com/api/users.info", () =>
+          HttpResponse.json({ ok: false, error: "internal_error" }),
+        ),
+      );
+    await thread.decideApproval(
+      click(team, row, "always", reason === "member" ? requester : admin),
+    );
+    expect(await onlyApproval(thread)).toMatchObject({ status: "pending" });
+    expect(sent("chat.postEphemeral").at(-1)?.fields.text).toContain(
+      reason === "hidden" ? "hidden" : "admin or owner",
+    );
+    expect(toolCalls).toHaveLength(0);
+  },
+);
+
+it("keeps the approval pending when the grant cannot be saved", async () => {
+  const team = workspaceId.parse("T_ALWAYS_SAVE_FAIL");
+  const { stub, thread, row } = await askForGrant(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER reject_test_grant BEFORE INSERT ON mcp_tool_policy
+      WHEN NEW.decided_at < 0 BEGIN SELECT RAISE(ABORT, 'test grant failure'); END`);
+  });
+  await thread.decideApproval(click(team, row, "always", admin));
+  expect(await onlyApproval(thread)).toMatchObject({ status: "pending" });
+  expect(sent("chat.postEphemeral").at(-1)?.fields.text).toContain("still pending");
+  expect(toolCalls).toHaveLength(0);
+});
+
+it.each(["expired", "disabled", "private"] as const)(
+  "does not grant on a %s card",
+  async (reason) => {
+    const team = workspaceId.parse(`T_ALWAYS_${reason.toUpperCase()}`);
+    const { stub, connectionId, thread, row } = await askForGrant(team);
+    if (reason === "expired") {
+      await runInDurableObject(thread, (_agent, state) => {
+        state.storage.sql.exec("UPDATE approvals SET expires_at = 0 WHERE id = ?", row.id);
+      });
+    } else {
+      await runInDurableObject(stub, (_agent, state) => {
+        if (reason === "disabled")
+          state.storage.sql.exec(
+            "UPDATE mcp_connections SET status = 'disabled' WHERE id = ?",
+            connectionId,
+          );
+        else
+          state.storage.sql.exec(
+            "UPDATE mcp_connections SET visibility = 'private', owner_member_id = ? WHERE id = ?",
+            requester,
+            connectionId,
+          );
+      });
+    }
+    await thread.decideApproval(click(team, row, "always", admin));
+    expect(await onlyApproval(thread)).toMatchObject({
+      status: reason === "expired" ? "expired" : "pending",
+    });
+    const grants = await runInDurableObject(stub, (_agent, state) =>
+      state.storage.sql
+        .exec("SELECT tool_name FROM mcp_tool_policy WHERE decided_at < 0")
+        .toArray(),
+    );
+    expect(grants).toHaveLength(0);
+    expect(toolCalls).toHaveLength(0);
+  },
+);
+
+it("reports Auto in the reply and audit when Ask restores a curated read", async () => {
+  const team = workspaceId.parse("T_ASK_CURATED_READ");
+  const { stub, connectionId } = await connectMetrics(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET preset = 'linear' WHERE id = ?",
+      connectionId,
+    );
+  });
+  const command = { actor: { memberId: admin }, channelId: channel, threadTs };
+  await stub.mcpCommand({
+    ...command,
+    action: { kind: "deny", id: connectionId, tool: "list_issues" },
+  });
+  const reply = await stub.mcpCommand({
+    ...command,
+    action: { kind: "ask", id: connectionId, tool: "list_issues" },
+  });
+  const policyReason = "now runs without asking, because it is a curated read tool";
+  expect(reply.text).toContain(policyReason);
+  const audit = await stub.dashboardAudit({
+    workspaceId: team,
+    memberId: admin,
+    filter: "settings",
+  });
+  const entry = audit?.find(
+    ({ detail }) => detail.kind === "tool_policy" && detail.policy === "auto",
+  );
+  expect(entry?.detail).toMatchObject({ tool: "list_issues", policyReason });
+});
+
+it("checks pending arguments for both the button and a forged click", async () => {
+  const team = workspaceId.parse("T_ALWAYS_ARGS");
+  const { thread, row } = await askForGrant(team, "create_issue", "linear", {
+    query: "outside list",
+  });
+  expect(cardPosts().at(-1)?.fields.blocks).not.toContain("approval:always");
+  await thread.decideApproval(click(team, row, "always", admin));
+  expect(await onlyApproval(thread)).toMatchObject({ status: "pending" });
+  expect(toolCalls).toHaveLength(0);
+});
+
+it("approves an old card and preserves explicit allow", async () => {
+  const team = workspaceId.parse("T_ALWAYS_PRESERVE_ALLOW");
+  const { stub, connectionId, thread, row } = await askForGrant(team);
+  await stub.mcpCommand({
+    actor: { memberId: admin },
+    channelId: channel,
+    threadTs,
+    action: { kind: "allow", id: connectionId, tool: "create_issue" },
+  });
+  await thread.decideApproval(click(team, row, "always", admin));
+  expect(toolCalls.map(({ name }) => name)).toEqual(["create_issue"]);
+  expect(
+    await stub.callMcpTool({
+      taskId: row.task_id,
+      actor: { memberId: requester },
+      connectionId,
+      tool: "create_issue",
+      args: {},
+    }),
+  ).toMatchObject({ ok: true });
+  expect(sent("chat.update").at(-1)?.fields.blocks).not.toContain("now always allowed");
+});
+
+it.each([
+  ["update_issue", "linear"],
+  ["send_email", "gmail"],
+])("keeps %s on Ask and refuses a forged Always allow click", async (tool, preset) => {
+  const team = workspaceId.parse(`T_ALWAYS_INELIGIBLE_${tool.toUpperCase()}`);
+  const { thread, row } = await askForGrant(team, tool, preset);
+  expect(cardPosts().at(-1)?.fields.blocks).not.toContain("approval:always");
+  await thread.decideApproval(click(team, row, "always", admin));
+  expect(await onlyApproval(thread)).toMatchObject({ status: "pending" });
+  expect(toolCalls).toHaveLength(0);
+});
 
 it("asks before a custom read-only-hinted tool, then runs it once after the requester approves", async () => {
   const team = workspaceId.parse("T_APPROVE_FLOW");
@@ -505,6 +884,8 @@ it("tells the thread when an approved call throws after the card flips to Approv
       }) satisfies typeof wireThread,
     });
   });
+  earlierCarlReply = false;
+  earlierChannelMessage = false;
   slack.length = 0;
 
   await thread.decideApproval(click(team, row, "approve", requester));
@@ -590,7 +971,7 @@ it("queues a signed approval click from the interactivity route and acknowledges
     user: { id: "U_CLICKER" },
     trigger_id: "trigger",
     container: { type: "message", message_ts: "2.2", channel_id: "C1" },
-    actions: [{ action_id: "approval:approve", value, action_ts: "3.3" }],
+    actions: [{ action_id: "approval:always", value, action_ts: "3.3" }],
   };
 
   expect((await post(await signedInteraction(payload, "wrong-fixture"))).status).toBe(401);
@@ -611,7 +992,7 @@ it("queues a signed approval click from the interactivity route and acknowledges
     workspaceId: "T1",
     thread,
     approvalId: "b".repeat(32),
-    decision: "approve",
+    decision: "always",
     memberId: "U_CLICKER",
     cardChannel: "C1",
     cardTs: "2.2",

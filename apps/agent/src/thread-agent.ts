@@ -575,7 +575,11 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("workspace.not_installed", fields);
       return;
     }
-    if (job.memberId !== row.requester && !(await wiring.admins.isAdmin(job.memberId))) {
+    if (
+      job.decision !== "always" &&
+      job.memberId !== row.requester &&
+      !(await wiring.admins.isAdmin(job.memberId))
+    ) {
       await wiring.chat.postEphemeral(
         cardRef(row),
         job.memberId,
@@ -584,8 +588,11 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("approval.refused", { ...fields, code: "not_requester_or_admin" });
       return;
     }
-    const approve = job.decision === "approve";
     const now = Date.now();
+    const always = job.decision === "always";
+    const grant = always ? await this.grantAlwaysAllow(row, job, wiring) : undefined;
+    if (always && !grant) return;
+    const approve = job.decision !== "reject";
     const decided = this.approvals.decide(
       row.id,
       approve ? "running" : "rejected",
@@ -614,7 +621,7 @@ export class ThreadAgent extends Agent<Env> {
             link,
             detail: {
               kind: "approval",
-              decision: job.decision,
+              decision: approve ? "approve" : "reject",
               channelId: row.thread.channelId,
               tool: auditToolName(row.call.tool),
             },
@@ -628,6 +635,7 @@ export class ThreadAgent extends Agent<Env> {
     await this.updateCard(decided, wiring, {
       kind: approve ? "approved" : "rejected",
       by: job.memberId,
+      ...(grant === "saved" && { alwaysAllowed: true }),
     });
     try {
       const { state } = decided;
@@ -685,6 +693,48 @@ export class ThreadAgent extends Agent<Env> {
   /** Deletes a task's stored results unless it waits on another approval. */
   private async clearResults(task: ApprovalRow["task_id"]) {
     if (!this.approvals.waitingTasks().includes(task)) await this.results.clear(task);
+  }
+
+  private async grantAlwaysAllow(row: ApprovalRow, job: ApprovalJob, wiring: ThreadWiring) {
+    const call = row.call;
+    if (call.kind !== "mcp") {
+      await wiring.chat.postEphemeral(
+        cardRef(row),
+        job.memberId,
+        "Always allow is only available for eligible connection tools.",
+      );
+      return false;
+    }
+    const outcome = await wiring
+      .workspace()
+      .then((workspace) =>
+        workspace.grantAlwaysAllow({
+          workspaceId: job.workspaceId,
+          actor: { memberId: job.memberId, orgId: wiring.orgId },
+          connectionId: call.connectionId,
+          tool: call.tool,
+          args: call.args,
+          expiresAt: row.expires_at,
+          id: row.id,
+        }),
+      )
+      .catch((error: unknown) => {
+        agentLogger().warn("approval.grant_failed", { approvalId: row.id, code: errorCode(error) });
+        return "failed" as const;
+      });
+    if (outcome === "saved" || outcome === "already_allowed") return outcome;
+    if (outcome === "expired") {
+      await this.expire(row.id);
+      return false;
+    }
+    const messages = {
+      admin_required: "Only a Slack workspace admin or owner can use Always allow.",
+      hidden: "Always allow is hidden in this workspace.",
+      unavailable: "Always allow is unavailable for this tool or connection.",
+      failed: "Carl couldn't confirm that the setting was saved. This request is still pending.",
+    };
+    await wiring.chat.postEphemeral(cardRef(row), job.memberId, messages[outcome]);
+    return false;
   }
 
   private async updateCard(
@@ -849,6 +899,22 @@ export class ThreadAgent extends Agent<Env> {
       call,
       requester: task.memberId,
       value: JSON.stringify({ thread: this.name, id }),
+      ...(call.kind === "mcp" &&
+        (await wiring
+          .workspace()
+          .then((workspace) =>
+            workspace.offerAlwaysAllow({
+              workspaceId: task.ref.workspaceId,
+              actor: { memberId: task.memberId, orgId },
+              connectionId: call.connectionId,
+              tool: call.tool,
+              args: call.args,
+            }),
+          )
+          .catch((error: unknown) => {
+            agentLogger().warn("approval.offer_failed", { approvalId: id, code: errorCode(error) });
+            return false;
+          })) && { offerAlwaysAllow: true }),
     };
     const posted = await chat.postApprovalCard(task.ref, card, direct ? task.memberId : undefined);
     this.approvals.setCard(id, posted.channelId, posted.ts);

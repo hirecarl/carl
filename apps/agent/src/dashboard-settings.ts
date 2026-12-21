@@ -11,6 +11,7 @@ import type { WorkspaceAgent } from "./workspace-agent.js";
 
 const amount = z.string().max(24);
 export const settingsChange = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("always-allow"), shown: z.boolean() }),
   z.object({ kind: z.literal("instructions"), text: workspaceInstructionsInput }),
   z.object({ kind: z.literal("model"), value: modelChange.shape.value }),
   z.object({ kind: z.literal("mode"), mode: z.enum(["credits", "own"]) }),
@@ -25,6 +26,7 @@ export const settingsChange = z.discriminatedUnion("kind", [
 type Change = z.output<typeof settingsChange>;
 type SettingsStore = Pick<
   DurableObjectStub<WorkspaceAgent>,
+  | "setAlwaysAllow"
   | "setWorkspaceInstructions"
   | "setDefaultModel"
   | "setAiMode"
@@ -45,6 +47,10 @@ export async function changeSettings(
 ) {
   const by = { workspaceId, setBy: member };
   switch (action.kind) {
+    case "always-allow":
+      return (await store.setAlwaysAllow({ ...by, shown: action.shown }))
+        ? "Approval button setting saved."
+        : "Only a Slack workspace admin or owner can change this setting.";
     case "instructions":
       await store.setWorkspaceInstructions({ ...by, text: action.text });
       return "Workspace instructions saved.";

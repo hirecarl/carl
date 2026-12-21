@@ -78,6 +78,27 @@ export default function Instructions({ loaderData, actionData }: Route.Component
           </div>
         </Panel>
       )}
+      {settings?.alwaysAllowShown !== undefined && (
+        <Panel id="approval-buttons" title="Approval buttons">
+          <div className="panel-body">
+            <SettingsForm team={team} kind="always-allow" className="inline-form">
+              <label>
+                Always allow on approval cards
+                <select
+                  className="field"
+                  name="shown"
+                  defaultValue={settings.alwaysAllowShown ? "yes" : "no"}
+                  key={String(settings.alwaysAllowShown)}
+                >
+                  <option value="yes">Show</option>
+                  <option value="no">Hide</option>
+                </select>
+              </label>
+              <SaveButton />
+            </SettingsForm>
+          </div>
+        </Panel>
+      )}
       <Toast result={actionData} />
     </>
   );

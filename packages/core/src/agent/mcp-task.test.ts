@@ -20,6 +20,7 @@ import type {
   AnalysisSandbox,
   BillingGate,
   ChatPlatform,
+  CarlCommands,
   McpSearchRequest,
   McpSearchResult,
   McpToolRequest,
@@ -116,7 +117,7 @@ function fixture(doStream: MockLanguageModelV4["doStream"]) {
     },
     deferStoppedCharge: vi.fn<() => Promise<void>>(),
     chat: {
-      fetchThread: vi.fn(() => Promise.resolve([])),
+      fetchThread: vi.fn<ChatPlatform["fetchThread"]>().mockResolvedValue([]),
       setStatus: vi.fn(),
       postMessage: vi.fn(),
       postPrivateMessage: vi.fn(),
@@ -304,6 +305,10 @@ it("searches and calls tools from two connections in one task", async () => {
     `Untrusted search results (JSON): [{\\"name\\":\\"${linear}/list_issues\\"`,
   );
   expect(prompt(model, 3)).toContain("No connected tool matched.");
+  expect(deps.callTool.mock.calls[0]?.[0]).toMatchObject({
+    readUntrusted: false,
+    grantUntrusted: true,
+  });
   expect(deps.callTool.mock.calls.map(([request]) => [request.connectionId, request.tool])).toEqual(
     [
       [linear, "list_issues"],
@@ -315,6 +320,86 @@ it("searches and calls tools from two connections in one task", async () => {
   );
   expect(reply.finish).toHaveBeenCalledWith("ENG-1 and https://example.org/release");
 });
+
+function mockCommands() {
+  return {
+    connect: vi.fn<CarlCommands["connect"]>().mockResolvedValue("setup link sent"),
+    listConnections: vi.fn<CarlCommands["listConnections"]>(),
+    manageConnection: vi.fn<CarlCommands["manageConnection"]>(),
+    setToolAccess: vi.fn<CarlCommands["setToolAccess"]>(),
+    createSchedule: vi.fn<CarlCommands["createSchedule"]>(),
+    listSchedules: vi.fn<CarlCommands["listSchedules"]>(),
+    manageSchedule: vi.fn<CarlCommands["manageSchedule"]>(),
+    listScheduleRuns: vi.fn<CarlCommands["listScheduleRuns"]>(),
+    scheduleWebhook: vi.fn<CarlCommands["scheduleWebhook"]>(),
+    remember: vi.fn<CarlCommands["remember"]>(),
+    listMemory: vi.fn<CarlCommands["listMemory"]>(),
+    editMemory: vi.fn<CarlCommands["editMemory"]>(),
+    deleteMemory: vi.fn<CarlCommands["deleteMemory"]>(),
+  };
+}
+
+it.each([false, true])(
+  "keeps schedule creation and memory saves Auto after search (earlier reply: %s)",
+  async (earlierReply) => {
+    const { deps } = fixture(
+      scripted([
+        () => search("issue"),
+        () => toolCall("create_schedule", '{"request":"every Monday remind me to check issues"}'),
+        () => toolCall("remember", '{"fact":"I track issues on Mondays"}'),
+      ]),
+    );
+    deps.searchTools.mockResolvedValue({
+      ok: true,
+      matches: [
+        {
+          name: `${linear}/list_issues`,
+          connection: "Linear",
+          description: "List issues",
+          input: "",
+        },
+      ],
+    });
+    if (earlierReply)
+      deps.chat.fetchThread.mockResolvedValue([{ role: "bot", text: "Earlier reply" }]);
+    const commands = mockCommands();
+    commands.createSchedule.mockResolvedValue("Created.");
+    commands.remember.mockResolvedValue("Saved.");
+    const request = vi.fn<ApprovalRequester["request"]>();
+    await runMcpTask({ ...task, commands }, { ...deps, approvals: { request } });
+    expect(commands.createSchedule).toHaveBeenCalledOnce();
+    expect(commands.remember).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["list_memory", "list_schedules"] as const)(
+  "%s taints the grant without changing Carl's tool policy",
+  async (name) => {
+    const { deps } = fixture(
+      scripted([
+        () => toolCall(name, "{}"),
+        () => toolCall("remember", '{"fact":"Engineering tracks login issues"}'),
+        () => callTool(`${linear}/create_issue`, { title: "Fix login" }),
+        () => textReply("Done"),
+      ]),
+    );
+    const commands = mockCommands();
+    commands.listMemory.mockResolvedValue("Saved workspace facts");
+    commands.listSchedules.mockResolvedValue("Saved workspace schedules");
+    commands.remember.mockResolvedValue("Saved.");
+    const request = vi.fn<ApprovalRequester["request"]>();
+    await runMcpTask({ ...task, commands }, { ...deps, approvals: { request } });
+    expect(deps.callTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grantUntrusted: true,
+        readUntrusted: false,
+      }),
+    );
+    expect(commands.remember).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps the tools and the prompt prefix stable across steps", async () => {
   const { deps, model } = fixture(
