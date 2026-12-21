@@ -103,13 +103,13 @@ import {
   scheduleWebhookCall,
   webhookChange,
 } from "./schedule-records.js";
+import { sendScheduleNotice } from "./schedule-report.js";
 import type {
   DraftOwner,
   NewSchedule,
   ScheduleAnchor,
   ScheduleChange,
   ScheduleEndDateChange,
-  ScheduleFinish,
   ScheduleGitHubCall,
   ScheduleList,
   ScheduleLookup,
@@ -280,6 +280,15 @@ export class WorkspaceAgent extends Agent<Env> {
       cancel: (id) => this.cancelSchedule(id),
       enqueue: async (job) => {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
+      },
+      notify: async (report, schedule, paused, anchorTs) => {
+        const credentials = await mode.credentials(account);
+        if ((credentials.orgId ?? null) !== schedule.orgId) return;
+        const chat = new SlackChatPlatform(
+          { botToken: () => Promise.resolve(credentials.token) },
+          logger,
+        );
+        await sendScheduleNotice(chat, report, schedule, paused, anchorTs);
       },
     });
     const currentOrg = async () => (await mode.credentials(account)).orgId;
@@ -845,7 +854,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedulesFor(parsed.workspaceId).recordAnchor(parsed);
   }
 
-  finishScheduleRun(request: ScheduleFinish) {
+  finishScheduleRun(request: z.input<typeof scheduleFinish>) {
     const parsed = scheduleFinish.parse(request);
     return this.schedulesFor(parsed.workspaceId).finish(parsed);
   }

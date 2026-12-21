@@ -10,8 +10,8 @@ import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
-import { scheduleModelError } from "./schedule-model.js";
-import type { ScheduleModelPolicy } from "./schedule-model.js";
+import { scheduleModelError } from "./model-policy.js";
+import type { ScheduleModelPolicy } from "./model-policy.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -20,6 +20,7 @@ import {
   scheduleTrigger,
   storedDraft,
 } from "./schedule-records.js";
+import { errorCode } from "./wiring/config.js";
 import type {
   DraftOwner,
   StoredDraft,
@@ -62,7 +63,7 @@ const startRow = z.object({
 });
 const tableColumn = z.object({ name: z.string() });
 const hashRow = z.object({ webhook_hash: z.string().nullable() });
-const triggerRow = z.object({ trigger: scheduleTrigger });
+const finishedRow = startRow.pick({ trigger: true, anchorTs: true });
 const countRow = z.object({ runs: z.int(), oldest: z.int().nullable() });
 const scheduleRow = z.object({
   id: z.string(),
@@ -177,6 +178,12 @@ interface ScheduleServices {
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
+  notify(
+    report: ScheduleFinish,
+    schedule: ScheduleRecord,
+    paused: boolean,
+    anchorTs: string | null,
+  ): Promise<void>;
 }
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
@@ -212,10 +219,11 @@ function eventOccurrence(after: number) {
 export class WorkspaceSchedules {
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
+  private readonly pendingFailureNotices = new Map<string, number>();
 
   constructor(
     private readonly sql: Agent<Env>["sql"],
-    storage: DurableObjectStorage,
+    private readonly storage: DurableObjectStorage,
     private readonly workspaceId: WorkspaceId,
     private readonly services: ScheduleServices,
   ) {
@@ -237,7 +245,8 @@ export class WorkspaceSchedules {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       notes TEXT,
-      webhook_hash TEXT
+      webhook_hash TEXT,
+      failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
     const columns = columnNames(sql`PRAGMA table_info(schedules)`);
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
@@ -245,6 +254,8 @@ export class WorkspaceSchedules {
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
+    if (!columns.has("failure_notified"))
+      sql`ALTER TABLE schedules ADD COLUMN failure_notified INTEGER NOT NULL DEFAULT 0`;
     sql`CREATE TABLE IF NOT EXISTS schedule_drafts (
       key TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL,
@@ -472,8 +483,12 @@ export class WorkspaceSchedules {
     next: number | null,
     timer: string | null,
   ) {
+    const resumed = status === "active" && schedule.status !== "active";
     this.sql`UPDATE schedules SET status = ${status}, next_fire_at = ${next},
-      timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()} WHERE id = ${schedule.id}`;
+      timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()},
+      failure_notified = CASE WHEN ${Number(resumed)} = 1 THEN 0 ELSE failure_notified END
+      WHERE id = ${schedule.id}`;
+    if (resumed) this.pendingFailureNotices.delete(schedule.id);
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
@@ -784,34 +799,75 @@ export class WorkspaceSchedules {
    * Records a run's outcome. A terminal outcome adds a history row and drops the webhook payload
    * (ADR 0009); a retry records nothing.
    */
-  finish(request: ScheduleFinish) {
+  async finish(request: ScheduleFinish) {
     const { scheduleId, occurrence, attempt, outcome, pause } = request;
-    return this.serialize(async () => {
-      const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
-      const updated = this
-        .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
-          payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
-        WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
-          AND state = 'running' AND attempts = ${attempt} RETURNING trigger`;
-      const row = updated[0];
-      if (row && state !== "queued") {
-        const { trigger } = triggerRow.parse(row);
+    const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
+    const notice = await this.serialize(async () => {
+      const finished = this.storage.transactionSync(() => {
+        const [row] = this
+          .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
+            payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
+          WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
+            AND state = 'running' AND attempts = ${attempt}
+          RETURNING trigger, anchor_ts AS anchorTs`;
+        if (!row || state === "queued") return;
+        const { trigger, anchorTs } = finishedRow.parse(row);
         const result = request.waiting && state === "done" ? "waiting" : state;
         this.recordHistory({ ...request, outcome: result }, trigger);
-      }
-      if (updated.length && (outcome === "limited" || pause)) {
+        if (state === "done") {
+          this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
+          this.pendingFailureNotices.delete(scheduleId);
+        }
+        const failed = result === "failed" || result === "limited";
+        const shouldPause = outcome === "limited" || pause !== undefined;
+        if (!failed && !shouldPause) return;
         const schedule = this.get(scheduleId);
-        if (
-          schedule &&
-          schedule.status !== "deleted" &&
+        if (!schedule || schedule.status === "deleted") return;
+        const paused =
+          shouldPause &&
+          schedule.status !== "paused" &&
           !(
             schedule.status === "done" &&
             (pause === "model_unavailable" || schedule.endAt !== null)
-          )
-        )
-          await this.stop(schedule, "paused");
+          );
+        if (paused) this.updateTimer(schedule, "paused", null, null);
+        // A pause also counts as the notice for this streak.
+        const notify =
+          (paused || failed) &&
+          pause !== "not_installed" &&
+          this.sql`UPDATE schedules SET failure_notified = 1
+            WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
+            RETURNING id`.length > 0;
+        return { schedule, paused, anchorTs, notify };
+      });
+      if (!finished) return;
+      if (finished.notify) {
+        if (finished.paused) this.pendingFailureNotices.delete(scheduleId);
+        else this.pendingFailureNotices.set(scheduleId, occurrence);
       }
+      if (finished.paused && finished.schedule.timerId) {
+        try {
+          await this.services.cancel(finished.schedule.timerId);
+        } catch (error) {
+          this.services.logger.warn("schedule.pause.cancel.failed", { code: errorCode(error) });
+        }
+      }
+      if (finished.notify) return finished;
     });
+    if (notice) {
+      try {
+        await this.services.notify(request, notice.schedule, notice.paused, notice.anchorTs);
+      } catch (error) {
+        this.services.logger.warn("schedule.notice.failed", { code: errorCode(error) });
+        // A slow send can fail after a later run has already claimed a new notice.
+        if (!notice.paused && this.pendingFailureNotices.get(scheduleId) === occurrence)
+          this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
+      } finally {
+        if (!notice.paused && this.pendingFailureNotices.get(scheduleId) === occurrence)
+          this.pendingFailureNotices.delete(scheduleId);
+      }
+    }
+    return state;
   }
 
   /** Adds one finished run to its schedule's history and keeps only the latest rows. */

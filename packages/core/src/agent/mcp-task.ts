@@ -199,7 +199,15 @@ export async function runMcpTask(
       // The workspace checked the tool and its arguments; a member decides the call.
       if (result.code === "approval_required") {
         const connectionName = entry.name;
-        return gate.hold({ kind: "mcp", toolCallId, connectionId, connectionName, tool, args });
+        return gate.hold({
+          kind: "mcp",
+          toolCallId,
+          connectionId,
+          connectionName,
+          ...(entry.preset && { preset: entry.preset }),
+          tool,
+          args,
+        });
       }
       return result.message;
     }

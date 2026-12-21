@@ -1073,6 +1073,7 @@ it("lists usable connections without server text, whether or not a request names
     {
       connectionId: id,
       name: "Tavily",
+      preset: "tavily",
       summary: expect.stringContaining("search the web") as unknown,
       private: false,
     },
