@@ -304,6 +304,7 @@ export class ThreadAgent extends Agent<Env> {
       const id = taskId.parse(`schedule:${scheduleId}:${String(occurrence)}`);
       let started = run.anchorTs !== null;
       let cost: (() => number) | undefined;
+      let permalink: (() => Promise<string | null>) | undefined;
       try {
         const wired = await this.wireTask(this.env, workspaceId);
         if ((wired.orgId ?? null) !== orgId) throw new NotInstalledError();
@@ -322,22 +323,13 @@ export class ThreadAgent extends Agent<Env> {
             { event: "start", kind: "schedule", scheduleId, channelId },
           );
         };
-        const pauseUnavailable = async (reason: string, pause: ScheduleFinish["pause"] = true) => {
+        const pauseUnavailable = async (
+          pause: NonNullable<ScheduleFinish["pause"]>,
+          reason?: string,
+        ) => {
           started = true;
           failedEarly();
-          try {
-            const notice =
-              pause === "model_unavailable" && run.schedule.status === "done"
-                ? `Carl skipped a run of schedule ${scheduleId} because its ${reason}`
-                : `Paused schedule ${scheduleId} because its ${reason}\nResume it with \`@carl schedule resume ${scheduleId}\` once access is restored.`;
-            await chat.postPrivateMessage(
-              { workspaceId, channelId, threadTs: destination.threadTs ?? "" },
-              creator,
-              notice,
-            );
-          } finally {
-            await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause });
-          }
+          await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause, reason });
         };
         if (modelOverride && unavailableModel(modelOverride, thread)) {
           agentLogger().warn("schedule.model.unavailable", {
@@ -346,10 +338,7 @@ export class ThreadAgent extends Agent<Env> {
             provider: modelOverride.provider,
             modelId: modelOverride.id,
           });
-          await pauseUnavailable(
-            `model \`${modelOptionValue(modelOverride)}\` is unavailable.`,
-            "model_unavailable",
-          );
+          await pauseUnavailable("model_unavailable");
           return;
         }
         if (route && connectionId) {
@@ -361,8 +350,10 @@ export class ThreadAgent extends Agent<Env> {
               taskId: id,
               connectionId,
             });
-            const reason = selected?.notices[0] ?? "MCP connections are not configured.";
-            await pauseUnavailable(`connection \`${connectionId}\` is unavailable. ${reason}`);
+            await pauseUnavailable(
+              "connection_unavailable",
+              selected?.notices[0] ?? "MCP connections are not configured.",
+            );
             return;
           }
         }
@@ -397,7 +388,7 @@ export class ThreadAgent extends Agent<Env> {
           },
         );
         const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
-        const permalink = taskLink(chat, ref, id);
+        permalink = taskLink(chat, ref, id);
         started = true;
         const result = await this.executeTask({ ...input, text: prompt }, thread, {
           route,
@@ -417,7 +408,11 @@ export class ThreadAgent extends Agent<Env> {
               `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`,
             );
           } finally {
-            await workspace.finishScheduleRun({ ...report, outcome: "limited" });
+            await workspace.finishScheduleRun({
+              ...report,
+              outcome: "limited",
+              limitMessage: result.message,
+            });
           }
         } else {
           // A run waiting for its creator's approval counts as finished.
@@ -433,14 +428,16 @@ export class ThreadAgent extends Agent<Env> {
         } else {
           logger.error("schedule.run.failed", { workspaceId, taskId: id, code: errorCode(error) });
         }
-        const retry = !started && !notInstalled;
+        let retry = !started && !notInstalled;
         try {
-          await workspace.finishScheduleRun({
+          const state = await workspace.finishScheduleRun({
             ...attempt,
             outcome: retry ? "queued" : "failed",
             ...(cost && { cost: cost() }),
-            ...(notInstalled && { pause: true }),
+            permalink: await permalink?.(),
+            ...(notInstalled && { pause: "not_installed" as const }),
           });
+          retry &&= state !== "failed";
         } catch (finishError) {
           logger.error("schedule.finish.failed", {
             workspaceId,
