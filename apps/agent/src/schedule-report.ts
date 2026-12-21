@@ -1,6 +1,8 @@
-import { microUsd } from "@carl/core";
+import { microUsd, modelOptionValue, taskId } from "@carl/core";
 import type { BillingGate, ReservationId, TaskId, ThreadRef } from "@carl/core";
+import { escapeSlack } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
+import type { ScheduleFinish, ScheduleRecord } from "./schedule-records.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 
 /**
@@ -41,4 +43,46 @@ export async function threadLink(
     });
     return null;
   }
+}
+
+export async function sendScheduleNotice(
+  chat: Pick<SlackChatPlatform, "permalink" | "postDirectMessage">,
+  report: ScheduleFinish,
+  schedule: ScheduleRecord,
+  paused: boolean,
+  anchorTs: string | null,
+) {
+  const { workspaceId, scheduleId, occurrence, limitMessage, pause, reason } = report;
+  const { creator, channelId, model, connectionId } = schedule;
+  const resume = `\`@carl schedule resume ${scheduleId}\``;
+  let message = `Scheduled task ${scheduleId} failed: an internal error.`;
+  if (report.outcome === "limited") {
+    const title = paused
+      ? `Paused schedule ${scheduleId}`
+      : `Stopped a run of schedule ${scheduleId}`;
+    message = `${title}: ${limitMessage ?? "A spend limit was reached."}`;
+    if (paused) message += `\nOnce the limit is resolved, run ${resume}.`;
+  } else if (pause === "model_unavailable" || pause === "connection_unavailable") {
+    const unavailable =
+      pause === "model_unavailable" && model
+        ? `model \`${modelOptionValue(model)}\``
+        : `connection \`${connectionId ?? ""}\``;
+    const title = paused
+      ? `Paused schedule ${scheduleId}`
+      : `Carl skipped a run of schedule ${scheduleId}`;
+    message = `${title} because its ${unavailable} is unavailable.`;
+    if (pause === "connection_unavailable" && reason) message += ` ${escapeSlack(reason)}`;
+    if (paused) message += `\nOnce access is restored, run ${resume}.`;
+  }
+  const permalink =
+    report.permalink === undefined && anchorTs
+      ? await threadLink(
+          chat,
+          { workspaceId, channelId, threadTs: anchorTs },
+          taskId.parse(`schedule:${scheduleId}:${String(occurrence)}`),
+        )
+      : report.permalink;
+  if (permalink) message += `\n<${permalink}|View run>`;
+  message += `\nRun \`@carl schedule runs ${scheduleId}\` to see its history.`;
+  await chat.postDirectMessage(workspaceId, creator, message);
 }
