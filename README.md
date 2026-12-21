@@ -68,6 +68,8 @@ Or use the deploy button under [Set up Carl](#set-up-carl).
 
 Mention `@Carl` in a Slack thread to ask a question or catch up on the conversation. Carl replies in the same thread.
 
+Start your request with `fast:`, `deep:`, or `model=provider:id` to choose the model for one reply.
+
 You can also [schedule a reminder or recurring task](apps/agent/README.md#scheduled-tasks).
 
 With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report with tables and charts. Carl attaches the PDF in the thread.

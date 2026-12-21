@@ -191,7 +191,12 @@ function fakeModel(fail: boolean) {
 
 async function observeThread(
   job: MessageJob,
-  options: { fail?: boolean; openRouterModel?: string; model?: FakeLanguageModel } = {},
+  options: {
+    fail?: boolean;
+    openRouterModel?: string;
+    model?: FakeLanguageModel;
+    withoutMcp?: boolean;
+  } = {},
 ) {
   const stub = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
   const model = options.model ?? fakeModel(options.fail ?? false);
@@ -211,7 +216,11 @@ async function observeThread(
               OPENROUTER_API_KEY: "fixture-router-key",
             }
           : bindings;
-        return wireThread(config, workspace, { models });
+        return wireThread(
+          options.withoutMcp ? { ...config, CARL_AGENT_URL: "" } : config,
+          workspace,
+          { models },
+        );
       }) satisfies typeof wireThread,
     });
   });
@@ -289,6 +298,7 @@ async function inspectLedger(team: WorkspaceId) {
         task_id: string;
         reservation_id: string;
         price_table_version: string;
+        model_spec: string | null;
         idempotency_key: string;
         amount_micro_usd: number;
       }>("SELECT * FROM ledger_entries ORDER BY rowid")
@@ -685,6 +695,40 @@ it("queues a Slack DM and replies in a thread under the user's message", async (
   const reply = requests.find(({ method }) => method === "chat.startStream");
   expect(reply?.body.get("channel")).toBe(event.channel);
   expect(reply?.body.get("thread_ts")).toBe(event.ts);
+});
+
+it("bills the chosen model for one reply and uses the default for the follow-up", async () => {
+  const original = await ingest("T_reply_model", "Ev_reply_model");
+  const job = {
+    ...original,
+    message: {
+      ...original.message,
+      text: "<@U_carl> model=anthropic:claude-haiku-5-5 Summarize the thread",
+    },
+  };
+  const { model } = await observeThread(job);
+  await deliver(job);
+  const followUp = messageJob.parse({
+    ...job,
+    eventId: "Ev_reply_default",
+    message: {
+      ...job.message,
+      trigger: "follow-up",
+      eventId: "Ev_reply_default",
+      messageTs: "1700000001.000001",
+      text: "Add an example",
+    },
+  });
+  await deliver(followUp);
+  expect(model.doStreamCalls).toHaveLength(2);
+  const prompt = JSON.stringify(model.doStreamCalls[0]?.prompt);
+  expect(prompt).toContain("Summarize the thread");
+  expect(prompt).not.toContain("model=anthropic:claude-haiku-5-5");
+  const { rows } = await inspectLedger(job.message.workspaceId);
+  expect(rows.filter(({ kind }) => kind === "reserve")).toMatchObject([
+    { model_spec: JSON.stringify({ provider: "anthropic", id: "claude-haiku-5-5" }) },
+    { model_spec: JSON.stringify({ provider: "anthropic", id: "claude-sonnet-5-5" }) },
+  ]);
 });
 
 it("streams three deltas to Slack and settles the workspace ledger", async () => {
@@ -1137,21 +1181,30 @@ it("keeps coding requests on the one queue where no coding queue is bound", asyn
   );
 });
 
-it("tells the thread Carl is paused, without calling the model or charging", async () => {
-  const job = await ingest("T_paused", "Ev_paused");
-  const { requests, model } = await observeThread(job);
-  const stub = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
-  await runInDurableObject(stub, (agent) => {
-    Object.defineProperty(agent, "env", { value: { ...env, CARL_PAUSED: "1" } });
-  });
-  await deliver(job);
-  expect(model.doStreamCalls).toHaveLength(0);
-  const posts = requests.filter(({ method }) => method === "chat.postMessage");
-  expect(posts.map(({ body }) => body.get("text"))).toEqual([
-    "Carl is paused for a few minutes, nothing was charged.",
-  ]);
-  expect(await inspectLedger(job.message.workspaceId)).toEqual({ rows: [], total: 0 });
-});
+it.each([
+  ["task", "Summarize the thread"],
+  ["prefix help", "fast:"],
+  ["prefix error", "model=unknown Summarize the thread"],
+])(
+  "tells the thread Carl is paused for %s without calling the model or charging",
+  async (kind, text) => {
+    const suffix = kind.replaceAll(" ", "_");
+    const ingested = await ingest(`T_paused_${suffix}`, `Ev_paused_${suffix}`);
+    const job = { ...ingested, message: { ...ingested.message, text } };
+    const { requests, model } = await observeThread(job);
+    const stub = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
+    await runInDurableObject(stub, (agent) => {
+      Object.defineProperty(agent, "env", { value: { ...env, CARL_PAUSED: "1" } });
+    });
+    await deliver(job);
+    expect(model.doStreamCalls).toHaveLength(0);
+    const posts = requests.filter(({ method }) => method === "chat.postMessage");
+    expect(posts.map(({ body }) => body.get("text"))).toEqual([
+      "Carl is paused for a few minutes, nothing was charged.",
+    ]);
+    expect(await inspectLedger(job.message.workspaceId)).toEqual({ rows: [], total: 0 });
+  },
+);
 
 it("retries a busy provider, then says Carl is busy and refunds every hold", async () => {
   const job = await ingest("T_busy", "Ev_busy");
@@ -1203,4 +1256,27 @@ it("retries a busy provider, then says Carl is busy and refunds every hold", asy
     "release",
   ]);
   expect(total).toBe(0);
+});
+
+it("runs bare help as a normal Slack task", async () => {
+  const ingested = await ingest("T_bare_help", "Ev_bare_help");
+  const job = { ...ingested, message: { ...ingested.message, text: "<@U_carl> help" } };
+  const { model } = await observeThread(job);
+  await deliver(job);
+  expect(model.doStreamCalls).toHaveLength(1);
+});
+
+it("posts MCP setup instructions for bare connect when MCP is unavailable", async () => {
+  const ingested = await ingest("T_connect_no_mcp", "Ev_connect_no_mcp");
+  const job = { ...ingested, message: { ...ingested.message, text: "<@U_carl> connect" } };
+  const { model, requests } = await observeThread(job, { withoutMcp: true });
+  await deliver(job);
+  expect(model.doStreamCalls).toHaveLength(0);
+  expect(
+    requests
+      .filter(({ method }) => method === "chat.postMessage")
+      .map(({ body }) => body.get("text")),
+  ).toContain(
+    "Ask the operator to set CARL_AGENT_URL and MCP_TOKEN_ENCRYPTION_KEY to enable connections.",
+  );
 });
