@@ -131,3 +131,212 @@ describe("approval message", () => {
     expect(many.details).toMatchObject({ default_collapsed: false });
   });
 });
+
+describe("approval previews", () => {
+  const mail = {
+    ...mcpCall,
+    preset: "gmail",
+    tool: "send_message",
+    args: {
+      to: ["to@example.com"],
+      cc: ["cc@example.com"],
+      bcc: ["bcc@example.com"],
+      subject: "Status",
+      body: "<@U123> <!channel> <https://example.com|click>",
+      attachments: [{ filename: "notes.txt", content: "eA==" }],
+    },
+  } satisfies PendingCall;
+  const calendar = {
+    ...mcpCall,
+    preset: "google-calendar",
+    tool: "create_event",
+    args: {
+      summary: "Review",
+      startTime: "2026-12-22T10:00:00",
+      endTime: "2026-12-22T11:00:00",
+      timeZone: "Africa/Lagos",
+      location: "Room 1",
+      googleMeetUrl: "https://meet.google.com/example",
+      attendees: [{ email: "guest@example.com", optionalAttendee: true }],
+      description: "Bring notes",
+    },
+  } satisfies PendingCall;
+  const card = (call: PendingCall) => ({ call, requester, value });
+
+  it.each(["send_message", "create_draft"])("previews Gmail %s with literal body text", (tool) => {
+    const { blocks } = approvalMessage(card({ ...mail, tool }));
+    const preview = JSON.stringify(blocks.slice(1, 7));
+    expect(preview).toContain("to@example.com");
+    expect(preview).toContain("cc@example.com");
+    expect(preview).toContain("bcc@example.com");
+    expect(preview).toContain("Status");
+    expect(preview).toContain("&lt;@U123&gt; &lt;!channel&gt; &lt;https://example.com|click&gt;");
+    expect(preview).toContain("notes.txt");
+    expect(blocks[7]).toMatchObject({
+      title: { text: "Show all arguments" },
+      default_collapsed: false,
+    });
+  });
+
+  it("previews a timed Calendar event", () => {
+    const { blocks } = approvalMessage(card(calendar));
+    const preview = JSON.stringify(blocks.slice(1, 7));
+    for (const value of [
+      "Review",
+      "2026-12-22T10:00:00 to 2026-12-22T11:00:00 (Africa/Lagos)",
+      "Room 1",
+      "https://meet.google.com/example",
+      "guest@example.com",
+      "Bring notes",
+    ]) {
+      expect(preview).toContain(value);
+    }
+    expect(blocks[7]).toMatchObject({ default_collapsed: false });
+  });
+
+  it("shows both raw dates for an all-day Calendar event", () => {
+    const call = {
+      ...calendar,
+      args: { ...calendar.args, allDay: true, startTime: "2026-12-22", endTime: "2026-12-23" },
+    };
+    expect(JSON.stringify(approvalMessage(card(call)).blocks[2])).toContain(
+      "All day, 2026-12-22 – 2026-12-23",
+    );
+  });
+
+  it("keeps the raw times and opens exact arguments when allDay conflicts with timestamps", () => {
+    const { blocks } = approvalMessage(
+      card({
+        ...calendar,
+        args: {
+          summary: "Review",
+          startTime: calendar.args.startTime,
+          endTime: calendar.args.endTime,
+          allDay: true,
+        },
+      }),
+    );
+    const when = blocks[2];
+    expect(when?.type === "section" && when.text?.text).toContain(
+      "2026-12-22T10:00:00 to 2026-12-22T11:00:00",
+    );
+    expect(blocks.find((block) => block.type === "container")).toMatchObject({
+      default_collapsed: false,
+    });
+  });
+
+  it("previews the earlier Calendar shape with a day and no end time", () => {
+    const args = { summary: "Review", startTime: "2026-12-17T15:00:00+01:00", day: "2026-12-17" };
+    const { blocks } = approvalMessage(card({ ...calendar, args }));
+    expect(JSON.stringify(blocks.slice(1, 4))).toContain("Starts 2026-12-17T15:00:00+01:00");
+    const day = blocks[3];
+    expect(day?.type === "section" && day.text?.text).toContain("*Day*");
+    const withExtra = approvalMessage(card({ ...calendar, args: { ...args, futureKey: true } }));
+    expect(withExtra.blocks[4]).toMatchObject({ default_collapsed: false });
+  });
+
+  it.each([",", ";", "<", ">", "\n"])(
+    "shows list boundaries and opens exact arguments for %j",
+    (separator) => {
+      const item = `a${separator} b`;
+      for (const call of [
+        { ...mail, args: { to: [item], cc: [item], bcc: [item], subject: "Status", body: "Hi" } },
+        { ...mail, tool: "create_draft", args: { attachments: [{ filename: item }] } },
+        {
+          ...calendar,
+          args: {
+            summary: "Review",
+            startTime: calendar.args.startTime,
+            endTime: calendar.args.endTime,
+            attendees: [{ email: item }],
+          },
+        },
+      ]) {
+        const { blocks } = approvalMessage(card(call));
+        const exact = blocks.find((block) => block.type === "container");
+        expect(exact).toMatchObject({ default_collapsed: false });
+        const fields = blocks.slice(
+          1,
+          blocks.findIndex((block) => block.type === "container"),
+        );
+        expect(JSON.stringify(fields)).toContain(
+          JSON.stringify(
+            JSON.stringify([item]).replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+          ).slice(1, -1),
+        );
+      }
+    },
+  );
+
+  it("shares one budget across preview fields and keeps exact JSON literal", () => {
+    const long = "x".repeat(1_500);
+    const args = {
+      to: [long],
+      cc: [long],
+      bcc: [long],
+      subject: long,
+      body: long,
+      htmlBody: ":wave:" + long,
+    };
+    const { blocks } = approvalMessage(card({ ...mail, args }));
+    const preview = blocks.slice(
+      1,
+      blocks.findIndex((block) => block.type === "container"),
+    );
+    const size = preview.reduce(
+      (total, block) => total + (block.type === "section" ? (block.text?.text.length ?? 0) : 0),
+      0,
+    );
+    expect(size).toBeLessThanOrEqual(6_000);
+    const exact = blocks.find((block) => block.type === "container");
+    expect(exact).toMatchObject({ default_collapsed: false });
+    const literal = exact?.child_blocks.find(
+      (block) => block.type === "section" && block.text?.text.includes(":wave:"),
+    );
+    expect(literal).toMatchObject({ text: { type: "plain_text", emoji: false } });
+  });
+
+  it("shows Calendar guest changes and the target event", () => {
+    const call = {
+      ...calendar,
+      tool: "update_event",
+      args: {
+        eventId: "event-1",
+        addedAttendees: [{ email: "new@example.com" }],
+        removedAttendeeEmails: ["old@example.com"],
+      },
+    };
+    const preview = JSON.stringify(approvalMessage(card(call)).blocks.slice(1, 4));
+    expect(preview).toContain("new@example.com");
+    expect(preview).toContain("old@example.com");
+    expect(preview).toContain("event-1");
+  });
+
+  it.each([
+    { ...mail, tool: "unknown_tool" },
+    { ...mail, args: { ...mail.args, to: 42 } },
+    { ...mail, args: { ...mail.args, draftId: "existing-draft" } },
+    { ...calendar, args: { ...calendar.args, startTime: "tomorrow" } },
+  ])("uses the existing card for unsupported calls", (call) => {
+    expect(approvalMessage(card(call))).toEqual(
+      approvalMessage(card({ ...call, preset: undefined })),
+    );
+  });
+
+  it("trims after accounting for escaping, stays within Slack limits, and retains the preview", () => {
+    const request = card({ ...mail, args: { ...mail.args, body: "&".repeat(4_000) } });
+    const { blocks } = approvalMessage(request);
+    expect(JSON.stringify(blocks[5])).toContain("… (3700 more characters)");
+    const exact = blocks.find((block) => block.type === "container");
+    const all = [...blocks, ...(exact?.child_blocks ?? [])];
+    expect(all.length).toBeLessThanOrEqual(50);
+    for (const block of all) {
+      if (block.type === "section") expect(block.text?.text.length).toBeLessThanOrEqual(3_000);
+    }
+    for (const kind of ["approved", "rejected"] as const) {
+      expect(decidedMessage(request, { kind, by: requester }).blocks.slice(0, -1)).toEqual(
+        blocks.slice(0, -2),
+      );
+    }
+  });
+});

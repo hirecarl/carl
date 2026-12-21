@@ -43,7 +43,13 @@ const task = {
   text: "Use Linear to find open issues",
   catalog: [
     { connectionId: tavily, name: "Tavily", summary: "search the web", private: false },
-    { connectionId: linear, name: "Linear", summary: "look up issues", private: false },
+    {
+      connectionId: linear,
+      name: "Linear",
+      summary: "look up issues",
+      private: false,
+      preset: "linear",
+    },
   ],
   privateReply: false,
 } satisfies Parameters<typeof runMcpTask>[0];
@@ -741,6 +747,7 @@ it("holds an Ask tool for approval, keeps stored results, and resumes with the d
     toolCallId: "call_tool-0",
     connectionId: linear,
     connectionName: "Linear",
+    preset: "linear",
     tool: "create_issue",
     args: { title: "Fix login" },
   });
