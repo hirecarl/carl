@@ -5,6 +5,7 @@ import { carlToolName } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
 import { connectionId, mcpActor, mcpCatalogEntry } from "../mcp/contracts.js";
 import type { McpActor, McpCatalogEntry } from "../mcp/contracts.js";
+import { mcpPreset } from "../mcp/presets.js";
 import { modelSpec } from "../model.js";
 import type { ModelSpec } from "../model.js";
 import type { PolicyTaskState } from "../tool-policy.js";
@@ -19,6 +20,7 @@ export const pendingCall = z.discriminatedUnion("kind", [
     kind: z.literal("mcp"),
     toolCallId,
     connectionId,
+    preset: mcpPreset.optional().catch(undefined),
     connectionName: z.string().min(1),
     tool: z.string().min(1).max(128),
     args: toolArguments,
@@ -161,14 +163,17 @@ function escapeSlack(char: string) {
 }
 
 /**
- * The arguments as pretty JSON, escaped for Slack and split into code blocks. Undefined when
+ * The arguments as pretty JSON, split into blocks, with Slack escaping for mrkdwn by default. Undefined when
  * they need more than ten blocks, which is too large to show a member for approval.
  */
-export function approvalArgumentChunks(args: Readonly<Record<string, JSONValue>>) {
+export function approvalArgumentChunks(
+  args: Readonly<Record<string, JSONValue>>,
+  plainText = false,
+) {
   const chunks: string[] = [];
   let current = "";
   for (const char of JSON.stringify(args, null, 2)) {
-    const escaped = escapeSlack(char);
+    const escaped = plainText ? char : escapeSlack(char);
     if (current.length + escaped.length > blockText) {
       if (chunks.length + 1 >= maxBlocks) return undefined;
       chunks.push(current);

@@ -2,6 +2,7 @@ import { ValidationError, approvalArgumentChunks, describePendingCall } from "@c
 import type { MemberId, PendingCall } from "@carl/core";
 import type { AnyMessageBlock } from "slack-web-api-client";
 import { readableArguments, readableName } from "./approval-details.js";
+import { approvalPreview } from "./approval-preview.js";
 import { escapeSlack } from "./escape.js";
 
 /** Approval buttons' action ids share this prefix, the interactivity route's key. */
@@ -51,22 +52,28 @@ function context(text: string): AnyMessageBlock {
  * source: https://docs.slack.dev/reference/block-kit/blocks/container-block
  */
 function cardBlocks(card: ApprovalCard): AnyMessageBlock[] {
-  const chunks = approvalArgumentChunks(card.call.args);
+  const preview = approvalPreview(card.call);
+  const chunks = approvalArgumentChunks(card.call.args, preview !== undefined);
   if (!chunks) throw new ValidationError("The arguments are too large to show for approval.");
   const { tool, text } = summary(card);
-  const { blocks, complete } = readableArguments(card.call.args);
+  const { blocks, complete } = preview ?? readableArguments(card.call.args);
   return [
     section(text.join("\n")),
     ...blocks,
     {
       type: "container",
-      title: { type: "plain_text", text: `Exact details (${tool})` },
+      title: {
+        type: "plain_text",
+        text: preview ? "Show all arguments" : `Exact details (${tool})`,
+      },
       is_collapsible: true,
       default_collapsed: complete,
       // JSON, split to stay under Slack's section text limit. A container takes up to 10 blocks.
       child_blocks: chunks.map((chunk) => ({
         type: "section",
-        text: { type: "mrkdwn", text: "```\n" + chunk + "\n```" },
+        text: preview
+          ? { type: "plain_text", text: chunk, emoji: false }
+          : { type: "mrkdwn", text: "```\n" + chunk + "\n```" },
       })),
     },
   ];
