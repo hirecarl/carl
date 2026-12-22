@@ -13,6 +13,7 @@ import {
   mcpPresets,
   mcpSearchRequest,
   mcpToolRequest,
+  presetMention,
   presetNotSetUp,
   replyPrivately,
   searchDescription,
@@ -239,9 +240,12 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
   const name = escapeSlack(row.name);
   const counts = `Tools: ${policyCounts(tools)}.`;
   if (row.preset) {
-    const { capabilities } = mcpPresets[row.preset];
+    const { capabilities, readOnly } = mcpPresets[row.preset];
+    const mention = escapeSlack(presetMention(row.preset));
+    if (readOnly.size === 0)
+      return `${name} is connected. Mention ${mention} and Carl can ${capabilities}, asking you before each call. ${counts} ID: ${row.id}`;
     return tools.some(({ policy }) => policy === "auto")
-      ? `${name} is connected. Mention ${name} and Carl can ${capabilities}. ${counts} ID: ${row.id}`
+      ? `${name} is connected. Mention ${mention} and Carl can ${capabilities}. ${counts} ID: ${row.id}`
       : `${name} is connected, but none of the tools Carl has tested were offered. ${counts} ID: ${row.id}`;
   }
   const asking = tools
@@ -635,8 +639,7 @@ export class WorkspaceMcp {
       };
     const definition = matching && mcpPresets[matching];
     if (definition && app) return { text: "Use your own OAuth app with a custom MCP endpoint." };
-    if (definition && alias)
-      return { text: `Use the preset name ${definition.name} for this endpoint.` };
+    if (matching && alias) return { text: `Use \`connect ${matching}\` for this endpoint.` };
     const notSetUp = matching && presetNotSetUp(matching, this.services.oauthClients);
     if (notSetUp) return { text: notSetUp };
     const hostname = url.hostname.replace(/^mcp\./, "");

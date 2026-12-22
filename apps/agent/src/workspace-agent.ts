@@ -636,7 +636,7 @@ export class WorkspaceAgent extends Agent<Env> {
       },
       (id) => {
         const preset = state.store.get(id)?.preset;
-        return preset ? mcpPresets[preset].registerClient === true : false;
+        return preset ? mcpPresets[preset] : undefined;
       },
     );
   }
