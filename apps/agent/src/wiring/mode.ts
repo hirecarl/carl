@@ -19,6 +19,15 @@ interface ModeServices {
   credentials(
     workspace: WorkspaceId,
   ): Promise<{ token: string; orgId?: OrgId; learningAllowed: boolean }>;
+  scheduleSlackInstall(workspace: WorkspaceId): Promise<
+    | {
+        botUserId: MemberId;
+        orgId?: OrgId;
+        installedAt?: number;
+        url?: string;
+      }
+    | undefined
+  >;
   /** Hosted only: the member who installed Carl, who also counts as an admin. */
   installer(workspace: WorkspaceId): Promise<MemberId | undefined>;
   /** Self-host only: DEFAULT_MEMBER_LIMIT_USD, used when the workspace has no stored default. */
@@ -69,6 +78,10 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
   };
   if (config.CARL_MODE === "selfhost") {
     return {
+      async scheduleSlackInstall(workspace) {
+        const { team_id, user_id, url } = await selfHostIdentity(config.SLACK_BOT_TOKEN);
+        if (team_id === workspace) return { botUserId: user_id, url };
+      },
       credentials: () => Promise.resolve({ token: config.SLACK_BOT_TOKEN, learningAllowed: true }),
       installer: () => Promise.resolve(undefined),
       ...(config.DEFAULT_MEMBER_LIMIT_USD === undefined
@@ -128,6 +141,9 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
   }
 
   return {
+    async scheduleSlackInstall(team) {
+      return (await installations()).find(team);
+    },
     async credentials(team) {
       return (await installations()).credentials(team);
     },

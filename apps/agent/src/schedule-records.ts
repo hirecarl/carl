@@ -68,8 +68,8 @@ export const scheduleRecord = storedDraft.extend({
 });
 export type ScheduleRecord = z.infer<typeof scheduleRecord>;
 
-/** What started a run: its timer, `schedule run`, its webhook, or the test after `confirm`. */
-export const scheduleTrigger = z.enum(["timer", "manual", "webhook", "github", "test"]);
+/** What started a run. */
+export const scheduleTrigger = z.enum(["timer", "manual", "webhook", "github", "slack", "test"]);
 export type ScheduleTrigger = z.infer<typeof scheduleTrigger>;
 const historyOutcome = z.enum(["done", "waiting", "failed", "limited"]);
 /** A run's history fields: the settled cost of its task and a link to its thread. */

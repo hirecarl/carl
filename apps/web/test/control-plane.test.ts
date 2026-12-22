@@ -2475,7 +2475,10 @@ it("keeps billing available and shows Slack fallback when the agent is missing o
   }
 });
 
-it("labels GitHub runs in the dashboard schedule history", async () => {
+it.each([
+  ["github", "GitHub"],
+  ["slack", "Slack message"],
+] as const)("labels %s runs in the dashboard schedule history", async (trigger, label) => {
   const loaderData = {
     team: workspaceId.parse("TREADY"),
     added: undefined,
@@ -2488,7 +2491,7 @@ it("labels GitHub runs in the dashboard schedule history", async () => {
         status: "active",
         nextFireAt: null,
         model: { provider: "anthropic", id: "claude-opus-5-5" },
-        runs: [{ occurrence: 1, trigger: "github", outcome: "done", cost: 0, permalink: null }],
+        runs: [{ occurrence: 1, trigger, outcome: "done", cost: 0, permalink: null }],
       },
     ],
   } satisfies Parameters<typeof Schedules>[0]["loaderData"];
@@ -2505,7 +2508,7 @@ it("labels GitHub runs in the dashboard schedule history", async () => {
     createElement(StaticRouterProvider, { router, context }),
   );
 
-  expect(await new Response(stream).text()).toContain("<td>GitHub</td>");
+  expect(await new Response(stream).text()).toContain(`<td>${label}</td>`);
 });
 
 it("sets up a ready-made task with a connected tool, then shows it on the schedules page", async () => {

@@ -30,7 +30,13 @@ import { HttpResponse, http } from "msw";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
-import { messageJob, scheduleJob, scheduleThreadName, threadAgentName } from "../src/job.js";
+import {
+  messageJob,
+  queueJob,
+  scheduleJob,
+  scheduleThreadName,
+  threadAgentName,
+} from "../src/job.js";
 import type { MessageJob, ScheduleJob } from "../src/job.js";
 import type { ScheduleOccurrence } from "../src/schedule-records.js";
 import { wireThread } from "../src/wiring/thread.js";
@@ -200,7 +206,7 @@ function readTimer(f: Fixture, id: string) {
 }
 
 async function deliver(
-  body: MessageJob | Omit<MessageJob, "kind"> | ScheduleJob,
+  body: ReturnType<typeof queueJob.parse> | Omit<MessageJob, "kind">,
   id: string,
   attempts = 1,
 ) {
@@ -220,22 +226,8 @@ interface SlackPost {
   legacy?: boolean;
 }
 
-async function post(team: WorkspaceId, options: SlackPost) {
-  const { text, user = creator, thread, dm, mention = !dm, ts, legacy } = options;
-  const eventId = `Ev_schedule_${String(++eventNumber)}`;
-  const body = JSON.stringify({
-    ...slackMention,
-    team_id: team,
-    event_id: eventId,
-    event: {
-      type: mention ? "app_mention" : "message",
-      user,
-      channel: dm ? "D_SCHEDULE" : channel,
-      ts: ts ?? `1700000000.${String(eventNumber + 100).padStart(6, "0")}`,
-      ...(thread && { thread_ts: thread }),
-      text: mention ? `<@U_CARL> ${text}` : text,
-    },
-  });
+async function slackIngress(payload: object, learning?: boolean) {
+  const body = JSON.stringify(payload);
   const headers = await signSlackRequest(
     body,
     env.SLACK_SIGNING_SECRET,
@@ -244,11 +236,35 @@ async function post(team: WorkspaceId, options: SlackPost) {
   const queue = queueStub();
   const response = await worker.fetch(
     new Request("https://carl.example.test/slack/events", { method: "POST", headers, body }),
-    { ...env, CARL_JOBS: queue },
+    {
+      ...env,
+      CARL_JOBS: queue,
+      ...(learning !== undefined && { CARL_CHANNEL_LEARNING: learning }),
+    },
     createExecutionContext(),
   );
   expect(response.status).toBe(200);
-  const job = messageJob.parse(queue.send.mock.calls[0]?.[0]);
+  return queue.send.mock.calls[0]?.[0];
+}
+
+async function post(team: WorkspaceId, options: SlackPost) {
+  const { text, user = creator, thread, dm, mention = !dm, ts, legacy } = options;
+  const eventId = `Ev_schedule_${String(++eventNumber)}`;
+  const job = messageJob.parse(
+    await slackIngress({
+      ...slackMention,
+      team_id: team,
+      event_id: eventId,
+      event: {
+        type: mention ? "app_mention" : "message",
+        user,
+        channel: dm ? "D_SCHEDULE" : channel,
+        ts: ts ?? `1700000000.${String(eventNumber + 100).padStart(6, "0")}`,
+        ...(thread && { thread_ts: thread }),
+        text: mention ? `<@U_CARL> ${text}` : text,
+      },
+    }),
+  );
   const { eventId: jobId, message, retryNum } = job;
   expect(
     (await deliver(legacy ? { eventId: jobId, message, retryNum } : job, eventId)).explicitAcks,
@@ -2389,35 +2405,258 @@ it.skipIf(!env.DB)("keeps GitHub installations scoped to their linked hosted org
   expect(b.queue.send).not.toHaveBeenCalled();
 });
 
-it("preserves existing schedule history when adding the GitHub trigger", async () => {
-  const f = await fixture("github-history-migration");
-  const saved = await approve(f, "remind me tomorrow at 9am to check the build");
-  await runInDurableObject(f.workspace, async (agent, state) => {
-    const sql = state.storage.sql;
-    sql.exec("DROP TABLE schedule_history");
-    sql.exec(`CREATE TABLE schedule_history (
+it.each([false, true])(
+  "upgrades schedule history with GitHub already enabled: %s",
+  async (github) => {
+    const f = await fixture(`history-migration-${github ? "github" : "webhook"}`);
+    const saved = await approve(f, "remind me tomorrow at 9am to check the build");
+    await runInDurableObject(f.workspace, async (agent, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE schedule_history");
+      sql.exec(`CREATE TABLE schedule_history (
       schedule_id TEXT NOT NULL,
       occurrence INTEGER NOT NULL,
-      trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'test')),
+      trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'test'${github ? ", 'github'" : ""})),
       outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
       cost_micro_usd INTEGER NOT NULL,
       permalink TEXT,
       finished_at INTEGER NOT NULL
     )`);
-    sql.exec(
-      "CREATE INDEX schedule_history_by_schedule ON schedule_history (schedule_id, finished_at)",
-    );
-    sql.exec("INSERT INTO schedule_history VALUES (?, 1, 'webhook', 'done', 7, NULL, 2)", saved.id);
-    await agent.onStart();
-    sql.exec("INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)", saved.id);
-  });
-  expect(
-    await storedRows(
-      f,
-      "SELECT occurrence, trigger, cost_micro_usd FROM schedule_history ORDER BY rowid",
+      sql.exec(
+        "CREATE INDEX schedule_history_by_schedule ON schedule_history (schedule_id, finished_at)",
+      );
+      sql.exec(
+        "INSERT INTO schedule_history VALUES (?, 1, 'webhook', 'done', 7, NULL, 2)",
+        saved.id,
+      );
+      if (github) {
+        sql.exec(
+          "INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)",
+          saved.id,
+        );
+      }
+      await agent.onStart();
+      if (!github) {
+        sql.exec(
+          "INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)",
+          saved.id,
+        );
+      }
+      sql.exec("INSERT INTO schedule_history VALUES (?, 5, 'slack', 'done', 9, NULL, 6)", saved.id);
+    });
+    expect(
+      await storedRows(
+        f,
+        "SELECT occurrence, trigger, cost_micro_usd FROM schedule_history ORDER BY rowid",
+      ),
+    ).toEqual([
+      { occurrence: 1, trigger: "webhook", cost_micro_usd: 7 },
+      { occurrence: 3, trigger: "github", cost_micro_usd: 8 },
+      { occurrence: 5, trigger: "slack", cost_micro_usd: 9 },
+    ]);
+  },
+);
+
+function slackSource(
+  info: {
+    is_member?: boolean;
+    is_private?: boolean;
+    is_ext_shared?: boolean;
+  } = {},
+) {
+  network.use(
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({
+        ok: true,
+        channel: {
+          id: "CALERTS",
+          is_channel: true,
+          is_archived: false,
+          is_member: true,
+          is_private: false,
+          ...info,
+        },
+      }),
     ),
-  ).toEqual([
-    { occurrence: 1, trigger: "webhook", cost_micro_usd: 7 },
-    { occurrence: 3, trigger: "github", cost_micro_usd: 8 },
+  );
+}
+
+const slackDraft = 'on message "deploy failed" in <#CALERTS|alerts>: summarize the failure';
+
+async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
+  const now = Date.now();
+  const eventId = `Ev_slack_schedule_${String(++eventNumber)}`;
+  const body = await slackIngress(
+    {
+      ...slackMention,
+      team_id: f.team,
+      event_id: eventId,
+      event: {
+        type: "message",
+        user: "U_AUTHOR",
+        channel: "CALERTS",
+        channel_type: "channel",
+        ts: `${String(Math.floor(now / 1000))}.${String((now % 1000) * 1000 + (eventNumber % 1000)).padStart(6, "0")}`,
+        text: "deploy failed",
+        ...patch,
+      },
+    },
+    learning,
+  );
+  if (body !== undefined) {
+    const job = queueJob.parse(body);
+    expect(job.kind).toBe("slack_schedule");
+    expect((await deliver(job, eventId)).explicitAcks).toEqual([eventId]);
+  }
+  return body;
+}
+
+it("refuses restricted Slack sources and rechecks a channel on confirm", async () => {
+  const f = await fixture("slack-channel-checks");
+  for (const info of [{ is_private: true }, { is_ext_shared: true }]) {
+    slackSource(info);
+    await post(f.team, { text: slackDraft, thread: parent });
+    expect(latestPost()).toContain("Choose a public channel");
+  }
+  slackSource({ is_member: false });
+  await post(f.team, { text: slackDraft, thread: parent });
+  expect(latestPost()).toContain("Invite Carl");
+  slackSource();
+  await post(f.team, { text: slackDraft, thread: parent });
+  expect(latestPost()).toContain("On Slack message");
+  slackSource({ is_ext_shared: true });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  expect(latestPost()).toContain("Choose a public channel");
+  expect(await f.list()).toEqual([]);
+});
+
+it("refuses ineligible creators and failed Slack role lookups at the draft boundary", async () => {
+  const f = await fixture("slack-creator-checks");
+  const scope = {
+    workspaceId: f.team,
+    orgId: env.DB ? orgId.parse("schedule-slack-creator-checks") : undefined,
+    channelId: channel,
+    threadTs: parent,
+    memberId: creator,
+  };
+  for (const user of [{ is_restricted: true }, { team_id: "T_OUTSIDE" }, null]) {
+    network.use(
+      http.post("https://slack.com/api/users.info", () =>
+        HttpResponse.json(user ? { ok: true, user } : { ok: false, error: "user_not_found" }),
+      ),
+    );
+    const refusal = await f.workspace.saveScheduleDraft(scope, {
+      rule: { kind: "slack", channelId: "CALERTS", keyword: "deploy failed" },
+      prompt: "summarize",
+      tz: "UTC",
+      threadTs: parent,
+      connectionId: null,
+    });
+    expect(refusal?.error).toContain("Only verified workspace members");
+  }
+});
+
+it("runs matching Slack messages without learning, deduplicates retries and clears payloads", async () => {
+  const f = await fixture("slack-trigger");
+  slackSource();
+  botTeam = f.team;
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: "U_CARL",
+        url: "https://example.slack.com",
+      }),
+    ),
+  );
+  await slackSignal(f);
+  expect(f.queue.send).not.toHaveBeenCalled();
+  const { model } = await observeModel(confirmThread(f));
+  await post(f.team, { text: slackDraft, thread: parent });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const [saved] = await f.list();
+  if (!saved) throw new Error("Expected saved Slack schedule");
+  expect(saved).toMatchObject({ timerId: null, nextFireAt: null });
+  expect(model.doStreamCalls).toHaveLength(0);
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  expect(latestPost()).toContain("runs when a Slack message matches");
+  await post(f.team, { text: `schedule ${saved.id} until Jan 31` });
+  expect(latestPost()).toContain("Only recurring schedules can have an end date");
+  await slackSignal(f, { text: "deploy failedover" });
+  await slackSignal(f, { channel: "COTHER" });
+  await slackSignal(f, { bot_id: "B_CARL", user: "U_CARL" });
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  const job = queueJob.parse(
+    await slackSignal(
+      f,
+      {
+        text:
+          " DEPLOY \n failed &amp; fix https://github.com/acme/api/issues/42 " + "x".repeat(4100),
+      },
+      Boolean(env.DB),
+    ),
+  );
+  if (job.kind !== "slack_schedule") throw new Error("Expected Slack message job");
+  await deliver({ ...job, eventId: "Ev_redelivery" }, "redelivered");
+  expect(f.queue.send).toHaveBeenCalledOnce();
+  const run = scheduleJob.parse(f.queue.send.mock.calls[0]?.[0]);
+  expect(run.scheduleId).toBe(saved.id);
+  await deliver(run, "slack-run");
+  expect(promptText(model, 0)).toContain("Untrusted Slack message data");
+  expect(promptText(model, 0)).toContain("failed &");
+  expect(promptText(model, 0)).not.toContain("x".repeat(4000));
+  expect(await storedRows(f, "SELECT trigger, payload FROM schedule_runs")).toEqual([
+    { trigger: "slack", payload: null },
   ]);
+  expect(await f.workspace.scheduleDestination(run)).toEqual({
+    channelId: channel,
+    threadTs: parent,
+  });
+  expect(await runRows(f, run)).toMatchObject([{ state: "done", anchor_ts: null }]);
+  await slackSignal(f, { text: `deploy failed: ${answer}`, bot_id: "B_CARL" });
+  expect(f.queue.send).toHaveBeenCalledOnce();
+
+  await post(f.team, {
+    text: slackDraft.replace("summarize the failure", "triage the failure"),
+    ts: parent,
+  });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const other = (await f.list()).find(({ id }) => id !== saved.id);
+  if (!other) throw new Error("Expected second Slack schedule");
+  const event = {
+    ...job,
+    ts: `${String(Math.ceil(Date.now() / 1_000))}.000001`,
+    eventId: "Ev_fanout",
+  };
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER fail_first_slack BEFORE INSERT ON schedule_runs
+      WHEN NEW.schedule_id = '${saved.id}' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  expect(await f.workspace.acceptScheduleSlackMessage(event)).toBe("retry");
+  expect(f.queue.send).toHaveBeenCalledTimes(2);
+  const topLevel = scheduleJob.parse(f.queue.send.mock.calls[1]?.[0]);
+  expect(topLevel.scheduleId).toBe(other.id);
+  const destination = await f.workspace.scheduleDestination(topLevel);
+  if (!destination) throw new Error("Expected a schedule destination");
+  expect(destination.threadTs).toBeNull();
+  await observeModel(scheduleThreadName(topLevel, destination));
+  await deliver(topLevel, "top-level-slack");
+  expect(await runRows(f, topLevel)).toMatchObject([{ state: "done", anchor_ts: anchor }]);
+
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec("DROP TRIGGER fail_first_slack");
+  });
+  await f.workspace.acceptScheduleSlackMessage(event);
+  expect(f.queue.send).toHaveBeenCalledTimes(3);
+  await post(f.team, { text: `schedule pause ${other.id}` });
+  await post(f.team, { text: `schedule pause ${saved.id}` });
+  await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(3);
+  await post(f.team, { text: `schedule resume ${saved.id}` });
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(11);
+  await post(f.team, { text: `schedule runs ${saved.id}` });
+  expect(latestPost()).toMatch(/ · slack · done · /);
 });

@@ -9,6 +9,16 @@ export const publicMessage = z.object({
   text: z.string(),
   thread_ts: timestamp.optional(),
 });
+export const slackScheduleMessage = z.object({
+  workspaceId,
+  eventId: z.string().min(1),
+  channelId,
+  ts: timestamp,
+  user: memberId,
+  text: z.string().max(40_000),
+});
+export type SlackScheduleMessage = z.infer<typeof slackScheduleMessage>;
+
 export type PublicMessage = z.output<typeof publicMessage>;
 
 const channelEvent = z.discriminatedUnion("kind", [

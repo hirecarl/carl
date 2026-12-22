@@ -201,13 +201,17 @@ it("queues observed Slack messages, backfills, extracts, recalls, handles comman
   expect((await worker.fetch(await signed(raw), bindings, createExecutionContext())).status).toBe(
     200,
   );
-  expect(published).toHaveLength(1);
-  const batch = createMessageBatch("carl-jobs", [
-    { id: "observed", timestamp: now, attempts: 1, body: published[0] },
-  ]);
+  expect(published.map(({ kind }) => kind).sort()).toEqual(["knowledge", "slack_schedule"]);
+  const batch = createMessageBatch(
+    "carl-jobs",
+    published.map((body) => ({ id: body.kind, timestamp: now, attempts: 1, body })),
+  );
   const queueContext = createExecutionContext();
   await worker.queue(batch, env, queueContext);
-  expect((await getQueueResult(batch, queueContext)).explicitAcks).toEqual(["observed"]);
+  expect((await getQueueResult(batch, queueContext)).explicitAcks.sort()).toEqual([
+    "knowledge",
+    "slack_schedule",
+  ]);
   await runInDurableObject(workspace, (_instance, state) => {
     state.storage.sql.exec("UPDATE knowledge_buffer SET received_at = ?", now - 3 * 3_600_000);
   });

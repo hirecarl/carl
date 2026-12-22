@@ -383,6 +383,7 @@ export class ThreadAgent extends Agent<Env> {
               ? { noPayload: rule.kind === "webhook" }
               : {
                   payload: run.payload,
+                  ...(run.trigger === "slack" && { slackPayload: true }),
                   ...(run.trigger === "github" && { githubPayload: true }),
                 }),
           },
@@ -1026,7 +1027,10 @@ export class ThreadAgent extends Agent<Env> {
     const { mcp, orgId, coding } = wiring;
     const { route, scheduleId, modelOverride } = options;
     const reference =
-      coding && !task.schedule?.githubPayload && startsCodingTask(task)
+      coding &&
+      !task.schedule?.githubPayload &&
+      !task.schedule?.slackPayload &&
+      startsCodingTask(task)
         ? parseGitHubReference(task.text)
         : undefined;
     const { ref, memberId, id } = task;

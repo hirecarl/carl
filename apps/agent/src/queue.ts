@@ -52,16 +52,26 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
   if (job.data.kind === "schedule") return runSchedule(job.data, delivery, env);
   if (job.data.kind === "approval") return decideApproval(job.data, delivery, env);
 
-  if (job.data.kind === "knowledge") {
+  if (job.data.kind === "knowledge" || job.data.kind === "slack_schedule") {
     const { workspaceId, eventId } = job.data;
     try {
       const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-      await workspace.observeKnowledge(job.data);
+      if (job.data.kind === "knowledge") await workspace.observeKnowledge(job.data);
+      else {
+        const result = await workspace.acceptScheduleSlackMessage(job.data);
+        if (result === "retry" && delivery.attempts < maxRunAttempts) {
+          delivery.retry();
+          return;
+        }
+      }
       delivery.ack();
     } catch (error) {
-      logger.error("knowledge.ingest.failed", { workspaceId, eventId, code: errorCode(error) });
-      // Stop transient learning jobs before the queue sends raw payloads to its dead-letter queue.
-      if (delivery.attempts < 3) delivery.retry();
+      logger.error(
+        job.data.kind === "knowledge" ? "knowledge.ingest.failed" : "schedule.slack.failed",
+        { workspaceId, eventId, code: errorCode(error) },
+      );
+      // Drop transient messages before the queue sends raw payloads to its dead-letter queue.
+      if (delivery.attempts < maxRunAttempts) delivery.retry();
       else delivery.ack();
     }
     return;

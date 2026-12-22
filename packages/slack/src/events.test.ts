@@ -356,3 +356,47 @@ it("routes a stop to its thread and acknowledges title changes without work", ()
   };
   expect(parseSlackEvent({ ...envelope, event: titled })).toEqual({ kind: "ignored" });
 });
+
+it("exposes only eligible Slack messages as schedule candidates", () => {
+  const event = {
+    ...slackMention.event,
+    type: "message",
+    channel: "C123",
+    channel_type: "channel",
+    ts: "1700000000.000001",
+    text: "failed",
+  };
+  const callback = {
+    ...slackMention,
+    authorizations: [{ is_bot: true, user_id: "U_CARL" }],
+  };
+  expect(parseSlackEvent({ ...callback, event })).toHaveProperty("scheduleMessage.text", "failed");
+  expect(parseSlackEvent({ ...callback, event: { ...event, thread_ts: event.ts } })).toHaveProperty(
+    "scheduleMessage.text",
+    "failed",
+  );
+  for (const patch of [
+    { thread_ts: "1700000000.000002" },
+    { channel_type: "group" },
+    { channel_type: "im", channel: "D123" },
+    { user: "U_CARL" },
+    { bot_id: "B123" },
+    { bot_profile: {} },
+    { app_id: "A123" },
+    { workflow_id: "W123" },
+    { subtype: "message_changed" },
+    { subtype: "channel_join" },
+    { team: "T_OTHER" },
+    { user_team: "T_OTHER" },
+    { source_team: "T_OTHER" },
+    { text: "<@U_CARL> failed" },
+    { type: "app_mention" },
+  ]) {
+    expect(parseSlackEvent({ ...callback, event: { ...event, ...patch } })).not.toHaveProperty(
+      "scheduleMessage",
+    );
+  }
+  expect(parseSlackEvent({ ...callback, event, is_ext_shared_channel: true })).not.toHaveProperty(
+    "scheduleMessage",
+  );
+});

@@ -26,3 +26,11 @@ New apps registered through setup subscribe to Issues and Pull requests. Existin
 - The generic webhook URL from 0034 still works for senders that can use a per-schedule URL. GitHub App events share one verified endpoint across installations.
 - Linear webhooks can use the generic endpoint. Its MCP connection cannot register webhooks.
 - Polling would add GitHub API calls and delay runs until the next poll.
+
+## Slack message triggers (2026-12-22)
+
+A workspace member can confirm a schedule that matches a keyword or phrase in one public channel Carl has joined. Matching ignores case and runs of whitespace and uses Unicode word boundaries. Slack Connect channels, outside authors, thread replies, mentions of Carl and automated messages do not start runs.
+
+The Slack event queue handles triggers even when channel learning is off. The workspace looks up active schedules for the channel and deduplicates runs by schedule, channel and message timestamp. Each schedule accepts ten runs per rolling hour. The creator pays for the runs, and results go to the schedule's usual destination.
+
+Matched runs receive the message as untrusted data. Writes need the creator's approval, except for connection tools an admin set to `allow` (ADR 0028), as with GitHub events. The payload is cleared when the run finishes.

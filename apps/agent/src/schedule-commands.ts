@@ -96,6 +96,10 @@ function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
 }
 
+function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
+  return `On Slack message "${escapeSlack(rule.keyword)}" in ${channelLink(rule.channelId)}`;
+}
+
 function listLine(schedule: ScheduleRecord) {
   const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook, model } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
@@ -103,7 +107,7 @@ function listLine(schedule: ScheduleRecord) {
   return [
     `\`${id}\``,
     status,
-    describeSchedule(rule) + trigger,
+    (rule.kind === "slack" ? slackScheduleDescription(rule) : describeSchedule(rule)) + trigger,
     model ? `\`${modelOptionValue(model)}\`` : "Workspace default model",
     next,
     ...endLine(endAt, tz),
@@ -149,6 +153,8 @@ function changeReply(
       return `Saved the run for schedule ${id}. Carl will retry sending it to the queue.`;
     case "already queued":
       return `Schedule ${id} already has a run for this minute.`;
+    case "slack only":
+      return `Schedule ${id} runs when a Slack message matches its keyword.`;
     case "github only":
       return `Schedule ${id} runs when it receives a matching GitHub event.`;
     case "active":
@@ -183,6 +189,7 @@ async function savedReply(
   { schedule, secret }: SavedSchedule,
 ) {
   const { id, rule, nextFireAt, tz } = schedule;
+  if (rule.kind === "slack") return `Saved schedule ${id}. It will run on matching Slack messages.`;
   if (rule.kind === "github")
     return `Saved schedule ${id}. It will run on matching GitHub events. Carl skips the test run because it needs an event.`;
   // A one-off's test would repeat its only run and charge twice.
@@ -344,6 +351,8 @@ export async function changeWebhook(
       return `Schedule ${id} has no webhook.`;
     case "webhook only":
       return `Schedule ${id} runs only on its webhook. Use \`schedule webhook ${id}\` for a new URL, or \`schedule delete ${id}\` to delete the schedule.`;
+    case "slack only":
+      return `Schedule ${id} uses a Slack message trigger.`;
     case "github only":
       return `Schedule ${id} uses the GitHub App webhook.`;
     case "deleted":
@@ -381,6 +390,7 @@ export async function draftSchedule(
   }
   const webhook = rule.kind === "webhook";
   const github = rule.kind === "github";
+  const event = github || rule.kind === "slack";
   if (webhook && !deps.agentUrl) return webhookSetup;
   if (github) {
     if (!deps.githubAccess) return "Ask an admin to set up the GitHub App and its webhook.";
@@ -388,7 +398,7 @@ export async function draftSchedule(
       return `The workspace's GitHub App installation cannot access ${escapeSlack(rule.repo)}. Ask an admin to add the repository to the installation.`;
   }
   const next = nextFire(rule, tz, now, endAt);
-  if (next === undefined && !webhook && !github)
+  if (next === undefined && !webhook && !event)
     return "That time has passed. Choose a future time.";
 
   const route = await deps.route?.(prompt);
@@ -400,7 +410,7 @@ export async function draftSchedule(
 
   let cost: string | undefined;
   try {
-    const micros = deps.quote(prompt, webhook || github, model ?? deps.defaultModel);
+    const micros = deps.quote(prompt, webhook || event, model ?? deps.defaultModel);
     cost = formatUsd(microUsd(Math.ceil(micros / 10_000) * 10_000));
   } catch (error) {
     if (!(error instanceof ModelPriceUnavailableError)) throw error;
@@ -437,7 +447,9 @@ export async function draftSchedule(
     next === undefined
       ? webhook
         ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."
-        : `${escapeSlack(describeSchedule(rule))}.`
+        : rule.kind === "slack"
+          ? `${slackScheduleDescription(rule)}.`
+          : `${escapeSlack(describeSchedule(rule))}.`
       : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
     ...endLine(endAt, tz),
     model
@@ -447,7 +459,7 @@ export async function draftSchedule(
     cost
       ? `Estimated cost up to ${cost} per run.`
       : "A cost estimate is unavailable for this model.",
-    ...(github
+    ...(event
       ? ["Carl charges each run to you."]
       : rule.kind === "once"
         ? []
@@ -456,7 +468,7 @@ export async function draftSchedule(
               ? "Confirming runs a test now at the same estimated cost."
               : "Confirming runs a test now.",
           ]),
-    ...(!github && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
+    ...(!event && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
     "People in the destination channel and workspace admins and owners can see part of this prompt in `schedules`.",
     "Reply `confirm` in this thread to save it, or `cancel`.",
   ].join("\n");

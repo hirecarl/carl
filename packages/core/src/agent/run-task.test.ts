@@ -751,7 +751,7 @@ it("saves notes on a real run, refuses in a test run, and rejects notes past the
   expect(toolResult(testModel, 1)).toBe("Test run: notes not saved.");
 });
 
-it.each([{}, { githubPayload: true }])(
+it.each([{}, { githubPayload: true }, { slackPayload: true }])(
   "asks before a Carl write after receiving event data %j",
   async (source) => {
     const remember = ["remember", '{"fact":"x"}'] as const;

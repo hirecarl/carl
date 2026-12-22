@@ -47,7 +47,14 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import { monthlyPeriod, quoteModelCost } from "@carl/metering";
-import { MAX_HOME_RECEIPTS, SlackChatPlatform, channelObservation } from "@carl/slack";
+import type { SlackScheduleMessage } from "@carl/slack";
+import {
+  MAX_HOME_RECEIPTS,
+  SlackChannels,
+  SlackChatPlatform,
+  channelObservation,
+  slackScheduleMessage,
+} from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
 import { Agent } from "agents";
 import { z } from "zod";
@@ -248,6 +255,26 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      slackChannelError: async (owner, channelId) => {
+        const role = await chat.memberRole(account, owner.memberId);
+        if (role !== "admin" && role !== "member")
+          return "Only verified workspace members can create Slack message schedules.";
+        try {
+          const { orgId, token } = await mode.credentials(account);
+          if (orgId !== owner.orgId) return "Carl couldn't verify this Slack installation.";
+          const channel = await new SlackChannels(token).info(channelId);
+          if (channel?.id !== channelId || channel.is_ext_shared)
+            return "Choose a public channel in this workspace.";
+          if (!channel.is_member) return "Invite Carl to that channel first.";
+        } catch (error) {
+          logger.warn("schedule.slack.channel_lookup_failed", {
+            workspaceId: account,
+            channelId,
+            code: errorCode(error),
+          });
+          return "Carl couldn't verify that channel. Choose a public channel in this workspace and invite Carl.";
+        }
+      },
       modelPolicy: async (member) => {
         const role = await chat.memberRole(account, member);
         if (role === "lookup_failed") return { role };
@@ -791,6 +818,13 @@ export class WorkspaceAgent extends Agent<Env> {
   acceptScheduleWebhook(call: ScheduleWebhookCall) {
     const parsed = scheduleWebhookCall.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptWebhook(parsed);
+  }
+
+  acceptScheduleSlackMessage(call: SlackScheduleMessage) {
+    const parsed = slackScheduleMessage.parse(call);
+    return this.schedulesFor(parsed.workspaceId).acceptSlack(parsed, () =>
+      modeServices(this.env, this.config).scheduleSlackInstall(parsed.workspaceId),
+    );
   }
 
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {

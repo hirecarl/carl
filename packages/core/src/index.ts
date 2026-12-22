@@ -77,3 +77,4 @@ export type { CarlToolName } from "./commands.js";
 export { Attachments, deliverFiles, fileTools } from "./agent/file-tools.js";
 export { buildCsv, safeFilename, safeName } from "./files/csv.js";
 export { isProviderBusy, providerRetryAfterMs } from "./agent/provider-busy.js";
+export { decodeSlackMessage, matchesSlackKeyword } from "./schedule/slack-message.js";
