@@ -28,7 +28,11 @@ export interface CarlCommands {
     id: string;
     action: "reconnect" | "enable" | "disable" | "disconnect";
   }): Promise<string>;
-  setToolAccess(input: { id: string; tool: string; access: "allow" | "deny" }): Promise<string>;
+  setToolAccess(input: {
+    id: string;
+    tool: string;
+    access: z.output<typeof toolAccess>;
+  }): Promise<string>;
   createSchedule(input: z.output<typeof inputs.create_schedule>): Promise<string>;
   listSchedules(): Promise<string>;
   manageSchedule(input: z.output<typeof scheduleManagement>): Promise<string>;
@@ -154,7 +158,7 @@ function toolArguments(input: object) {
  * Carl's command tools, the same on every step and every task. Each call is decided with
  * `decideCarlToolPolicy`; an Ask call is held for a member's approval instead of running.
  */
-export function carlTools(commands: CarlCommands, gate: ToolGate) {
+export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideContent?: () => void) {
   const gated = <Input extends object>(name: CarlToolName, inputSchema: z.ZodType<Input>) =>
     tool({
       description: descriptions[name],
@@ -166,6 +170,7 @@ export function carlTools(commands: CarlCommands, gate: ToolGate) {
           const args = toolArguments(input);
           return Promise.resolve(gate.hold({ kind: "carl", toolCallId, tool: name, args }));
         }
+        if (name === "list_schedules" || name === "list_memory") onOutsideContent?.();
         return runCarlTool(commands, name, input);
       },
     });

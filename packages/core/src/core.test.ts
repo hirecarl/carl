@@ -126,6 +126,31 @@ describe("connection tool policy", () => {
     expect(decideToolPolicy(tool, connection, clean)).toBe(expected);
   });
 
+  it("allows only curated arguments on a clean task, with no project moves on updates", () => {
+    const trusted = { readUntrusted: false, grantUntrusted: false };
+    const tool = { ...read, name: "save_issue", access: "always" } as const;
+    expect(
+      decideToolPolicy(tool, linear, trusted, {
+        title: "Fix login",
+        team: "Engineering",
+        project: "Login",
+      }),
+    ).toBe("auto");
+    expect(decideToolPolicy(tool, linear, trusted, { id: "ENG-1", state: "Done" })).toBe("auto");
+    for (const args of [
+      { id: "ENG-1", project: "Different project" },
+      { id: "ENG-1", team: "Different team" },
+      { id: "ENG-1", parentId: "ENG-2" },
+      { id: "ENG-1", delegate: "agent" },
+      { id: "ENG-1", comment: "Done" },
+    ]) {
+      expect(decideToolPolicy(tool, linear, trusted, args)).toBe("ask");
+    }
+    expect(
+      decideToolPolicy({ ...tool, name: "update_tasks" }, { preset: "asana" }, trusted, {}),
+    ).toBe("ask");
+  });
+
   it("keeps known reads auto and writes ask after untrusted content", () => {
     const untrusted = { readUntrusted: true };
     expect(decideToolPolicy({ ...read, name: "list_issues" }, linear, untrusted)).toBe("auto");

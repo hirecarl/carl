@@ -1,6 +1,7 @@
 import {
   auditToolName,
   checkOutboundUrl,
+  canAlwaysAllow,
   compactInput,
   connectionId,
   decideToolPolicy,
@@ -66,7 +67,11 @@ import { linkTtlMs } from "./crypto.js";
 import type { McpCrypto } from "./crypto.js";
 import { mcpCallbackState, mcpSharedCallbackUrl, ownAppPurpose } from "./oauth.js";
 import { newConnectionId, toolAnnotations } from "./store.js";
-import type { McpConnection, McpStore, McpToolRow } from "./store.js";
+import type { McpConnection, McpStore, McpToolRow, ToolAccess } from "./store.js";
+
+function pinnedPreset(row: McpConnection) {
+  return row.preset && row.url === mcpPresets[row.preset].url ? row.preset : null;
+}
 
 const presetList = mcpPreset.options.map((preset) => "`" + preset + "`").join(", ");
 /** Presets for personal data such as mail: any full member connects their own. */
@@ -246,7 +251,7 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
   return truncateUtf8(
     `${name} is connected (${row.id}). Say "use ${name}" to use it. ${counts} ` +
       `Carl asks a member to approve each call to a tool an admin hasn't allowed. ` +
-      `Admins can use \`connection ${row.id} allow|deny <tool>\`.` +
+      `Admins can use \`connection ${row.id} allow|deny|ask <tool>\`.` +
       (asking.length ? ` Ask first: ${shown}` : ""),
     4_000,
   );
@@ -350,7 +355,11 @@ export class WorkspaceMcp {
         status: row.status,
         private: row.visibility === "private",
         ...(role === "admin" && this.store.credential(id, "oauth-app") && { ownAppSaved: true }),
-        tools: this.toolsFor(row).map(({ name, policy }) => ({ name, policy })),
+        tools: this.toolsFor(row).map(({ name, policy, alwaysAllowed }) => ({
+          name,
+          policy,
+          ...(alwaysAllowed && { alwaysAllowed }),
+        })),
       },
     };
   }
@@ -578,8 +587,13 @@ export class WorkspaceMcp {
         row.visibility === "private"
           ? `private, owner ${escapeSlack(row.owner_member_id)}`
           : "workspace";
+      const tools = this.toolsFor(row);
+      const grants = tools
+        .filter(({ alwaysAllowed }) => alwaysAllowed)
+        .map(({ name }) => slackToolName(name));
+      const always = grants.length ? ` · Always allow: ${grants.join(", ")}` : "";
       return [
-        `${row.id} · ${escapeSlack(row.name)} · ${escapeSlack(new URL(row.url).host)} · ${access} · ${row.status} · ${policyCounts(this.toolsFor(row))}`,
+        `${row.id} · ${escapeSlack(row.name)} · ${escapeSlack(new URL(row.url).host)} · ${access} · ${row.status} · ${policyCounts(tools)}${always}`,
       ];
     });
     const text = output.length
@@ -795,7 +809,8 @@ export class WorkspaceMcp {
         }
         return notice(reconnectNotice(row.id));
       case "allow":
-      case "deny": {
+      case "deny":
+      case "ask": {
         const tool = this.store.tools(row.id).find(({ name }) => name === action.tool);
         if (!tool) return notice("This server did not advertise that tool.");
         const allowed = action.kind === "allow";
@@ -803,13 +818,26 @@ export class WorkspaceMcp {
         if (allowed && (!tool.input_schema || destructive(tool.annotations))) {
           return notice("Carl refuses tools marked destructive or missing a usable input schema.");
         }
-        this.store.setToolAccess(row.id, tool.name, actor.memberId, action.kind);
+        if (action.kind === "ask") this.store.clearToolAccess(row.id, tool.name);
+        else this.store.setToolAccess(row.id, tool.name, actor.memberId, action.kind);
+        const policy =
+          action.kind === "ask" ? this.policy(row, tool, new Map()) : allowed ? "auto" : "off";
+        const policyReason =
+          action.kind === "ask" && policy === "auto"
+            ? "now runs without asking, because it is a curated read tool"
+            : undefined;
         this.services.audit(actor.orgId, actor.memberId, {
           kind: "tool_policy",
           connection: this.auditConnectionRef(row),
           tool: auditToolName(tool.name),
-          policy: allowed ? "auto" : "off",
+          policy,
+          ...(policyReason && { policyReason }),
         });
+        if (action.kind === "ask") {
+          const result =
+            policyReason ?? (policy === "off" ? "is now off" : "now asks before running");
+          return notice(`${slackToolName(tool.name)} ${result}.`);
+        }
         return notice(`${allowed ? "Allowed" : "Denied"} ${slackToolName(tool.name)}.`);
       }
       default:
@@ -994,6 +1022,7 @@ export class WorkspaceMcp {
           {
             name: `${tool.connection_id}/${tool.name}`,
             connection: owner.row.name,
+            ...(pinnedPreset(owner.row) && { pinnedPreset: true as const }),
             description: searchDescription(tool.description),
             input: compactInput(tool.input_schema),
             ...(policy === "ask" ? { approval: "required" as const } : {}),
@@ -1032,6 +1061,31 @@ export class WorkspaceMcp {
     }
   }
 
+  alwaysAllowCandidate(actor: McpActor, id: string, name: string, args: McpToolRequest["args"]) {
+    const { row, code } = this.resolveConnectionForUse(id, actor, "admin");
+    if (!row || code !== "active") return;
+    const tool = this.store.tools(id).find(({ name: candidate }) => candidate === name);
+    if (!tool) return;
+    const facts = this.policyTool(tool, this.store.toolAccess(id));
+    if (
+      !argumentProblem(tool.input_schema, args) &&
+      canAlwaysAllow(facts, { preset: pinnedPreset(row) }, args)
+    )
+      return row;
+  }
+
+  saveAlwaysAllow(row: McpConnection, tool: string, actor: McpActor, audit: RecordSetting) {
+    if (this.store.toolAccess(row.id).get(tool) === "allow") return "already_allowed";
+    this.store.setToolAccess(row.id, tool, actor.memberId, "always");
+    audit(actor.orgId, actor.memberId, {
+      kind: "tool_policy",
+      connection: this.auditConnectionRef(row),
+      tool: auditToolName(tool),
+      policy: "always",
+    });
+    return "saved";
+  }
+
   async call(raw: McpToolRequest) {
     const parsed = mcpToolRequest.safeParse(raw);
     if (!parsed.success) return refused("invalid_request", "The MCP tool request was malformed.");
@@ -1058,7 +1112,7 @@ export class WorkspaceMcp {
   /** One cached tool's policy facts, from the admin's overrides. */
   private policyTool(
     tool: Pick<McpToolRow, "name" | "input_schema" | "annotations">,
-    access: ReadonlyMap<string, "allow" | "deny">,
+    access: ReadonlyMap<string, ToolAccess>,
   ) {
     return {
       name: tool.name,
@@ -1068,26 +1122,26 @@ export class WorkspaceMcp {
     };
   }
 
-  /** One cached tool's policy, from the current preset list and the admin's overrides. */
   private policy(
     row: McpConnection,
     tool: Pick<McpToolRow, "name" | "input_schema" | "annotations">,
-    access: ReadonlyMap<string, "allow" | "deny">,
+    access: ReadonlyMap<string, ToolAccess>,
   ) {
     return decideToolPolicy(
       this.policyTool(tool, access),
       { preset: row.preset },
-      // Tools that aren't known reads ask anyway, so untrusted content changes nothing here.
-      { readUntrusted: false },
+      { readUntrusted: true },
     );
   }
 
   /** Cached tools with their policy. */
   private toolsFor(row: McpConnection) {
     const access = this.store.toolAccess(row.id);
-    return this.store
-      .tools(row.id)
-      .map((tool) => ({ ...tool, policy: this.policy(row, tool, access) }));
+    return this.store.tools(row.id).map((tool) => ({
+      ...tool,
+      policy: this.policy(row, tool, access),
+      alwaysAllowed: access.get(tool.name) === "always" && tool.input_schema !== "",
+    }));
   }
 
   /**
@@ -1096,14 +1150,23 @@ export class WorkspaceMcp {
    * call that can't run.
    */
   private checkTool(row: McpConnection, request: z.output<typeof mcpToolRequest>) {
-    const tool = this.toolsFor(row).find(({ name }) => name === request.tool);
+    const tool = this.store.tools(row.id).find(({ name }) => name === request.tool);
     if (!tool) return refused("unknown_tool", "Carl refused a tool the server did not advertise.");
-    if (tool.policy === "off")
-      return refused("tool_off", "Carl refused a tool that is turned off.");
     const facts = this.policyTool(tool, this.store.toolAccess(row.id));
-    if (request.readOnly && !isKnownRead(facts, { preset: row.preset })) {
+    const connection = { preset: facts.access === "always" ? pinnedPreset(row) : row.preset };
+    const policy = decideToolPolicy(
+      facts,
+      connection,
+      {
+        readUntrusted: request.readUntrusted !== false,
+        grantUntrusted: request.grantUntrusted !== false,
+      },
+      request.args,
+    );
+    if (policy === "off") return refused("tool_off", "Carl refused a tool that is turned off.");
+    if (request.readOnly && !isKnownRead(facts, connection)) {
       const real =
-        tool.policy === "ask"
+        policy === "ask"
           ? `would ask <@${request.actor.memberId}> to approve it first`
           : "would call it";
       return refused(
@@ -1113,7 +1176,7 @@ export class WorkspaceMcp {
     }
     const problem = argumentProblem(tool.input_schema, request.args);
     if (problem) return refused("invalid_arguments", problem);
-    if (tool.policy === "ask" && request.approved !== true)
+    if (policy === "ask" && request.approved !== true)
       return refused("approval_required", "Carl needs a member's approval to run this tool.");
   }
 

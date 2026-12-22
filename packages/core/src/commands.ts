@@ -6,7 +6,7 @@ import { mcpPreset } from "./mcp/presets.js";
  * all built from these, so the tools can't drift from what a member can type.
  */
 export const connectionAction = z.enum(["reconnect", "enable", "disable", "disconnect"]);
-export const toolAccess = z.enum(["allow", "deny"]);
+export const toolAccess = z.enum(["allow", "deny", "ask"]);
 export const scheduleAction = z.enum(["run", "pause", "resume", "delete"]);
 export const memoryAction = z.enum(["edit", "delete"]);
 

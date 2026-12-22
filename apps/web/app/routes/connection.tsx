@@ -90,10 +90,12 @@ function Tools({
     >
       {tools.length ? (
         <ul className="list">
-          {tools.map(({ name, policy }) => (
+          {tools.map(({ name, policy, alwaysAllowed }) => (
             <li key={name} className="item tool">
               <span className="mono item-main">{name}</span>
-              <Badge tone={policies[policy].tone}>{policies[policy].label}</Badge>
+              <Badge tone={policies[policy].tone}>
+                {alwaysAllowed && policy !== "off" ? "Always allow" : policies[policy].label}
+              </Badge>
               {admin && (
                 <SettingsForm team={team} className="tool-actions">
                   <input type="hidden" name="id" value={id} />
@@ -101,6 +103,11 @@ function Tools({
                   {policy !== "auto" && (
                     <button className="btn small" type="submit" name="intent" value="allow">
                       Make automatic<span className="sr-only">: {name}</span>
+                    </button>
+                  )}
+                  {(policy !== "ask" || alwaysAllowed) && (
+                    <button className="btn small" type="submit" name="intent" value="ask">
+                      Ask<span className="sr-only">: {name}</span>
                     </button>
                   )}
                   {policy !== "off" && (
@@ -120,7 +127,10 @@ function Tools({
   );
 }
 
-export default function ConnectionDetail({ loaderData, actionData }: Route.ComponentProps) {
+export default function ConnectionDetail({
+  loaderData,
+  actionData,
+}: Pick<Route.ComponentProps, "loaderData" | "actionData">) {
   const { team, connection, role, notice } = loaderData;
   const admin = role === "admin";
   return (

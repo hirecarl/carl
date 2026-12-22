@@ -43,7 +43,7 @@ export async function isSlackAdmin(
     () => client.users.info({ user: member }),
     userInfo,
   );
-  return isAdmin(user, workspace);
+  return user.id === member && isAdmin(user, workspace);
 }
 
 /** At most 20 admins from the first 1,000 members, enough to reach someone who can act. */

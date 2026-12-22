@@ -223,7 +223,9 @@ Save each value as a Worker secret, for example `npx wrangler secret put MCP_GOO
 
 Only one connection per preset fits in a Slack workspace, so a Google preset serves the one member who connected it.
 
-Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id>` and `@Carl enable <id>`. An admin or the owner of a private connection can use `@Carl disconnect <id>`. If authorization expires, a workspace admin or private connection owner can run `@Carl reconnect <id>`. For custom servers, an admin can use `@Carl connection <id> allow <tool>` after verifying that the tool is read-only, or `@Carl connection <id> deny <tool>` to turn it off.
+Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id>` and `@Carl enable <id>`. An admin or the owner of a private connection can use `@Carl disconnect <id>`. If authorization expires, a workspace admin or private connection owner can run `@Carl reconnect <id>`. For custom servers, an admin can use `@Carl connection <id> allow <tool>` after verifying that the tool is read-only, or `@Carl connection <id> deny <tool>` to turn it off. Use `@Carl connection <id> ask <tool>` to clear an override and restore the tool's default policy.
+
+Slack admins can choose **Always allow** on eligible approval cards. Grants mainly apply in DMs and scheduled runs. Carl still asks after reading outside content, including earlier channel messages fetched for a new mention or a recalled fact. Use the `ask` command above to undo the grant.
 
 Full workspace members can ask `@Carl what are my open Linear issues this week?`, `@Carl what's in the Jira release?` or `@Carl use tavily to find recent reports`. For a custom connection, say `use <name>`, as in `@Carl use reports to find the latest summary`. Carl sends answers that use private connections by DM.
 

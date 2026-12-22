@@ -29,6 +29,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       return `${who} set the default model to ${modelName(detail.model)}.`;
     case "model_key":
       return `${who} ${detail.action} the model key for ${detail.provider}.`;
+    case "always_allow_button":
+      return `${who} ${detail.shown ? "showed" : "hid"} the Always allow button.`;
     case "instructions":
       return `${who} ${detail.cleared ? "cleared" : "edited"} the workspace instructions.`;
     case "ai_mode":
@@ -54,7 +56,9 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         : `${who} ${detail.action} the ${name} connection.`;
     }
     case "tool_policy": {
-      const policy = { off: "Off", ask: "Ask", auto: "Auto" };
+      const policy = { off: "Off", ask: "Ask", auto: "Auto", always: "Always allow" };
+      if (detail.policyReason)
+        return `${who} restored default access for ${detail.tool ?? "a tool"} in ${connectionName(detail.connection)}. The tool ${detail.policyReason}.`;
       return `${who} set ${detail.tool ?? "a tool"} in ${connectionName(detail.connection)} to ${policy[detail.policy]}.`;
     }
     case "schedule": {

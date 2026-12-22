@@ -28,7 +28,9 @@ export const approvalRoute: InteractionRoute = {
         ? "approve"
         : action?.action_id === APPROVAL_ACTIONS.reject
           ? "reject"
-          : undefined;
+          : action?.action_id === APPROVAL_ACTIONS.always
+            ? "always"
+            : undefined;
     if (!decision) return acknowledged();
     const value = readField(buttonValue, action?.value);
     const card = readField(container, payload.container);
