@@ -53,6 +53,8 @@ Carl checks the pinned model again at confirmation and refuses to save the draft
 
 ### Delivery and billing
 
+2026-12-22: After a successful run that starts a new thread, Carl adds the answer’s opening paragraph to the channel post when there is usable public text. One-off reminders and runs that resume after approval keep their original posts. An edit failure leaves the run complete.
+
 The timer callback and queue send each get up to three attempts. If sending still fails, Carl logs the occurrence ID and leaves the run `queued` with zero attempts. The callback advances the timer and reports the send failure to the SDK. When the callback retries, the saved timer determines whether it can still retry the transition. The hourly cleanup resends queued runs with zero attempts that are between five minutes and 24 hours old. This covers active schedules and schedules that have finished firing, including one-offs. Paused and deleted schedules are excluded. A run can be enqueued twice if its first delivery has yet to claim it.
 
 Queue deliveries move a queued run to `running`. A setup error before a Slack post or runner call puts the run back in `queued` for a retry. Once Carl calls Slack to post an anchor or invokes the runner, an error ends the run as `failed` and the queue acknowledges it. A case where Slack posted the anchor and the response was lost is treated the same way. Failed, completed, and limited runs are terminal. Deliveries for paused or deleted schedules are skipped.

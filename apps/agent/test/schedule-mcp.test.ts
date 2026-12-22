@@ -71,6 +71,7 @@ beforeEach(() => {
         case "chat.startStream":
           return HttpResponse.json({ ok: true, ts: anchor });
         case "assistant.threads.setStatus":
+        case "chat.update":
         case "chat.stopStream":
           return HttpResponse.json({ ok: true });
         case "chat.getPermalink":
@@ -379,6 +380,13 @@ it("runs the Linear tool, bills the creator and ignores queue redelivery", async
       .filter(({ method }) => method === "chat.stopStream")
       .map(({ body }) => body.get("markdown_text")),
   ).toEqual([answer]);
+  expect(
+    slackCalls.filter(({ method }) => method === "chat.update").map(({ body }) => body.get("text")),
+  ).toEqual([
+    expect.stringContaining(
+      `${answer}\n\nDetails in the thread. Scheduled task ${job.scheduleId}: `,
+    ),
+  ]);
   const taskId = `schedule:${job.scheduleId}:${String(job.occurrence)}`;
   expect(
     (await f.ledger()).filter((entry) => "taskId" in entry && entry.taskId === taskId),
@@ -408,6 +416,7 @@ it("links a scheduled approval to the card in the creator's DM", async () => {
   await wireModel(scheduleThreadName(job, { channelId: channel, threadTs: null }), model);
   slackCalls.length = 0;
   await deliver(job);
+  expect(slackCalls.some(({ method }) => method === "chat.update")).toBe(false);
   const [card] = slackCalls.filter(
     ({ method, body }) => method === "chat.postMessage" && body.has("blocks"),
   );

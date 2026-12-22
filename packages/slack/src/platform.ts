@@ -484,8 +484,8 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     return ts;
   }
 
-  async updateMessage(ref: ThreadRef, ts: string, markdown: string): Promise<void> {
-    await updateMessage(await this.client(ref.workspaceId), ref.channelId, ts, markdown);
+  async updateMessage(ref: ThreadRef, ts: string, text: string, format?: "plain"): Promise<void> {
+    await updateMessage(await this.client(ref.workspaceId), ref.channelId, ts, text, format);
   }
 
   /**
