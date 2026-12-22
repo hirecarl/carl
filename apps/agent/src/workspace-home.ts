@@ -61,6 +61,7 @@ export const aiModeChange = z.object({
 });
 
 type ModelKeys = Partial<Record<KeyProvider, string>>;
+type ConnectionsHomeStatus = NonNullable<HomeState["connections"]["githubDelivery"]>;
 type Connections = HomeState["connections"]["mcp"];
 
 interface HomeServices {
@@ -78,6 +79,7 @@ interface HomeServices {
   /** Presets whose vendor's pre-registered OAuth client isn't set on this deployment. */
   readonly presetsNotSetUp: readonly McpPreset[];
   readonly github: boolean;
+  readonly githubDelivery?: (() => Promise<ConnectionsHomeStatus>) | undefined;
   /** Hosted only: the web app's Connections page for this workspace. */
   readonly connectionsUrl?: string | undefined;
   readonly currentOrg: () => Promise<OrgId | undefined>;
@@ -223,6 +225,12 @@ export class WorkspaceHome {
       this.services;
     const org = await currentOrg();
     const ownKey = await this.isOwnKey(org);
+    let githubDelivery: ConnectionsHomeStatus | undefined;
+    try {
+      githubDelivery = await this.services.githubDelivery?.();
+    } catch (error) {
+      this.services.logger.warn("home.github_delivery_failed", { code: errorCode(error) });
+    }
     return {
       isAdmin,
       model: {
@@ -247,6 +255,7 @@ export class WorkspaceHome {
         mcp: connections(org, member, isAdmin),
         notSetUp: this.services.presetsNotSetUp,
         github,
+        ...(githubDelivery ? { githubDelivery } : {}),
         ownApp: !this.services.hosted,
         ...(this.services.connectionsUrl ? { webUrl: this.services.connectionsUrl } : {}),
       },

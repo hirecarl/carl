@@ -124,6 +124,7 @@ export const githubInstallations = sqliteTable(
     accountType: text("account_type").notNull(),
     linkedBy: text("linked_by").notNull(),
     linkedAt: integer("linked_at").notNull(),
+    lastEventAt: integer("last_event_at"),
   },
   (table) => [index("github_installations_org_id").on(table.orgId)],
 );

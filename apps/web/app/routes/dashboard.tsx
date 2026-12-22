@@ -135,13 +135,25 @@ function SetupChecklist({
 function Installed({
   rows,
 }: {
-  readonly rows: readonly { readonly id: string; readonly name: string; readonly at: number }[];
+  readonly rows: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly at: number;
+    readonly lastEventAt?: number | null;
+  }[];
 }) {
   return (
     <ul className="list">
-      {rows.map(({ id, name, at }) => (
+      {rows.map(({ id, name, at, lastEventAt }) => (
         <li key={id} className="item">
           <strong>{name}</strong>
+          {lastEventAt !== undefined && (
+            <span className="fine">
+              {lastEventAt === null
+                ? "No events received yet"
+                : `Last event received ${dayAndTime(lastEventAt)} UTC`}
+            </span>
+          )}
           <span className="fine item-end">Added {fullDay(at)}</span>
         </li>
       ))}
@@ -153,15 +165,17 @@ function Installations({ active }: { readonly active: ActiveOrg }) {
   const { workspaces, github, canInstall } = active;
   return (
     <>
-      <Panel id="workspaces" title="Slack workspaces">
-        <Installed
-          rows={workspaces.map(({ teamId, teamName, installedAt }) => ({
-            id: teamId,
-            name: teamName ?? teamId,
-            at: installedAt,
-          }))}
-        />
-      </Panel>
+      {workspaces.length > 0 && (
+        <Panel id="workspaces" title="Slack workspaces">
+          <Installed
+            rows={workspaces.map(({ teamId, teamName, installedAt }) => ({
+              id: teamId,
+              name: teamName ?? teamId,
+              at: installedAt,
+            }))}
+          />
+        </Panel>
+      )}
       {github && (
         <Panel
           id="github"
@@ -170,10 +184,11 @@ function Installations({ active }: { readonly active: ActiveOrg }) {
         >
           {github.length ? (
             <Installed
-              rows={github.map(({ installationId, accountLogin, linkedAt }) => ({
+              rows={github.map(({ installationId, accountLogin, linkedAt, lastEventAt }) => ({
                 id: String(installationId),
                 name: accountLogin,
                 at: linkedAt,
+                lastEventAt,
               }))}
             />
           ) : (
@@ -334,7 +349,7 @@ function Receipts({ receipts }: { readonly receipts: NonNullable<Data["overview"
   );
 }
 
-export default function Dashboard({ loaderData }: Route.ComponentProps) {
+export default function Dashboard({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
   const { active, error, installed, github, slackUrl, team, overview, history } = loaderData;
   const { hash, search } = useLocation();
   const navigate = useNavigate();
@@ -392,13 +407,15 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 )}
               </div>
               <Stats data={loaderData} />
-              <div className="split">
-                {overview.receipts && <Receipts receipts={overview.receipts} />}
-                <div className="stack">
-                  <Installations active={active} />
-                </div>
-              </div>
             </>
+          )}
+          {(active.workspaces.length > 0 || Boolean(active.github?.length)) && (
+            <div className="split">
+              {overview.receipts && <Receipts receipts={overview.receipts} />}
+              <div className="stack">
+                <Installations active={active} />
+              </div>
+            </div>
           )}
         </>
       ) : (

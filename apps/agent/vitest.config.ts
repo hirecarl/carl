@@ -33,6 +33,7 @@ function loopProject(mode: "hosted" | "selfhost") {
           bindings: {
             ...bindings,
             CARL_MODE: mode,
+            GITHUB_WEBHOOK_SECRET: "fixture-github-webhook-secret",
             ...(mode === "hosted"
               ? {
                   SLACK_BOT_TOKEN: "",

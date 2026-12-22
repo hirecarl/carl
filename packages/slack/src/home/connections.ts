@@ -36,7 +36,7 @@ function presetHint(
 }
 
 export function connectionsSection(
-  { mcp, notSetUp, github, webUrl, ownApp }: ConnectionsHome,
+  { mcp, notSetUp, github, webUrl, ownApp, githubDelivery }: ConnectionsHome,
   admin: boolean,
 ): HomeSection {
   let mcpText = "*MCP:* not set up on this deployment.";
@@ -53,6 +53,17 @@ export function connectionsSection(
     header("Connections"),
     section(mcpText),
     section(`*GitHub:* ${github ? "configured" : "not configured"}`),
+    ...(githubDelivery
+      ? [
+          context(
+            githubDelivery.lastEventAt !== null
+              ? `Last event received <!date^${String(Math.floor(githubDelivery.lastEventAt / 1000))}^{date_short_pretty} at {time}|${new Date(githubDelivery.lastEventAt).toISOString()}>`
+              : githubDelivery.verified
+                ? "Webhook verified, no issue or pull request events yet"
+                : "No events received yet",
+          ),
+        ]
+      : []),
     ...(mcp && webUrl
       ? [actions({ ...button("Manage in browser", HOME_ACTIONS.manageConnections), url: webUrl })]
       : []),

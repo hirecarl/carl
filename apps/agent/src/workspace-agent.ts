@@ -51,6 +51,7 @@ import { MAX_HOME_RECEIPTS, SlackChatPlatform, channelObservation } from "@carl/
 import type { ChannelObservation } from "@carl/slack";
 import { Agent } from "agents";
 import { z } from "zod";
+import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-status.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
@@ -419,6 +420,10 @@ export class WorkspaceAgent extends Agent<Env> {
         presetsNotSetUp: mcpPreset.options.filter((preset) =>
           presetNotSetUp(preset, oauthClientsFor(config.mcp?.oauthClients ?? {}, account)),
         ),
+        githubDelivery:
+          config.CARL_MODE !== "hosted" && config.GITHUB_WEBHOOK_SECRET
+            ? () => readGitHubDelivery(this.ctx.storage)
+            : undefined,
         github: Boolean(
           this.env.CODE_SANDBOX &&
           config.GITHUB_APP_ID &&
@@ -791,6 +796,11 @@ export class WorkspaceAgent extends Agent<Env> {
   acceptScheduleWebhook(call: ScheduleWebhookCall) {
     const parsed = scheduleWebhookCall.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptWebhook(parsed);
+  }
+
+  async recordGitHubDelivery(kind: "ping" | "event", receivedAt: number) {
+    if (this.config.CARL_MODE === "hosted") return;
+    await recordGitHubDelivery(this.ctx.storage, kind, receivedAt);
   }
 
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {

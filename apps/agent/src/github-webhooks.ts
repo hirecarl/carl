@@ -4,6 +4,7 @@ import { D1GitHubInstallations } from "@carl/github";
 import { slackBotWorkspace } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
+import { z } from "zod";
 import { githubDeliveryId, readGitHubEvent } from "./github-events.js";
 import { readBody } from "./request-body.js";
 import type { ScheduleGitHubCall } from "./schedule-records.js";
@@ -14,6 +15,8 @@ const bodyLimit = 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 let cachedBotWorkspace: { token: string; workspaceId: WorkspaceId } | undefined;
+
+const installationEnvelope = z.object({ installation: z.object({ id: z.int().positive() }) });
 
 interface GitHubScheduleReceiver {
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall): Promise<void>;
@@ -52,6 +55,7 @@ async function destinations(
   config: ReturnType<typeof agentConfig>,
   installationId: number,
   repo: RepoReference,
+  resolveBotWorkspace: () => Promise<WorkspaceId>,
 ): Promise<Destination[]> {
   if (config.CARL_MODE === "hosted") {
     if (!env.DB) throw new ConfigError(["DB"]);
@@ -59,7 +63,7 @@ async function destinations(
   }
   const github = wireGitHubAccess(env, config, undefined, agentLogger(config.LOG_LEVEL));
   if (!github) return [];
-  const workspaceId = await botWorkspace(config.SLACK_BOT_TOKEN);
+  const workspaceId = await resolveBotWorkspace();
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
   if (!(await workspace.hasSelfHostedGitHubSchedule(workspaceId, `${repo.owner}/${repo.repo}`)))
     return [];
@@ -86,12 +90,54 @@ githubWebhooks.post("/github/webhook", async (context) => {
   if (!(await signed(body, signature, secret))) return context.body(null, 401);
 
   const type = context.req.header("X-GitHub-Event");
+  const hosted = config.CARL_MODE === "hosted";
+  const receivedAt = Date.now();
+  const logger = agentLogger(config.LOG_LEVEL);
+  let bot: Promise<WorkspaceId> | undefined;
+  const resolveBotWorkspace = () => {
+    if (config.CARL_MODE === "hosted") throw new ConfigError(["SLACK_BOT_TOKEN"]);
+    return (bot ??= botWorkspace(config.SLACK_BOT_TOKEN));
+  };
+  const record = (write: () => Promise<void>) => {
+    context.executionCtx.waitUntil(
+      Promise.resolve()
+        .then(write)
+        .catch((error: unknown) => {
+          logger.error("github.delivery_status_failed", { code: errorCode(error) });
+        }),
+    );
+  };
+  const recordSelfHosted = (kind: "ping" | "event") => {
+    record(async () => {
+      const workspace = await getAgentByName(
+        context.env.WORKSPACE_AGENT,
+        await resolveBotWorkspace(),
+      );
+      await workspace.recordGitHubDelivery(kind, receivedAt);
+    });
+  };
+
+  if (type === "ping") {
+    if (!hosted) recordSelfHosted("ping");
+    return context.body(null, 204);
+  }
   if (type !== "issues" && type !== "pull_request") return context.body(null, 204);
+  if (!hosted) recordSelfHosted("event");
   let payload: unknown;
   try {
     payload = JSON.parse(decoder.decode(body));
   } catch {
     return context.body(null, 400);
+  }
+  if (hosted) {
+    const envelope = installationEnvelope.safeParse(payload);
+    if (envelope.success) {
+      record(() => {
+        const db = context.env.DB;
+        if (!db) throw new ConfigError(["DB"]);
+        return new D1GitHubInstallations(db).recordEvent(envelope.data.installation.id, receivedAt);
+      });
+    }
   }
   const delivery = readGitHubEvent(type, payload);
   if (!delivery) return context.body(null, 204);
@@ -100,13 +146,16 @@ githubWebhooks.post("/github/webhook", async (context) => {
 
   const { installationId, event } = delivery;
   const [owner = "", repo = ""] = event.repo.split("/");
-  const logger = agentLogger(config.LOG_LEVEL);
-  const targets = await destinations(context.env, config, installationId, { owner, repo }).catch(
-    (error: unknown) => {
-      logger.error("schedule.github.lookup_failed", { code: errorCode(error) });
-      return [];
-    },
-  );
+  const targets = await destinations(
+    context.env,
+    config,
+    installationId,
+    { owner, repo },
+    resolveBotWorkspace,
+  ).catch((error: unknown) => {
+    logger.error("schedule.github.lookup_failed", { code: errorCode(error) });
+    return [];
+  });
   const results = await Promise.allSettled(
     targets.map(async ({ workspace: resolved, ...scope }) => {
       const workspace: GitHubScheduleReceiver =
