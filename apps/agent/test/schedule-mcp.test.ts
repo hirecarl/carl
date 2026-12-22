@@ -663,4 +663,108 @@ it("refuses private Linear in a channel and accepts it in the creator's DM", asy
   expect(preview).toContain("Its results post only in this DM because the connection is private.");
   expect(await f.post("confirm", dm)).toContain("Saved schedule");
   expect(await f.list()).toMatchObject([{ connectionId, creator, channelId: dm }]);
+  const [saved] = await f.list();
+  if (!saved) throw new Error("Missing private schedule");
+  await expect(
+    f.workspace.offerScheduleHandover({
+      workspaceId: f.team,
+      orgId: f.org,
+      memberId: creator,
+      scheduleId: saved.id,
+      target: memberId.parse("U_RECIPIENT"),
+    }),
+  ).resolves.toContain("private connection");
+});
+
+it("keeps a pending approval and its resumed charges with the original owner after handover", async () => {
+  const f = await fixture("handover-approval");
+  const recipient = memberId.parse("U_RECIPIENT");
+  const call = mockLinear();
+  const job = await approve(f);
+  const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
+  let first = true;
+  const model = new FakeLanguageModel({
+    doStream: () => {
+      const chunks = first
+        ? step("write", "call_tool", { name: `${connectionId}/${writeTool}`, arguments: {} })
+        : answerParts(answer);
+      first = false;
+      return Promise.resolve({ stream: simulateReadableStream<StreamPart>({ chunks }) });
+    },
+  });
+  await wireModel(name, model);
+  await deliver(job);
+  const thread = await getAgentByName(env.THREAD_AGENT, name);
+  const approval = await runInDurableObject(thread, (_agent, state) =>
+    state.storage.sql
+      .exec<{ id: string; requester: string }>(
+        "SELECT id, requester FROM approvals WHERE status = 'pending'",
+      )
+      .one(),
+  );
+  expect(approval.requester).toBe(creator);
+
+  network.use(
+    http.post("https://slack.com/api/users.info", async ({ request }) => {
+      const user = (await request.formData()).get("user");
+      return HttpResponse.json({
+        ok: true,
+        user: { id: user, team_id: f.team, deleted: false, is_bot: false },
+      });
+    }),
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({ ok: true, channel: { id: channel } }),
+    ),
+    http.post("https://slack.com/api/conversations.members", () =>
+      HttpResponse.json({ ok: true, members: [recipient] }),
+    ),
+  );
+  const scope = { workspaceId: f.team, scheduleId: job.scheduleId };
+  await expect(
+    f.workspace.offerScheduleHandover({
+      ...scope,
+      orgId: f.org,
+      memberId: creator,
+      target: recipient,
+    }),
+  ).resolves.toContain("sent the handover offer");
+  const offer = slackCalls.findLast(({ method, body }) => {
+    const blocks = body.get("blocks");
+    return (
+      method === "chat.postMessage" &&
+      typeof blocks === "string" &&
+      blocks.includes("handover:accept")
+    );
+  });
+  expect(offer?.body.get("text")).toContain("Connection is Linear.");
+  expect(offer?.body.get("text")).not.toContain(connectionId);
+  const { offer_id: offerId } = await runInDurableObject(f.workspace, (_agent, state) =>
+    state.storage.sql.exec<{ offer_id: string }>("SELECT offer_id FROM schedule_offers").one(),
+  );
+  await f.workspace.decideScheduleHandover({
+    ...scope,
+    memberId: recipient,
+    offerId,
+    decision: "accept",
+  });
+  expect((await f.list())[0]?.creator).toBe(recipient);
+
+  const before = (await f.ledger()).length;
+  await thread.decideApproval({
+    kind: "approval",
+    approvalId: approval.id,
+    workspaceId: f.team,
+    thread: name,
+    memberId: creator,
+    decision: "approve",
+    cardChannel: dm,
+    cardTs: anchor,
+  });
+  expect(call).toHaveBeenCalledExactlyOnceWith(writeTool);
+  const task = `schedule:${job.scheduleId}:${String(job.occurrence)}`;
+  const charges = (await f.ledger())
+    .slice(before)
+    .filter((entry) => "taskId" in entry && entry.taskId === task);
+  expect(charges).toContainEqual(expect.objectContaining({ kind: "reserve", memberId: creator }));
+  expect(charges).not.toContainEqual(expect.objectContaining({ memberId: recipient }));
 });

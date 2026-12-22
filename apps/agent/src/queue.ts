@@ -52,6 +52,19 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
   if (job.data.kind === "schedule") return runSchedule(job.data, delivery, env);
   if (job.data.kind === "approval") return decideApproval(job.data, delivery, env);
 
+  if (job.data.kind === "handover") {
+    const { workspaceId, scheduleId } = job.data;
+    try {
+      const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+      await workspace.decideScheduleHandover(job.data);
+      delivery.ack();
+    } catch (error) {
+      logger.error("queue.handover.failed", { workspaceId, scheduleId, code: errorCode(error) });
+      delivery.retry();
+    }
+    return;
+  }
+
   if (job.data.kind === "knowledge") {
     const { workspaceId, eventId } = job.data;
     try {

@@ -70,7 +70,7 @@ export function scheduleCommands(wiring: ThreadWiring, message: InboundMessage):
  * as its text parser, which enforce who may do what.
  */
 export function carlCommands(message: InboundMessage, wiring: ThreadWiring): CarlCommands {
-  const { chat, deps, mcp, orgId } = wiring;
+  const { chat, deps, mcp, orgId, workspace } = wiring;
   const { workspaceId, channelId, threadTs, userId: memberId, eventId } = message;
   const ref = { workspaceId, channelId, threadTs };
   const schedules = scheduleCommands(wiring, message);
@@ -122,8 +122,20 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
           : scheduleHelp,
       ),
     listSchedules: () => run("list_schedules", () => listSchedules(message, schedules)),
-    manageSchedule: ({ id, action, endDate }) =>
+    manageSchedule: ({ id, action, endDate, member }) =>
       run("manage_schedule", () => {
+        if (action === "handover") {
+          if (!member) return Promise.resolve("Give the recipient's Slack member ID.");
+          return workspace().then((store) =>
+            store.offerScheduleHandover({
+              workspaceId,
+              orgId,
+              memberId,
+              scheduleId: id,
+              target: member,
+            }),
+          );
+        }
         if (action !== "set_end_date") return changeSchedule(message, schedules, id, action);
         if (endDate === undefined)
           return Promise.resolve("Give an end date, or use null to clear it.");
