@@ -20,7 +20,7 @@ export const approvalJob = z.object({
   workspaceId,
   thread: z.string().min(1).max(512),
   approvalId,
-  decision: z.enum(["approve", "reject"]),
+  decision: z.enum(["approve", "reject", "always"]),
   memberId,
   cardChannel: z.string().min(1),
   cardTs: z.string().min(1),

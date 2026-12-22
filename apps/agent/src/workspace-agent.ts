@@ -25,6 +25,9 @@ import {
   reservationId,
   taskId,
   workspaceId,
+  connectionId,
+  mcpActor,
+  mcpToolRequest,
   graceNudge,
 } from "@carl/core";
 import type {
@@ -202,6 +205,16 @@ type ReserveResult =
 export type TaskAdmission =
   { kind: "ok" } | { kind: "plan_inactive" } | { kind: "no_key" } | { kind: "not_installed" };
 
+const alwaysAllowRequest = z.object({
+  workspaceId,
+  actor: mcpActor,
+  connectionId,
+  tool: z.string().min(1).max(128),
+  args: mcpToolRequest.shape.args,
+});
+const alwaysAllowClick = alwaysAllowRequest.extend({ expiresAt: z.int(), id: z.string().min(1) });
+const alwaysAllowSetting = z.object({ workspaceId, setBy: memberId, shown: z.boolean() });
+
 const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
@@ -232,6 +245,8 @@ export class WorkspaceAgent extends Agent<Env> {
   };
   private settings?: {
     home: WorkspaceHome;
+    storage: WorkspaceSettings;
+    slackAdmin: (member: MemberId) => Promise<boolean>;
     admins: ReturnType<typeof workspaceAdmins>;
     currentOrg: () => Promise<OrgId | undefined>;
   };
@@ -524,7 +539,14 @@ export class WorkspaceAgent extends Agent<Env> {
         ),
       });
     }
+    const settings = new WorkspaceSettings(this.sql.bind(this));
     this.settings = {
+      storage: settings,
+      slackAdmin: (member) =>
+        chat.isWorkspaceAdmin(account, member).catch((error: unknown) => {
+          logger.warn("admins.lookup_failed", { code: errorCode(error) });
+          return false;
+        }),
       admins,
       currentOrg,
       home: new WorkspaceHome({
@@ -538,7 +560,7 @@ export class WorkspaceAgent extends Agent<Env> {
           openai: Boolean(config.OPENAI_API_KEY),
           openrouter: config.CARL_MODE !== "hosted" && Boolean(config.OPENROUTER_API_KEY),
         },
-        settings: new WorkspaceSettings(this.sql.bind(this)),
+        settings,
         crypto: config.secretsKey === undefined ? undefined : new McpCrypto(config.secretsKey),
         memory,
         connections: (org, member, admin) => this.integrations?.homeConnections(org, member, admin),
@@ -672,6 +694,77 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async mcpScheduleRoute(request: ScheduleRouteRequest): Promise<RouteResult> {
     return (await this.integrations?.scheduleRoute(request)) ?? { kind: "none" };
+  }
+
+  async offerAlwaysAllow(raw: z.input<typeof alwaysAllowRequest>) {
+    const request = alwaysAllowRequest.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    return (
+      (await settings.currentOrg()) === request.actor.orgId &&
+      settings.storage.alwaysAllowShown() &&
+      Boolean(
+        this.integrations?.alwaysAllowCandidate(
+          request.actor,
+          request.connectionId,
+          request.tool,
+          request.args,
+        ),
+      )
+    );
+  }
+
+  async grantAlwaysAllow(raw: z.input<typeof alwaysAllowClick>) {
+    const request = alwaysAllowClick.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    if (!(await settings.slackAdmin(request.actor.memberId))) return "admin_required";
+    if ((await settings.currentOrg()) !== request.actor.orgId) return "unavailable";
+    if (Date.now() >= request.expiresAt) return "expired";
+    if (!settings.storage.alwaysAllowShown()) return "hidden";
+    const integration = this.integrations;
+    const row = integration?.alwaysAllowCandidate(
+      request.actor,
+      request.connectionId,
+      request.tool,
+      request.args,
+    );
+    if (!integration || !row) return "unavailable";
+    return this.ctx.storage.transactionSync(() =>
+      integration.saveAlwaysAllow(row, request.tool, request.actor, (org, actor, detail) => {
+        this.audit.record(org, {
+          id: `always:${request.id}`,
+          actor,
+          detail,
+          at: Date.now(),
+          link: null,
+        });
+      }),
+    );
+  }
+
+  async dashboardAlwaysAllow(workspace: WorkspaceId, member: MemberId) {
+    const settings = this.settingsFor(workspaceId.parse(workspace));
+    if (await settings.slackAdmin(memberId.parse(member)))
+      return settings.storage.alwaysAllowShown();
+  }
+
+  async setAlwaysAllow(raw: z.input<typeof alwaysAllowSetting>) {
+    const { workspaceId: workspace, setBy, shown } = alwaysAllowSetting.parse(raw);
+    const settings = this.settingsFor(workspace);
+    if (!(await settings.slackAdmin(setBy))) return false;
+    const org = await settings.currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      if (settings.storage.alwaysAllowShown() === shown) return;
+      const at = Date.now();
+      settings.storage.setAlwaysAllowShown(shown, setBy, at);
+      this.audit.record(org, {
+        id: crypto.randomUUID(),
+        actor: setBy,
+        at,
+        link: null,
+        detail: { kind: "always_allow_button", shown },
+      });
+    });
+    return true;
   }
 
   async callMcpTool(request: McpToolRequest) {

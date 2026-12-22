@@ -1,3 +1,4 @@
+import type { McpArguments } from "./mcp/contracts.js";
 import type { CarlToolName } from "./commands.js";
 import { mcpPresets } from "./mcp/presets.js";
 import type { McpPreset } from "./mcp/presets.js";
@@ -13,6 +14,7 @@ export interface PolicyTaskState {
   readonly readUntrusted: boolean;
   /** A webhook, GitHub event or Slack message started this scheduled run. */
   readonly outsideTrigger?: boolean | undefined;
+  readonly grantUntrusted?: boolean;
 }
 
 /** Facts about one connection tool, from the workspace tool cache. */
@@ -25,7 +27,7 @@ export interface PolicyTool {
   /** Has a stored input schema within the size limit. */
   readonly usableSchema: boolean;
   /** Admin override from `connection <id> allow|deny <tool>`. */
-  readonly access: "allow" | "deny" | null;
+  readonly access: "allow" | "deny" | "always" | null;
 }
 
 export interface PolicyConnection {
@@ -40,10 +42,33 @@ export interface PolicyConnection {
 export function isKnownRead(tool: PolicyTool, connection: PolicyConnection): boolean {
   return (
     tool.access !== "deny" &&
+    tool.access !== "always" &&
     tool.usableSchema &&
     !tool.destructiveHint &&
     connection.preset !== null &&
     mcpPresets[connection.preset].readOnly.has(tool.name)
+  );
+}
+
+/** Curated writes whose effect stays inside the connected service. */
+export function canAlwaysAllow(
+  tool: PolicyTool,
+  connection: PolicyConnection,
+  args: McpArguments,
+): boolean {
+  if (tool.access === "deny" || tool.destructiveHint || !tool.usableSchema) return false;
+  if (isKnownRead({ ...tool, access: null }, connection)) return true;
+  if (connection.preset === null) return false;
+  const fields = mcpPresets[connection.preset].alwaysAllowWrites?.get(tool.name);
+  if (fields === undefined || !Object.keys(args).every((name) => fields.includes(name))) {
+    return false;
+  }
+  // save_issue updates when an ID is supplied. Team and project are create-only under a grant.
+  return (
+    connection.preset !== "linear" ||
+    tool.name !== "save_issue" ||
+    !Object.hasOwn(args, "id") ||
+    (!Object.hasOwn(args, "team") && !Object.hasOwn(args, "project"))
   );
 }
 
@@ -56,9 +81,19 @@ export function decideToolPolicy(
   tool: PolicyTool,
   connection: PolicyConnection,
   task: PolicyTaskState,
+  args?: McpArguments,
 ): ToolPolicy {
   if (tool.access === "deny" || !tool.usableSchema) return "off";
   if (tool.destructiveHint) return "ask";
+  // Outside text started the run: neither a grant nor an `allow` covers a write.
+  if (tool.access === "always")
+    return !task.readUntrusted &&
+      !task.outsideTrigger &&
+      task.grantUntrusted === false &&
+      args !== undefined &&
+      canAlwaysAllow(tool, connection, args)
+      ? "auto"
+      : "ask";
   const allowed = tool.access === "allow" && (!task.outsideTrigger || tool.readOnlyHint === true);
   const knownRead = isKnownRead(tool, connection) || allowed;
   // Any other tool may write. ADR 0012: after untrusted content every write asks; connection

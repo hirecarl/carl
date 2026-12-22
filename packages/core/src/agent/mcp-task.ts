@@ -146,6 +146,8 @@ export async function runMcpTask(
     saved?.outsideTrigger ??
     (schedule?.payload !== undefined || Boolean(schedule?.testRun && schedule.noPayload));
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
+  let grantUntrusted =
+    (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
@@ -163,6 +165,9 @@ export async function runMcpTask(
         ...(route ? { connectionIds: route } : {}),
       }),
     );
+    if (result.ok && result.matches.some(({ pinnedPreset }) => pinnedPreset !== true)) {
+      grantUntrusted = true;
+    }
     return searchResultText(result);
   };
 
@@ -181,6 +186,7 @@ export async function runMcpTask(
     calls++;
     if (entry.private) privateReply = true;
     const readOnly = task.schedule?.testRun ? { readOnly: true as const } : {};
+    const trust = gate.readUntrusted ? {} : { readUntrusted: false };
     const result = await withAbort(signal, () =>
       deps.callTool({
         taskId: id,
@@ -190,6 +196,8 @@ export async function runMcpTask(
         args,
         deadline,
         ...outsideTrigger,
+        ...trust,
+        grantUntrusted,
         ...readOnly,
       }),
     );
@@ -251,7 +259,11 @@ export async function runMcpTask(
 
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
-    ...(task.commands ? carlTools(task.commands, gate) : {}),
+    ...(task.commands
+      ? carlTools(task.commands, gate, () => {
+          grantUntrusted = true;
+        })
+      : {}),
     ...(task.schedule ? scheduleTools(task.schedule) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
@@ -275,10 +287,13 @@ export async function runMcpTask(
     const messages: ModelMessage[] = await withAbort(signal, () =>
       startingMessages(task, deps, gate).catch((error: unknown) => {
         // The thread is context; the request itself is enough to answer.
+        grantUntrusted = true;
         logger.warn("mcp.thread.unavailable", { taskId: id, ...upstreamFields(error) });
         return [];
       }),
     );
+    // Prior thread replies can quote outside content without provenance.
+    if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
     // In the user turn, not the system prompt, so the prefix is the same for every task.
     if (task.hint?.length && !task.resume)
@@ -340,6 +355,7 @@ export async function runMcpTask(
         calls,
         mcp,
         ...outsideTrigger,
+        grantUntrusted,
       };
       if (await requestApproval(deps.approvals, gate, state)) answer = undefined;
     }

@@ -40,9 +40,12 @@ const toolRow = z.object({
 });
 
 export type McpToolRow = z.output<typeof toolRow>;
-const toolAccess = z.enum(["allow", "deny"]);
-export type ToolAccess = z.output<typeof toolAccess>;
-const accessRow = z.object({ tool_name: z.string(), access: toolAccess });
+export type ToolAccess = "allow" | "deny" | "always";
+const accessRow = z.object({
+  tool_name: z.string(),
+  access: z.enum(["allow", "deny"]).nullable().catch(null),
+  decided_at: z.number(),
+});
 const searchRow = toolRow.extend({ connection_id: connectionId });
 const countRow = z.object({ count: z.int() });
 const staleRow = z.object({ connection_id: connectionId });
@@ -458,10 +461,26 @@ export class McpStore {
       .array()
       .parse(
         this.sql
-          .exec("SELECT tool_name, access FROM mcp_tool_policy WHERE connection_id = ?", id)
+          .exec(
+            "SELECT tool_name, access, decided_at FROM mcp_tool_policy WHERE connection_id = ?",
+            id,
+          )
           .toArray(),
       );
-    return new Map(rows.map(({ tool_name, access }) => [tool_name, access]));
+    return new Map(
+      rows.map(({ tool_name, access, decided_at }) => [
+        tool_name,
+        access === "deny" && decided_at < 0 ? "always" : (access ?? "deny"),
+      ]),
+    );
+  }
+
+  clearToolAccess(id: string, tool: string) {
+    this.sql.exec(
+      "DELETE FROM mcp_tool_policy WHERE connection_id = ? AND tool_name = ?",
+      id,
+      tool,
+    );
   }
 
   setToolAccess(id: string, tool: string, member: string, access: ToolAccess) {
@@ -472,8 +491,9 @@ export class McpStore {
       id,
       tool,
       member,
-      Date.now(),
-      access,
+      // Older code reads the grant as Off. Its next allow or deny replaces the marker.
+      access === "always" ? -Date.now() : Date.now(),
+      access === "always" ? "deny" : access,
     );
   }
 }

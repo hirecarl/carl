@@ -38,6 +38,7 @@ export interface SuspendedTask {
   readonly calls: number;
   readonly readUntrusted: boolean;
   readonly outsideTrigger?: true | undefined;
+  readonly grantUntrusted?: boolean | undefined;
   readonly modelOverride?: ModelSpec | undefined;
   readonly scheduleModel?: ModelSpec | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
@@ -60,6 +61,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   calls: z.int().nonnegative(),
   readUntrusted: z.boolean(),
   outsideTrigger: z.literal(true).optional(),
+  grantUntrusted: z.boolean().optional(),
   modelOverride: modelSpec.optional(),
   scheduleModel: modelSpec.optional(),
   mcp: z
