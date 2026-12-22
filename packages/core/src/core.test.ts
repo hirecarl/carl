@@ -126,10 +126,53 @@ describe("connection tool policy", () => {
     expect(decideToolPolicy(tool, connection, clean)).toBe(expected);
   });
 
+  it("allows only curated arguments on a clean task, with no project moves on updates", () => {
+    const trusted = { readUntrusted: false, grantUntrusted: false };
+    const tool = { ...read, name: "save_issue", access: "always" } as const;
+    expect(
+      decideToolPolicy(tool, linear, trusted, {
+        title: "Fix login",
+        team: "Engineering",
+        project: "Login",
+      }),
+    ).toBe("auto");
+    expect(decideToolPolicy(tool, linear, trusted, { id: "ENG-1", state: "Done" })).toBe("auto");
+    for (const args of [
+      { id: "ENG-1", project: "Different project" },
+      { id: "ENG-1", team: "Different team" },
+      { id: "ENG-1", parentId: "ENG-2" },
+      { id: "ENG-1", delegate: "agent" },
+      { id: "ENG-1", comment: "Done" },
+    ]) {
+      expect(decideToolPolicy(tool, linear, trusted, args)).toBe("ask");
+    }
+    expect(
+      decideToolPolicy({ ...tool, name: "update_tasks" }, { preset: "asana" }, trusted, {}),
+    ).toBe("ask");
+  });
+
   it("keeps known reads auto and writes ask after untrusted content", () => {
     const untrusted = { readUntrusted: true };
     expect(decideToolPolicy({ ...read, name: "list_issues" }, linear, untrusted)).toBe("auto");
     expect(decideToolPolicy({ ...read, name: "create_issue" }, linear, untrusted)).toBe("ask");
+  });
+
+  it("limits an admin's allow to read-only tools when outside text started the run", () => {
+    const outside = { readUntrusted: false, outsideTrigger: true };
+    const allowed = { ...read, name: "save_report", access: "allow" } as const;
+    expect(decideToolPolicy(allowed, custom, outside)).toBe("ask");
+    expect(decideToolPolicy({ ...allowed, readOnlyHint: true }, custom, outside)).toBe("auto");
+    expect(
+      decideToolPolicy({ ...read, name: "save_report", readOnlyHint: true }, custom, outside),
+    ).toBe("ask");
+    expect(decideToolPolicy({ ...read, name: "list_issues" }, linear, outside)).toBe("auto");
+    const granted = { ...read, name: "save_issue", access: "always" } as const;
+    const args = { title: "Fix login" };
+    const trusted = { readUntrusted: false, grantUntrusted: false };
+    expect(decideToolPolicy(granted, linear, trusted, args)).toBe("auto");
+    expect(decideToolPolicy(granted, linear, { ...trusted, outsideTrigger: true }, args)).toBe(
+      "ask",
+    );
   });
 
   it("counts only usable preset reads as known reads", () => {

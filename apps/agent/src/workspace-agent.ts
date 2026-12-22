@@ -25,6 +25,9 @@ import {
   reservationId,
   taskId,
   workspaceId,
+  connectionId,
+  mcpActor,
+  mcpToolRequest,
   graceNudge,
 } from "@carl/core";
 import type {
@@ -47,10 +50,13 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import { monthlyPeriod, quoteModelCost } from "@carl/metering";
+import type { SlackScheduleMessage } from "@carl/slack";
 import {
   MAX_HOME_RECEIPTS,
+  SlackChannels,
   SlackChatPlatform,
   channelObservation,
+  slackScheduleMessage,
   slackErrorCode,
 } from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
@@ -200,6 +206,16 @@ type ReserveResult =
 export type TaskAdmission =
   { kind: "ok" } | { kind: "plan_inactive" } | { kind: "no_key" } | { kind: "not_installed" };
 
+const alwaysAllowRequest = z.object({
+  workspaceId,
+  actor: mcpActor,
+  connectionId,
+  tool: z.string().min(1).max(128),
+  args: mcpToolRequest.shape.args,
+});
+const alwaysAllowClick = alwaysAllowRequest.extend({ expiresAt: z.int(), id: z.string().min(1) });
+const alwaysAllowSetting = z.object({ workspaceId, setBy: memberId, shown: z.boolean() });
+
 const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
@@ -230,6 +246,8 @@ export class WorkspaceAgent extends Agent<Env> {
   };
   private settings?: {
     home: WorkspaceHome;
+    storage: WorkspaceSettings;
+    slackAdmin: (member: MemberId) => Promise<boolean>;
     admins: ReturnType<typeof workspaceAdmins>;
     currentOrg: () => Promise<OrgId | undefined>;
   };
@@ -263,6 +281,26 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      slackChannelError: async (owner, channelId) => {
+        const role = await chat.memberRole(account, owner.memberId);
+        if (role !== "admin" && role !== "member")
+          return "Only verified workspace members can create Slack message schedules.";
+        try {
+          const { orgId, token } = await mode.credentials(account);
+          if (orgId !== owner.orgId) return "Carl couldn't verify this Slack installation.";
+          const channel = await new SlackChannels(token).info(channelId);
+          if (channel?.id !== channelId || channel.is_ext_shared)
+            return "Choose a public channel in this workspace.";
+          if (!channel.is_member) return "Invite Carl to that channel first.";
+        } catch (error) {
+          logger.warn("schedule.slack.channel_lookup_failed", {
+            workspaceId: account,
+            channelId,
+            code: errorCode(error),
+          });
+          return "Carl couldn't verify that channel. Choose a public channel in this workspace and invite Carl.";
+        }
+      },
       deactivated: (member) => chat.isDeactivated(account, member),
       notifyAdmins: async (schedule) => {
         const { id, creator, status } = schedule;
@@ -502,7 +540,14 @@ export class WorkspaceAgent extends Agent<Env> {
         ),
       });
     }
+    const settings = new WorkspaceSettings(this.sql.bind(this));
     this.settings = {
+      storage: settings,
+      slackAdmin: (member) =>
+        chat.isWorkspaceAdmin(account, member).catch((error: unknown) => {
+          logger.warn("admins.lookup_failed", { code: errorCode(error) });
+          return false;
+        }),
       admins,
       currentOrg,
       home: new WorkspaceHome({
@@ -516,7 +561,7 @@ export class WorkspaceAgent extends Agent<Env> {
           openai: Boolean(config.OPENAI_API_KEY),
           openrouter: config.CARL_MODE !== "hosted" && Boolean(config.OPENROUTER_API_KEY),
         },
-        settings: new WorkspaceSettings(this.sql.bind(this)),
+        settings,
         crypto: config.secretsKey === undefined ? undefined : new McpCrypto(config.secretsKey),
         memory,
         connections: (org, member, admin) => this.integrations?.homeConnections(org, member, admin),
@@ -654,6 +699,77 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async mcpScheduleRoute(request: ScheduleRouteRequest): Promise<RouteResult> {
     return (await this.integrations?.scheduleRoute(request)) ?? { kind: "none" };
+  }
+
+  async offerAlwaysAllow(raw: z.input<typeof alwaysAllowRequest>) {
+    const request = alwaysAllowRequest.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    return (
+      (await settings.currentOrg()) === request.actor.orgId &&
+      settings.storage.alwaysAllowShown() &&
+      Boolean(
+        this.integrations?.alwaysAllowCandidate(
+          request.actor,
+          request.connectionId,
+          request.tool,
+          request.args,
+        ),
+      )
+    );
+  }
+
+  async grantAlwaysAllow(raw: z.input<typeof alwaysAllowClick>) {
+    const request = alwaysAllowClick.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    if (!(await settings.slackAdmin(request.actor.memberId))) return "admin_required";
+    if ((await settings.currentOrg()) !== request.actor.orgId) return "unavailable";
+    if (Date.now() >= request.expiresAt) return "expired";
+    if (!settings.storage.alwaysAllowShown()) return "hidden";
+    const integration = this.integrations;
+    const row = integration?.alwaysAllowCandidate(
+      request.actor,
+      request.connectionId,
+      request.tool,
+      request.args,
+    );
+    if (!integration || !row) return "unavailable";
+    return this.ctx.storage.transactionSync(() =>
+      integration.saveAlwaysAllow(row, request.tool, request.actor, (org, actor, detail) => {
+        this.audit.record(org, {
+          id: `always:${request.id}`,
+          actor,
+          detail,
+          at: Date.now(),
+          link: null,
+        });
+      }),
+    );
+  }
+
+  async dashboardAlwaysAllow(workspace: WorkspaceId, member: MemberId) {
+    const settings = this.settingsFor(workspaceId.parse(workspace));
+    if (await settings.slackAdmin(memberId.parse(member)))
+      return settings.storage.alwaysAllowShown();
+  }
+
+  async setAlwaysAllow(raw: z.input<typeof alwaysAllowSetting>) {
+    const { workspaceId: workspace, setBy, shown } = alwaysAllowSetting.parse(raw);
+    const settings = this.settingsFor(workspace);
+    if (!(await settings.slackAdmin(setBy))) return false;
+    const org = await settings.currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      if (settings.storage.alwaysAllowShown() === shown) return;
+      const at = Date.now();
+      settings.storage.setAlwaysAllowShown(shown, setBy, at);
+      this.audit.record(org, {
+        id: crypto.randomUUID(),
+        actor: setBy,
+        at,
+        link: null,
+        detail: { kind: "always_allow_button", shown },
+      });
+    });
+    return true;
   }
 
   async callMcpTool(request: McpToolRequest) {
@@ -918,6 +1034,13 @@ export class WorkspaceAgent extends Agent<Env> {
   async recordGitHubDelivery(kind: "ping" | "event", receivedAt: number) {
     if (this.config.CARL_MODE === "hosted") return;
     await recordGitHubDelivery(this.ctx.storage, kind, receivedAt);
+  }
+
+  acceptScheduleSlackMessage(call: SlackScheduleMessage) {
+    const parsed = slackScheduleMessage.parse(call);
+    return this.schedulesFor(parsed.workspaceId).acceptSlack(parsed, () =>
+      modeServices(this.env, this.config).scheduleSlackInstall(parsed.workspaceId),
+    );
   }
 
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {

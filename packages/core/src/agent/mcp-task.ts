@@ -38,6 +38,7 @@ import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
 import type { ResultReadOptions, ResultStore } from "./task-results.js";
+import { summaryInstruction } from "./reply-summary.js";
 import { runToolLoop } from "./tool-loop.js";
 
 const instructions = [
@@ -140,6 +141,14 @@ export async function runMcpTask(
   const pending = attachments.files;
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const { schedule } = task;
+  // A webhook schedule's test run says what a real run, which has a payload, would do.
+  const outside =
+    saved?.outsideTrigger ??
+    (schedule?.payload !== undefined || Boolean(schedule?.testRun && schedule.noPayload));
+  const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
+  let grantUntrusted =
+    (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
@@ -157,6 +166,9 @@ export async function runMcpTask(
         ...(route ? { connectionIds: route } : {}),
       }),
     );
+    if (result.ok && result.matches.some(({ pinnedPreset }) => pinnedPreset !== true)) {
+      grantUntrusted = true;
+    }
     return searchResultText(result);
   };
 
@@ -175,8 +187,20 @@ export async function runMcpTask(
     calls++;
     if (entry.private) privateReply = true;
     const readOnly = task.schedule?.testRun ? { readOnly: true as const } : {};
+    const trust = gate.readUntrusted ? {} : { readUntrusted: false };
     const result = await withAbort(signal, () =>
-      deps.callTool({ taskId: id, actor, connectionId, tool, args, deadline, ...readOnly }),
+      deps.callTool({
+        taskId: id,
+        actor,
+        connectionId,
+        tool,
+        args,
+        deadline,
+        ...outsideTrigger,
+        ...trust,
+        grantUntrusted,
+        ...readOnly,
+      }),
     );
     if (!result.ok) {
       if (result.code === "needs_auth") reconnect.add(connectionId);
@@ -236,7 +260,11 @@ export async function runMcpTask(
 
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
-    ...(task.commands ? carlTools(task.commands, gate) : {}),
+    ...(task.commands
+      ? carlTools(task.commands, gate, () => {
+          grantUntrusted = true;
+        })
+      : {}),
     ...(task.schedule ? scheduleTools(task.schedule) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
@@ -252,6 +280,7 @@ export async function runMcpTask(
     .join("\n");
 
   let answer: string | undefined;
+  let finalText: string | undefined;
   let outcome: TaskOutcome = { outcome: "done" };
   try {
     signal.throwIfAborted();
@@ -260,10 +289,13 @@ export async function runMcpTask(
     const messages: ModelMessage[] = await withAbort(signal, () =>
       startingMessages(task, deps, gate).catch((error: unknown) => {
         // The thread is context; the request itself is enough to answer.
+        grantUntrusted = true;
         logger.warn("mcp.thread.unavailable", { taskId: id, ...upstreamFields(error) });
         return [];
       }),
     );
+    // Prior thread replies can quote outside content without provenance.
+    if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
     // In the user turn, not the system prompt, so the prefix is the same for every task.
     if (task.hint?.length && !task.resume)
@@ -275,6 +307,7 @@ export async function runMcpTask(
       (await runToolLoop(task, deps, messages, {
         instructions: [
           instructions,
+          summaryInstruction,
           ...analysis.instructions,
           ...(task.commands ? [commandInstruction] : []),
           connectionList(catalog),
@@ -299,13 +332,15 @@ export async function runMcpTask(
           }
           return Promise.resolve(null);
         },
-        complete: ({ toolCalls, text }) => {
+        complete: ({ toolCalls, text, finishReason }) => {
           analysis.throwIfStopped();
           // The step that asked is already settled; the task waits without a reservation.
           if (gate.pending) return "";
           if (atCallLimit) return limit;
-          if (!toolCalls.length)
+          if (!toolCalls.length) {
+            if (finishReason === "stop") finalText = text;
             return text || "Carl couldn't find an answer with the connected tools.";
+          }
         },
       })) ?? limit;
     if (gate.pending) {
@@ -318,7 +353,15 @@ export async function runMcpTask(
         ...(route ? { connectionIds: route } : {}),
         privateReply,
       };
-      const state = { kind: "mcp" as const, messages, stepsUsed: progress.stepsUsed, calls, mcp };
+      const state = {
+        kind: "mcp" as const,
+        messages,
+        stepsUsed: progress.stepsUsed,
+        calls,
+        mcp,
+        ...outsideTrigger,
+        grantUntrusted,
+      };
       if (await requestApproval(deps.approvals, gate, state)) answer = undefined;
     }
   } catch (error) {
@@ -358,6 +401,15 @@ export async function runMcpTask(
   } finally {
     await analysis.dispose();
     if (!task.privateReply) await chat.setStatus(ref, "");
+  }
+  if (
+    outcome.outcome === "done" &&
+    task.capturePublicReply &&
+    finalText &&
+    !privateReply &&
+    !stop?.aborted
+  ) {
+    outcome = { outcome: "done", publicReply: finalText };
   }
   return { outcome, reconnect: [...reconnect] };
 }

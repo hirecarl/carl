@@ -47,4 +47,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0039](0039-web-dashboard.md) | Hosted web dashboard for workspace settings | Proposed |
 | [0040](0040-workspace-audit-trail.md) | Audit trail of approvals and setting changes | Proposed |
 | [0041](0041-own-oauth-app-for-mcp.md) | Bring your own OAuth app for MCP servers without dynamic registration | Proposed |
-| [0042](0042-github-event-triggers.md) | GitHub event triggers for scheduled tasks | Proposed |
+| [0042](0042-github-event-triggers.md) | GitHub event triggers for scheduled tasks; Slack message triggers added 2026-12-22 | Proposed |

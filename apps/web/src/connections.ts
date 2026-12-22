@@ -39,7 +39,7 @@ const form = z.discriminatedUnion("intent", [
   z.object({ intent: z.enum(["reconnect", "enable", "disable"]), id: connectionId }),
   z.object({ intent: z.literal("disconnect"), id: connectionId, confirm: z.literal("yes") }),
   z.object({
-    intent: z.enum(["allow", "deny"]),
+    intent: z.enum(["allow", "deny", "ask"]),
     id: connectionId,
     tool: z.string().min(1).max(128),
   }),

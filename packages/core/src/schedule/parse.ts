@@ -1,3 +1,4 @@
+import { decodeSlackMessage } from "./slack-message.js";
 import { z } from "zod";
 import { modelOptionValue } from "../model.js";
 import type { ModelSpec } from "../model.js";
@@ -16,6 +17,9 @@ export const schedulePrompt = z.string().min(1).max(2_000);
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const reminder = /^remind\s+me\b/i;
 const webhook = /^on\s+webhook\b/i;
+// Needs the channel and what follows it, so a question that starts with "on message" stays a chat.
+const slackMessage =
+  /^on\s+message\s+(?=(?:"[^"\r\n]*"|[^"\r\n]+?)\s+in\s+(?:<#[^>\r\n]+>|#[^\s:]+)\s*(?::|with\s))/i;
 const github = /^on\s+github\s+(?=(?:issue|pr)\b)/i;
 const recurring = /^every\s+(.+?)(?:\s+at\b\s*|$)/i;
 const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|\.(?:\s|$)|$)/i;
@@ -123,6 +127,7 @@ export function isScheduleRequest(command: string): boolean {
     reminder.test(command) ||
     webhook.test(command) ||
     github.test(command) ||
+    slackMessage.test(command) ||
     readRecurrence(command) !== undefined
   );
 }
@@ -268,6 +273,24 @@ function readGitHub(
   return readTriggeredPrompt(rule.data, rest.slice(filter?.[0].length ?? 0), choices);
 }
 
+function readSlackMessage(command: string, choices: readonly ModelSpec[]) {
+  // Slack clients often turn typed quotes into curly ones.
+  const tail = command.replace(slackMessage, "").replace(/^[“”]([^“”"]*)[“”]/, '"$1"');
+  const head = /^("[^"]*"|[^"]+?)\s+in\s+<#(C[A-Z0-9]+)(?:\|[^>]+)?>\s*(?=:|with\s)/i.exec(tail);
+  if (!head)
+    return {
+      error:
+        'Use `on message "deploy failed" in <channel link>: <task>`. Pick the channel in Slack to insert its link.',
+    };
+  const rule = scheduleRule.safeParse({
+    kind: "slack",
+    channelId: head[2],
+    keyword: decodeSlackMessage(head[1]?.replace(/^"|"$/g, "") ?? ""),
+  });
+  if (!rule.success) return { error: "Use a keyword or phrase with 2 to 80 characters." };
+  return readTriggeredPrompt(rule.data, tail.slice(head[0].length), choices);
+}
+
 export function parseSchedule(
   text: string,
   creator: string,
@@ -276,6 +299,7 @@ export function parseSchedule(
   choices: readonly ModelSpec[] = [],
 ): ParseResult {
   const command = chatCommand(text);
+  if (slackMessage.test(command)) return readSlackMessage(command, choices);
   if (github.test(command)) return readGitHub(command, choices);
   if (webhook.test(command)) {
     return readTriggeredPrompt({ kind: "webhook" }, command.replace(webhook, ""), choices);

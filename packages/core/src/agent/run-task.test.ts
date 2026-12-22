@@ -233,7 +233,7 @@ it("adds the workspace instructions to the cached system block", async () => {
   const [system] = model.doStreamCalls[0]?.prompt ?? [];
   expect(system?.role).toBe("system");
   expect(system?.content).toMatch(
-    /^You are Carl[\s\S]*<workspace_instructions>\nReply in British English\.\n<\/workspace_instructions>$/,
+    /^You are Carl[\s\S]*open with a one- or two-sentence summary[\s\S]*<workspace_instructions>\nReply in British English\.\n<\/workspace_instructions>$/,
   );
   expect(system?.providerOptions).toEqual({ anthropic: { cacheControl: { type: "ephemeral" } } });
 });
@@ -675,7 +675,9 @@ it("posts a stop note without reserving when stopped while reading the thread", 
     stop.abort();
     return Promise.resolve([]);
   });
-  await runTask({ ...task, signal: stop.signal }, deps);
+  await expect(
+    runTask({ ...task, signal: stop.signal, capturePublicReply: true }, deps),
+  ).resolves.toEqual({ outcome: "done" });
   expect(deps.billing.reserve).not.toHaveBeenCalled();
   expect(model.doStreamCalls).toHaveLength(0);
   expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(task.ref, "Stopped.");
@@ -751,7 +753,7 @@ it("saves notes on a real run, refuses in a test run, and rejects notes past the
   expect(toolResult(testModel, 1)).toBe("Test run: notes not saved.");
 });
 
-it.each([{}, { githubPayload: true }])(
+it.each([{}, { githubPayload: true }, { slackPayload: true }])(
   "asks before a Carl write after receiving event data %j",
   async (source) => {
     const remember = ["remember", '{"fact":"x"}'] as const;

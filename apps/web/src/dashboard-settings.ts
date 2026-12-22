@@ -20,6 +20,10 @@ const factId = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive
 const query = z.string().max(learnedSearchLimit).trim();
 const setting = z.discriminatedUnion("kind", [
   z.object({
+    kind: z.literal("always-allow"),
+    shown: z.enum(["yes", "no"]).transform((value) => value === "yes"),
+  }),
+  z.object({
     kind: z.literal("instructions"),
     text: z.string().trim().max(WORKSPACE_INSTRUCTIONS_LIMIT),
   }),

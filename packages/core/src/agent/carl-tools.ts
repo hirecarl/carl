@@ -28,7 +28,11 @@ export interface CarlCommands {
     id: string;
     action: "reconnect" | "enable" | "disable" | "disconnect";
   }): Promise<string>;
-  setToolAccess(input: { id: string; tool: string; access: "allow" | "deny" }): Promise<string>;
+  setToolAccess(input: {
+    id: string;
+    tool: string;
+    access: z.output<typeof toolAccess>;
+  }): Promise<string>;
   createSchedule(input: z.output<typeof inputs.create_schedule>): Promise<string>;
   listSchedules(): Promise<string>;
   manageSchedule(input: z.output<typeof scheduleManagement>): Promise<string>;
@@ -89,7 +93,7 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a schedule to confirm. Example: \`${commandUsage.recurringWithEnd}\`. Set model to the requested ID, optionally provider-qualified.`,
+  create_schedule: `Draft to confirm. Example: \`${commandUsage.recurringWithEnd}\` or \`on message "phrase" in <#C1>: task\`. model: requested ID.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
     "Manage schedule by ID. Delete needs approval. set_end_date takes endDate (Jan 31 or null). handover takes a Slack member ID and sends an offer.",
@@ -154,7 +158,7 @@ function toolArguments(input: object) {
  * Carl's command tools, the same on every step and every task. Each call is decided with
  * `decideCarlToolPolicy`; an Ask call is held for a member's approval instead of running.
  */
-export function carlTools(commands: CarlCommands, gate: ToolGate) {
+export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideContent?: () => void) {
   const gated = <Input extends object>(name: CarlToolName, inputSchema: z.ZodType<Input>) =>
     tool({
       description: descriptions[name],
@@ -166,6 +170,7 @@ export function carlTools(commands: CarlCommands, gate: ToolGate) {
           const args = toolArguments(input);
           return Promise.resolve(gate.hold({ kind: "carl", toolCallId, tool: name, args }));
         }
+        if (name === "list_schedules" || name === "list_memory") onOutsideContent?.();
         return runCarlTool(commands, name, input);
       },
     });

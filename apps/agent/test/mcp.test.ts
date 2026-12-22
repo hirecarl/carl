@@ -1047,6 +1047,7 @@ it.each([
     { kind: "allow", id: "c_aaaaaaaa", tool: "list_items" },
   ],
   ["connection c_aaaaaaaa deny list_items", { kind: "deny", id: "c_aaaaaaaa", tool: "list_items" }],
+  ["connection c_aaaaaaaa ask list_items", { kind: "ask", id: "c_aaaaaaaa", tool: "list_items" }],
 ])("parses %s", (text, expected) => {
   expect(parseMcpCommand(makeJob("T_PARSER", text, "1").message)).toEqual(expected);
 });

@@ -64,6 +64,7 @@ const scheduleResult = {
   queued: "Run queued.",
   pending: "Run saved. Carl will retry sending it to the queue.",
   "already queued": "A run is already queued for this minute.",
+  "slack only": "This task runs when a Slack message matches its keyword.",
   "github only": "This task runs when it receives a matching GitHub event.",
   active: "Schedule resumed.",
   done: "This schedule has no future runs.",
@@ -139,6 +140,9 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
       role: isAdmin ? ("admin" as const) : ("member" as const),
       model: isAdmin ? model : { current: model.current, source: model.source },
       aiMode: !isAdmin && aiMode ? { mode: aiMode.mode } : aiMode,
+      alwaysAllowShown: isAdmin
+        ? await found.stub.dashboardAlwaysAllow(input.workspaceId, input.memberId)
+        : undefined,
       instructions: isAdmin ? instructions : instructionsPreview(instructions),
       spend: isAdmin ? spend : { member: spend.member },
       memory: isAdmin

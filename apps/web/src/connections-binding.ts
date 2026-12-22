@@ -50,7 +50,7 @@ export type Action =
       readonly app: McpOwnApp;
     }
   | { readonly kind: "reconnect" | "disconnect" | "enable" | "disable"; readonly id: string }
-  | { readonly kind: "allow" | "deny"; readonly id: string; readonly tool: string };
+  | { readonly kind: "allow" | "deny" | "ask"; readonly id: string; readonly tool: string };
 
 type SettingsChange =
   | { readonly kind: "instructions"; readonly text: string }
@@ -60,6 +60,7 @@ type SettingsChange =
   | { readonly kind: "remove-key"; readonly provider: KeyProvider }
   | { readonly kind: "delete-fact"; readonly channelId: string; readonly id: number }
   | { readonly kind: "learning"; readonly channels: readonly string[] }
+  | { readonly kind: "always-allow"; readonly shown: boolean }
   | { readonly kind: "default-limit"; readonly amount: string }
   | { readonly kind: "member-limit"; readonly member: MemberId; readonly amount: string };
 
@@ -70,6 +71,7 @@ interface DashboardSettings {
   readonly aiMode:
     | (Pick<NonNullable<HomeState["aiMode"]>, "mode"> & { readonly sandboxDailyCap?: number })
     | undefined;
+  readonly alwaysAllowShown?: boolean | undefined;
   readonly instructions: HomeState["instructions"];
   readonly spend: Pick<HomeState["spend"], "member"> &
     Partial<Pick<HomeState["spend"], "workspace">>;
@@ -81,7 +83,7 @@ interface DashboardSettings {
 
 interface ScheduleRun {
   readonly occurrence: number;
-  readonly trigger: "timer" | "manual" | "webhook" | "github" | "test";
+  readonly trigger: "timer" | "manual" | "webhook" | "github" | "slack" | "test";
   readonly outcome: "done" | "waiting" | "failed" | "limited";
   readonly cost: number;
   readonly permalink: string | null;
@@ -138,7 +140,11 @@ export interface ConnectionsBinding {
     readonly role: MemberRole;
     readonly connection?: Connection & {
       readonly ownAppSaved?: boolean;
-      readonly tools: readonly { readonly name: string; readonly policy: ToolPolicy }[];
+      readonly tools: readonly {
+        readonly name: string;
+        readonly policy: ToolPolicy;
+        readonly alwaysAllowed?: boolean;
+      }[];
     };
   }>;
   run(

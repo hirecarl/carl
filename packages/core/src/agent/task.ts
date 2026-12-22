@@ -24,6 +24,8 @@ export interface TaskInput {
   readonly resume?: TaskResume;
   /** Set for a run of a saved schedule (ADR 0034). */
   readonly schedule?: ScheduledRun;
+  /** Returns the final text of a successful public reply for a schedule’s channel post. */
+  readonly capturePublicReply?: boolean;
 }
 
 /** One run of a saved schedule. The schedule comes from the task, never from the model. */
@@ -32,6 +34,7 @@ export interface ScheduledRun {
   readonly notes: string;
   /** The JSON data from the webhook that started this run. */
   readonly payload?: string | undefined;
+  readonly slackPayload?: boolean | undefined;
   readonly githubPayload?: boolean | undefined;
   /** A webhook-only schedule's run without a payload, such as its test run. */
   readonly noPayload?: boolean | undefined;
@@ -43,7 +46,10 @@ export interface ScheduledRun {
 
 /** `waiting`: the task stopped on an Ask call and resumes when a member decides it. */
 export type TaskOutcome =
-  { outcome: "done" | "failed" } | { outcome: "limit"; message: string } | { outcome: "waiting" };
+  | { outcome: "done"; publicReply?: string }
+  | { outcome: "failed" }
+  | { outcome: "limit"; message: string }
+  | { outcome: "waiting" };
 
 export interface TaskDependencies extends StoppedBilling {
   /** Pauses a task on an Ask call. Without it, Ask calls are refused. */

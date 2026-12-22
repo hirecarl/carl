@@ -30,3 +30,11 @@ New apps registered through setup subscribe to Issues and Pull requests. Existin
 ## Amendment (2026-12-22)
 
 The hosted dashboard shows when Carl last received a signed Issues or Pull requests event for each linked installation, even if no schedule matched. Hosted pings are acknowledged without storing anything. Self-hosted App Home shows the last event time or whether a signed ping verified the webhook. Carl stores only timestamps, updates each at most once every five minutes, and records status in the background so schedule dispatch can proceed independently.
+
+## Slack message triggers (2026-12-22)
+
+A workspace member can confirm a schedule that matches a keyword or phrase in one public channel Carl has joined. Matching ignores case and runs of whitespace and uses Unicode word boundaries. Slack Connect channels, outside authors, thread replies, mentions of Carl and automated messages do not start runs.
+
+The Slack event queue handles triggers even when channel learning is off. The workspace looks up active schedules for the channel and deduplicates runs by schedule, channel and message timestamp. Each schedule accepts ten runs per rolling hour. The creator pays for the runs, and results go to the schedule's usual destination.
+
+Matched runs receive the message as untrusted data. Writes need the creator's approval. In runs started by a Slack message, GitHub event or webhook, an admin's `allow` (ADR 0028) covers only tools their server marks read-only, because people outside the schedule supply the text. The rule still applies after an approval resumes the run. Timer and manual runs without a payload keep using `allow` as before. The payload is cleared when the run finishes.

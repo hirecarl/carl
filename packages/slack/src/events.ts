@@ -2,8 +2,8 @@ import { ValidationError, inboundMessage, memberId, workspaceId } from "@carl/co
 import type { InboundMessage, MemberId, ThreadRef, WorkspaceId } from "@carl/core";
 import { z } from "zod";
 import { viewedChannel } from "./app-context.js";
-import { channelLifecycle, observePublicMessage } from "./channel-events.js";
-import type { ChannelObservation } from "./channel-events.js";
+import { channelLifecycle, observePublicMessage, slackScheduleMessage } from "./channel-events.js";
+import type { ChannelObservation, SlackScheduleMessage } from "./channel-events.js";
 
 const envelopeType = z.object({ type: z.string() });
 const challenge = z.object({ challenge: z.string().min(1) });
@@ -31,6 +31,12 @@ const message = z.object({
   channel_type: z.string().optional(),
   // source: https://docs.slack.dev/ai/developing-agents#app-context
   app_context: z.unknown().optional(),
+});
+
+const scheduleMessageEvent = z.object({
+  team: workspaceId.optional(),
+  user_team: workspaceId.optional(),
+  source_team: workspaceId.optional(),
 });
 
 const lifecycleType = z.enum(["app_uninstalled", "tokens_revoked"]);
@@ -80,6 +86,7 @@ type SlackEvent =
   | {
       kind: "observed" | "channel_created" | "member_joined_channel" | "channel_restricted";
       observation: ChannelObservation;
+      scheduleMessage?: SlackScheduleMessage;
     }
   | {
       kind: "lifecycle";
@@ -224,7 +231,28 @@ export function parseSlackEvent(payload: unknown): SlackEvent {
       (auth) => auth.is_bot && text.includes(`<@${auth.user_id}>`),
     );
     if (!thread_ts || thread_ts === ts || mentionsCarl) {
-      return observation ? { kind: "observed", observation } : { kind: "ignored" };
+      if (!observation) return { kind: "ignored" };
+      const eligible =
+        (!thread_ts || thread_ts === ts) &&
+        !mentionsCarl &&
+        !is_ext_shared_channel &&
+        event.app_id === undefined &&
+        event.workflow_id === undefined &&
+        scheduleMessageEvent.safeParse(event).data;
+      const scheduleMessage =
+        eligible &&
+        [eligible.team, eligible.user_team, eligible.source_team].every(
+          (team) => team === undefined || team === team_id,
+        ) &&
+        slackScheduleMessage.safeParse({
+          workspaceId: team_id,
+          eventId: event_id,
+          channelId: channel,
+          ts,
+          user,
+          text,
+        }).data;
+      return { kind: "observed", observation, ...(scheduleMessage && { scheduleMessage }) };
     }
   }
   // Only a one-to-one DM is private to its author, so only it may carry what they are viewing.

@@ -4,9 +4,13 @@ import {
   formatScheduleEnd,
   memberId,
   nextFire,
+  decodeSlackMessage,
+  matchesSlackKeyword,
   parseScheduleEndDate,
+  scheduleWebhookBodyLimit,
 } from "@carl/core";
-import type { Logger, MemberId, ModelSpec, WorkspaceId } from "@carl/core";
+import type { Logger, MemberId, ModelSpec, OrgId, WorkspaceId } from "@carl/core";
+import type { SlackScheduleMessage } from "@carl/slack";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
@@ -145,6 +149,7 @@ type ChangeResult =
   | "forbidden"
   | "paused"
   | "github only"
+  | "slack only"
   | "queued"
   | "pending"
   | "already queued"
@@ -180,7 +185,16 @@ type CreateResult =
   { kind: "elapsed" } | ModelRefusal | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
-  | { kind: "missing" | "forbidden" | "none" | "webhook only" | "github only" | "deleted" }
+  | {
+      kind:
+        | "missing"
+        | "forbidden"
+        | "none"
+        | "webhook only"
+        | "github only"
+        | "slack only"
+        | "deleted";
+    }
   | { kind: "created"; secret: string; rotated: boolean };
 export type WebhookAcceptance =
   { kind: "missing" | "paused" | "accepted" } | { kind: "limited"; retryAfterSeconds: number };
@@ -188,6 +202,7 @@ export type WebhookAcceptance =
 interface ScheduleServices {
   logger: Logger;
   audit: RecordSetting;
+  slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
   modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
@@ -268,6 +283,9 @@ export class WorkspaceSchedules {
       webhook_hash TEXT,
       failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
+    sql`CREATE INDEX IF NOT EXISTS schedules_by_slack_channel
+      ON schedules (json_extract(rule, '$.channelId'), created_at)
+      WHERE status = 'active' AND json_extract(rule, '$.kind') = 'slack'`;
     const columns = columnNames(sql`PRAGMA table_info(schedules)`);
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
@@ -327,12 +345,12 @@ export class WorkspaceSchedules {
     storage.transactionSync(() => {
       const legacy =
         sql`SELECT name FROM sqlite_schema
-        WHERE name = 'schedule_history' AND instr(sql, 'github') = 0`.length > 0;
+        WHERE name = 'schedule_history' AND instr(sql, '''slack''') = 0`.length > 0;
       if (legacy) sql`ALTER TABLE schedule_history RENAME TO schedule_history_legacy`;
       sql`CREATE TABLE IF NOT EXISTS schedule_history (
         schedule_id TEXT NOT NULL,
         occurrence INTEGER NOT NULL,
-        trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'github', 'test')),
+        trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'github', 'slack', 'test')),
         outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
         cost_micro_usd INTEGER NOT NULL,
         permalink TEXT,
@@ -371,9 +389,10 @@ export class WorkspaceSchedules {
 
   saveDraft(owner: DraftOwner, draft: DraftSchedule) {
     return this.inDraftOrder(owner, async () => {
+      const channelRefusal = await this.slackChannelRefusal(owner, draft);
       const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
       return this.serialize(() => {
-        const refusal = checkModel?.();
+        const refusal = channelRefusal ?? checkModel?.();
         if (refusal) {
           this.dropDraft(owner);
           return refusal;
@@ -383,6 +402,14 @@ export class WorkspaceSchedules {
         ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
       });
     });
+  }
+
+  private async slackChannelRefusal(owner: DraftOwner, draft: DraftSchedule) {
+    if (draft.rule.kind !== "slack") return;
+    const error = this.services.slackChannelError
+      ? await this.services.slackChannelError(owner, draft.rule.channelId)
+      : "Carl couldn't verify that Slack channel.";
+    if (error) return { kind: "model_refused", error } satisfies ModelRefusal;
   }
 
   private async prepareModelCheck(memberId: MemberId, model: ModelSpec | null) {
@@ -424,6 +451,8 @@ export class WorkspaceSchedules {
     return this.inDraftOrder<ConfirmResult>(owner, async () => {
       const current = this.readDraft(owner);
       if (!current) return { kind: "missing" };
+      const channelRefusal = await this.slackChannelRefusal(owner, current);
+      if (channelRefusal) return channelRefusal;
       const checkModel = await this.prepareModelCheck(owner.memberId, current.model);
       return this.serialize(async () => {
         const draft = this.readDraft(owner);
@@ -433,7 +462,12 @@ export class WorkspaceSchedules {
         const now = Date.now();
         const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
         const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
-        if (next === null && !webhook && draft.rule.kind !== "github") {
+        if (
+          next === null &&
+          !webhook &&
+          draft.rule.kind !== "github" &&
+          draft.rule.kind !== "slack"
+        ) {
           this.dropDraft(owner);
           return { kind: "elapsed" };
         }
@@ -535,7 +569,11 @@ export class WorkspaceSchedules {
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
-    if (schedule.rule.kind === "webhook" || schedule.rule.kind === "github") {
+    if (
+      schedule.rule.kind === "webhook" ||
+      schedule.rule.kind === "github" ||
+      schedule.rule.kind === "slack"
+    ) {
       this.updateTimer(schedule, "active", null, null);
       return "active";
     }
@@ -732,6 +770,7 @@ export class WorkspaceSchedules {
         case "run": {
           if (schedule.status === "paused") return "paused";
           if (schedule.rule.kind === "github") return "github only";
+          if (schedule.rule.kind === "slack") return "slack only";
           // Computed fire times are whole seconds. Offset manual keys by one millisecond.
           const occurrence = Math.floor(Date.now() / 60_000) * 60_000 + 1;
           if (!this.insertRun(schedule.id, occurrence, "manual")) return "already queued";
@@ -795,6 +834,7 @@ export class WorkspaceSchedules {
       const schedule = this.changeable(change);
       if (typeof schedule === "string") return { kind: schedule };
       if (schedule.rule.kind === "github") return { kind: "github only" };
+      if (schedule.rule.kind === "slack") return { kind: "slack only" };
       if (change.action === "delete") {
         if (!schedule.webhook) return { kind: "none" };
         // Without its webhook, a webhook-only schedule could never run.
@@ -880,7 +920,68 @@ export class WorkspaceSchedules {
     });
   }
 
-  private hasGitHubDelivery(scheduleId: string, deliveryId: string | undefined) {
+  acceptSlack(
+    event: SlackScheduleMessage,
+    resolveInstall: () => Promise<
+      { orgId?: OrgId; installedAt?: number; botUserId: MemberId; url?: string } | undefined
+    >,
+  ) {
+    return this.serialize(async () => {
+      const { channelId, ts, user, eventId } = event;
+      const sentAt = Number(ts) * 1_000;
+      const rows = this.sql`SELECT * FROM schedules WHERE status = 'active'
+        AND json_extract(rule, '$.kind') = 'slack'
+        AND json_extract(rule, '$.channelId') = ${channelId} AND created_at <= ${sentAt}`;
+      if (!rows.length) return;
+      const text = decodeSlackMessage(event.text);
+      const matches = rows
+        .map(decode)
+        .filter(({ rule }) => rule.kind === "slack" && matchesSlackKeyword(text, rule.keyword));
+      if (!matches.length) return;
+      const install = await resolveInstall();
+      if (
+        !install ||
+        sentAt < (install.installedAt ?? 0) ||
+        install.botUserId === user ||
+        event.text.includes(`<@${install.botUserId}>`) ||
+        event.text.includes(`<@${install.botUserId}|`)
+      )
+        return;
+      const permalink =
+        install.url && new URL(`/archives/${channelId}/p${ts.replace(".", "")}`, install.url).href;
+      const data = { text: text.trim().slice(0, 4_000), authorId: user, channelId, ts, permalink };
+      let payload = JSON.stringify(data);
+      if (payload.length > scheduleWebhookBodyLimit) {
+        const budget = scheduleWebhookBodyLimit - JSON.stringify({ ...data, text: "" }).length;
+        payload = JSON.stringify({ ...data, text: data.text.slice(0, Math.floor(budget / 6)) });
+      }
+      let failed = false;
+      for (const { id, orgId } of matches) {
+        if (orgId !== (install.orgId ?? null)) continue;
+        try {
+          const result = await this.enqueueEvent(id, "slack", payload, `slack:${channelId}:${ts}`);
+          if (result.kind === "limited")
+            this.services.logger.info("schedule.slack.limited", {
+              workspaceId: this.workspaceId,
+              scheduleId: id,
+              eventId,
+            });
+        } catch (error) {
+          failed = true;
+          this.services.logger.warn("schedule.slack.dispatch_failed", {
+            workspaceId: this.workspaceId,
+            scheduleId: id,
+            eventId,
+            code: errorCode(error),
+          });
+        }
+      }
+      if (failed) return "retry";
+    });
+  }
+
+  // The legacy column also holds namespaced Slack message IDs.
+  private hasEventDelivery(scheduleId: string, deliveryId: string | undefined) {
     return (
       deliveryId !== undefined &&
       this.sql`SELECT 1 FROM schedule_runs
@@ -890,11 +991,11 @@ export class WorkspaceSchedules {
 
   private async enqueueEvent(
     scheduleId: string,
-    trigger: "github" | "webhook",
+    trigger: "github" | "webhook" | "slack",
     payload: string,
     deliveryId?: string,
   ): Promise<WebhookAcceptance> {
-    if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+    if (this.hasEventDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
     const now = Date.now();
     const { runs, oldest } = countRow.parse(
       this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
@@ -907,7 +1008,7 @@ export class WorkspaceSchedules {
     }
     let occurrence = eventOccurrence(now);
     while (!this.insertRun(scheduleId, occurrence, trigger, payload, deliveryId)) {
-      if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+      if (this.hasEventDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
       occurrence = eventOccurrence(occurrence + 1);
     }
     // A failed send leaves the run queued; the hourly cleanup sends it again.
