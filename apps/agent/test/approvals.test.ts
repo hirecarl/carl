@@ -509,6 +509,45 @@ it.each([
     expect(cardPosts().at(-1)?.fields.blocks).not.toContain("approval:always");
 });
 
+it("asks before a granted write that retries a rejected call", async () => {
+  const team = workspaceId.parse("T_ALWAYS_REJECTED_RETRY");
+  const { stub, connectionId } = await connectMetrics(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET preset = 'linear', url = 'https://mcp.linear.app/mcp' WHERE id = ?",
+      connectionId,
+    );
+    state.storage.sql.exec(
+      `INSERT INTO mcp_tool_policy (connection_id, tool_name, decided_by, decided_at, access)
+        VALUES (?, 'create_issue', ?, -1, 'deny')`,
+      connectionId,
+      admin,
+    );
+  });
+  const thread = await ask(
+    team,
+    requester,
+    "<@U_CARL> use metrics",
+    scriptedModel([
+      toolStep("search_tools", { query: "create issue" }, "search-1"),
+      callTool(`${connectionId}/create_issue`, { query: "not covered by the grant" }, "write-1"),
+      callTool(`${connectionId}/create_issue`, {}, "write-2"),
+      textStep("Done."),
+    ]),
+    "dm",
+  );
+  const row = await onlyApproval(thread);
+  await thread.decideApproval({
+    ...click(team, row, "reject", requester),
+    thread: threadAgentName({ workspaceId: team, channelId: "D_APPROVE", threadTs: "300.002" }),
+  });
+  expect(toolCalls).toHaveLength(0);
+  expect((await approvals(thread)).map(({ status }) => status).toSorted()).toEqual([
+    "pending",
+    "rejected",
+  ]);
+}, 20_000);
+
 it.each(["approve", "reject"] as const)(
   "ignores an Always allow click after %s",
   async (decision) => {

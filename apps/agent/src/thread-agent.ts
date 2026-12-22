@@ -815,7 +815,12 @@ export class ThreadAgent extends Agent<Env> {
           ? await this.approvedCall(row, state, wiring)
           : { result: rejectedResult, untrusted: false };
         if (!decision) return { outcome: "failed" };
-        const resumed = { ...state, readUntrusted: state.readUntrusted || decision.untrusted };
+        const resumed = {
+          ...state,
+          readUntrusted: state.readUntrusted || decision.untrusted,
+          // After a rejection, an Always allow grant must not run a reworded version of the call.
+          ...(!approve && { grantUntrusted: true }),
+        };
         return this.whileRunning((signal) => {
           running = signal;
           return this.continueTask(row, resumed, decision.result, wiring, signal);
