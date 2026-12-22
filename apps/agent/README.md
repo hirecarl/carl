@@ -126,6 +126,12 @@ Use `@carl schedules` to see schedules you created and schedules that post to th
 
 The creator or a workspace admin or owner can also use `@carl schedule <id> until <date>` or `@carl schedule <id> no end date`. A paused schedule still needs `schedule resume <id>`. If the end date leaves no future runs, change or clear it to continue the schedule.
 
+Use `@carl schedule <id> handover @member` to offer a schedule to another member. Carl sends them a DM with the schedule details and an Accept button. The offer expires after seven days. Use `@carl schedule <id> handover cancel` to cancel it. When the recipient accepts, Carl charges new runs to them and revokes any existing webhook URL. They can get a new URL with `@carl schedule webhook <id>`. Paused schedules still need to be resumed.
+
+Carl cannot verify access to private Slack channels with its current permissions. Schedules that post there cannot be handed over.
+
+If Slack confirms that a schedule owner is deactivated, Carl fails the run, pauses active schedules, and DMs up to five other workspace admins. The DM gives the handover command when Carl can verify the destination, or asks admins to recreate or delete the schedule. Finished schedules stay done.
+
 After `confirm`, Carl runs a recurring or webhook schedule once as a test in the same thread. The test run is charged like a normal run. It can use read tools, but Carl refuses tools that change other systems and explains what a real run would do. Carl skips the test for one-off reminders and for coding requests.
 
 Each run can read short notes that the previous run saved, up to 2,000 characters, so a weekly report can say what changed since last week. `@carl schedule runs <id>` lists the last 10 runs with their time, trigger, outcome, cost and a link to the thread.

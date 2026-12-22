@@ -78,3 +78,33 @@ If the queue remains unavailable through the 24-hour recovery window, that occur
 
 - [Slack `users.info`](https://docs.slack.dev/reference/methods/users.info/)
 - [Slack user object](https://docs.slack.dev/reference/objects/user-object/)
+
+## 2026-12-21: Schedule handover and deactivated owners
+
+The schedule owner or a workspace admin can offer a handover. Carl sends the
+recipient a Slack DM with the full prompt, destination, timing, model, connection,
+and estimated model cost. An offer expires after seven days. The owner or an
+admin can cancel it or replace it with a new offer.
+
+Carl checks access before sending the prompt and again when the recipient
+accepts. The recipient must be an active full workspace member with access to
+the destination and connection. Carl applies the existing model price rule as
+the recipient. It refuses handover for private connections, personal DMs, and
+channels where the existing Slack token cannot verify access.
+Carl cannot verify access to private Slack channels with its current scopes.
+Edits to the agreed schedule details invalidate the offer. Runs can update notes
+and the next run time while an offer remains open. Pausing and resuming also
+preserve the offer. Finished and deleted schedules cannot be accepted.
+
+Acceptance changes the owner and revokes the existing webhook URL in one SQLite
+transaction. The new owner can request a fresh URL. A paused schedule stays
+paused. Queued runs, active runs, and pending approvals keep their original
+owner and billing. Carl records handover offers and decisions in the audit trail.
+
+At run time, Carl checks the run owner's Slack profile before posting or
+spending. A confirmed deactivation fails the run and pauses an active schedule
+if that member still owns it. Finished schedules stay done. Carl cancels the
+timer when it pauses the schedule and DMs up to five workspace admins, excluding
+the deactivated owner. The DM suggests recreating or deleting the schedule if
+it finished or cannot be handed over. If Slack cannot confirm deactivation, the
+run proceeds as usual.
