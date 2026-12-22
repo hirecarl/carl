@@ -14,6 +14,14 @@ import { escapeSlack } from "@carl/slack";
 import { parseGitHubReference } from "@carl/github";
 import type { ScheduleRecord } from "./schedule-records.js";
 
+export function channelLink(channelId: string) {
+  return `<#${channelId}>`;
+}
+
+export function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
+  return `On Slack message "${escapeSlack(rule.keyword)}" in ${channelLink(rule.channelId)}`;
+}
+
 export function handoverDetails(
   schedule: ScheduleRecord,
   member: MemberId,
@@ -26,7 +34,7 @@ export function handoverDetails(
     const inputTokensEstimate = estimateScheduledInput(
       schedule.prompt,
       member,
-      schedule.webhook || schedule.rule.kind === "github" || schedule.rule.kind === "webhook",
+      schedule.webhook || ["github", "slack", "webhook"].includes(schedule.rule.kind),
     );
     const cost = quoteModelCost(model, {
       inputTokensEstimate,
@@ -43,7 +51,9 @@ export function handoverDetails(
   return [
     `You have an offer to take over schedule ${schedule.id}. It expires in seven days.`,
     `Posts in ${destination}.`,
-    escapeSlack(describeSchedule(schedule.rule)),
+    schedule.rule.kind === "slack"
+      ? slackScheduleDescription(schedule.rule)
+      : escapeSlack(describeSchedule(schedule.rule)),
     ...(schedule.webhook && schedule.rule.kind !== "webhook"
       ? ["Also runs when its webhook is called."]
       : []),
@@ -57,7 +67,9 @@ export function handoverDetails(
       ? `Connection is ${escapeSlack(connectionName ?? "unavailable")}.`
       : "No pinned connection.",
     estimate,
-    ...(schedule.rule.kind !== "github" && parseGitHubReference(schedule.prompt)
+    ...(schedule.rule.kind !== "github" &&
+    schedule.rule.kind !== "slack" &&
+    parseGitHubReference(schedule.prompt)
       ? ["Coding runs also reserve sandbox time."]
       : []),
     ...(schedule.status === "paused" ? ["This schedule is paused."] : []),

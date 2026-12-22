@@ -38,6 +38,8 @@ export const mcpToolRequest = z.object({
   deadline: z.int().positive().optional(),
   /** A member approved this exact call, so an Ask tool may run. */
   approved: z.boolean().optional(),
+  /** Outside text started this scheduled run, so an admin's `allow` doesn't cover writes. */
+  outsideTrigger: z.literal(true).optional(),
   /** Missing trust state is treated as untrusted by the workspace. */
   readUntrusted: z.boolean().optional(),
   grantUntrusted: z.boolean().optional(),

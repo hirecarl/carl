@@ -83,7 +83,7 @@ interface DashboardSettings {
 
 interface ScheduleRun {
   readonly occurrence: number;
-  readonly trigger: "timer" | "manual" | "webhook" | "github" | "test";
+  readonly trigger: "timer" | "manual" | "webhook" | "github" | "slack" | "test";
   readonly outcome: "done" | "waiting" | "failed" | "limited";
   readonly cost: number;
   readonly permalink: string | null;

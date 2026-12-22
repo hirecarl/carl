@@ -34,6 +34,7 @@ export interface ScheduledRun {
   readonly notes: string;
   /** The JSON data from the webhook that started this run. */
   readonly payload?: string | undefined;
+  readonly slackPayload?: boolean | undefined;
   readonly githubPayload?: boolean | undefined;
   /** A webhook-only schedule's run without a payload, such as its test run. */
   readonly noPayload?: boolean | undefined;

@@ -157,6 +157,24 @@ describe("connection tool policy", () => {
     expect(decideToolPolicy({ ...read, name: "create_issue" }, linear, untrusted)).toBe("ask");
   });
 
+  it("limits an admin's allow to read-only tools when outside text started the run", () => {
+    const outside = { readUntrusted: false, outsideTrigger: true };
+    const allowed = { ...read, name: "save_report", access: "allow" } as const;
+    expect(decideToolPolicy(allowed, custom, outside)).toBe("ask");
+    expect(decideToolPolicy({ ...allowed, readOnlyHint: true }, custom, outside)).toBe("auto");
+    expect(
+      decideToolPolicy({ ...read, name: "save_report", readOnlyHint: true }, custom, outside),
+    ).toBe("ask");
+    expect(decideToolPolicy({ ...read, name: "list_issues" }, linear, outside)).toBe("auto");
+    const granted = { ...read, name: "save_issue", access: "always" } as const;
+    const args = { title: "Fix login" };
+    const trusted = { readUntrusted: false, grantUntrusted: false };
+    expect(decideToolPolicy(granted, linear, trusted, args)).toBe("auto");
+    expect(decideToolPolicy(granted, linear, { ...trusted, outsideTrigger: true }, args)).toBe(
+      "ask",
+    );
+  });
+
   it("counts only usable preset reads as known reads", () => {
     expect(isKnownRead({ ...read, name: "list_issues" }, linear)).toBe(true);
     expect(isKnownRead({ ...read, name: "create_issue", access: "allow" }, linear)).toBe(false);

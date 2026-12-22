@@ -17,6 +17,7 @@ describe("parseSchedule", () => {
     ["every Monday at 9 with openai:gpt-6.1-sol, post a summary", sol],
     ["every Monday at 9 with gpt-6.1-sol. post a summary", sol],
     ['on github issue opened in acme/api label "bug" with gpt-6.1-sol: post a summary', sol],
+    ['on message "deploy failed" in <#C123> with gpt-6.1-sol: post a summary', sol],
     ["on webhook with model=anthropic:claude-opus-5-5: post a summary", opus],
     ["on webhook, with claude-opus-5-5 post a summary", opus],
   ])("reads a model in %s", (text, model) => {
@@ -324,4 +325,37 @@ describe("parseSchedule", () => {
   ])("refuses %s", (command) => {
     expect(parse(command)).toHaveProperty("error");
   });
+});
+
+it("parses Slack message rules and leaves ordinary sentences alone", () => {
+  const parse = (command: string) => parseSchedule(command, "U123", 0, "UTC");
+  const rule = { kind: "slack", channelId: "C123", keyword: "deploy failed" };
+  expect(parse('on message " deploy failed " in <#C123|alerts>: summarize')).toEqual({
+    rule,
+    prompt: "summarize",
+  });
+  expect(parse("on message “deploy failed” in <#C123>: summarize")).toEqual({
+    rule,
+    prompt: "summarize",
+  });
+  expect(parse("on message deploy failed in <#C123>: summarize")).toEqual({
+    rule,
+    prompt: "summarize",
+  });
+  for (const sentence of [
+    "on message boards in general, people comment",
+    'on message "deploy failed", what should we reply?',
+    "on message volume, how busy were we in <#C123|general>?",
+  ])
+    expect(parse(sentence)).toBeUndefined();
+  const invalidChannel = parse("on message deploy failed in #alerts: summarize");
+  expect(invalidChannel && "error" in invalidChannel && invalidChannel.error).toContain(
+    "channel link",
+  );
+  for (const keyword of ["x", "x".repeat(81)]) {
+    const invalidKeyword = parse(`on message "${keyword}" in <#C123>: summarize`);
+    expect(invalidKeyword && "error" in invalidKeyword && invalidKeyword.error).toContain(
+      "2 to 80",
+    );
+  }
 });

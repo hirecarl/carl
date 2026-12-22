@@ -12,6 +12,8 @@ export type ToolPolicy = "off" | "auto" | "ask";
  */
 export interface PolicyTaskState {
   readonly readUntrusted: boolean;
+  /** A webhook, GitHub event or Slack message started this scheduled run. */
+  readonly outsideTrigger?: boolean | undefined;
   readonly grantUntrusted?: boolean;
 }
 
@@ -20,6 +22,8 @@ export interface PolicyTool {
   readonly name: string;
   /** True also when the tool's annotations failed to parse. */
   readonly destructiveHint: boolean;
+  /** The server marks the tool read-only. Counts only together with an admin's `allow`. */
+  readonly readOnlyHint?: boolean;
   /** Has a stored input schema within the size limit. */
   readonly usableSchema: boolean;
   /** Admin override from `connection <id> allow|deny <tool>`. */
@@ -70,7 +74,8 @@ export function canAlwaysAllow(
 
 /**
  * The policy for one connection tool (ADR 0028 section 4). A read-only hint alone grants nothing:
- * only a preset's curated list or an admin's `allow` makes a tool Auto.
+ * only a preset's curated list or an admin's `allow` makes a tool Auto. When outside text started
+ * the run, `allow` covers only tools the server marks read-only, so writes still ask.
  */
 export function decideToolPolicy(
   tool: PolicyTool,
@@ -80,14 +85,17 @@ export function decideToolPolicy(
 ): ToolPolicy {
   if (tool.access === "deny" || !tool.usableSchema) return "off";
   if (tool.destructiveHint) return "ask";
+  // Outside text started the run: neither a grant nor an `allow` covers a write.
   if (tool.access === "always")
     return !task.readUntrusted &&
+      !task.outsideTrigger &&
       task.grantUntrusted === false &&
       args !== undefined &&
       canAlwaysAllow(tool, connection, args)
       ? "auto"
       : "ask";
-  const knownRead = isKnownRead(tool, connection) || tool.access === "allow";
+  const allowed = tool.access === "allow" && (!task.outsideTrigger || tool.readOnlyHint === true);
+  const knownRead = isKnownRead(tool, connection) || allowed;
   // Any other tool may write. ADR 0012: after untrusted content every write asks; connection
   // writes ask in any case, so for them the rule changes nothing today.
   if (!knownRead && task.readUntrusted) return "ask";

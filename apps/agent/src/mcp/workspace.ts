@@ -258,12 +258,12 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
 }
 
 /** A tool whose annotations don't parse is treated as destructive: it can ask, never run alone. */
-function destructive(annotations: string) {
+function toolHints(annotations: string) {
   try {
-    const hints = toolAnnotations.safeParse(JSON.parse(annotations));
-    return !hints.success || hints.data.destructiveHint === true;
+    const { destructiveHint, readOnlyHint } = toolAnnotations.parse(JSON.parse(annotations));
+    return { destructiveHint: destructiveHint === true, readOnlyHint: readOnlyHint === true };
   } catch {
-    return true;
+    return { destructiveHint: true, readOnlyHint: false };
   }
 }
 
@@ -815,7 +815,7 @@ export class WorkspaceMcp {
         if (!tool) return notice("This server did not advertise that tool.");
         const allowed = action.kind === "allow";
         // An allow means "safe to run unattended", which a destructive tool never is.
-        if (allowed && (!tool.input_schema || destructive(tool.annotations))) {
+        if (allowed && (!tool.input_schema || toolHints(tool.annotations).destructiveHint)) {
           return notice("Carl refuses tools marked destructive or missing a usable input schema.");
         }
         if (action.kind === "ask") this.store.clearToolAccess(row.id, tool.name);
@@ -1116,7 +1116,7 @@ export class WorkspaceMcp {
   ) {
     return {
       name: tool.name,
-      destructiveHint: destructive(tool.annotations),
+      ...toolHints(tool.annotations),
       usableSchema: tool.input_schema !== "",
       access: access.get(tool.name) ?? null,
     };
@@ -1160,6 +1160,7 @@ export class WorkspaceMcp {
       {
         readUntrusted: request.readUntrusted !== false,
         grantUntrusted: request.grantUntrusted !== false,
+        outsideTrigger: request.outsideTrigger,
       },
       request.args,
     );

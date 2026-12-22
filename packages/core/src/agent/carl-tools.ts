@@ -93,7 +93,7 @@ const descriptions: Record<CarlToolName, string> = {
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),
-  create_schedule: `Draft a schedule to confirm. Example: \`${commandUsage.recurringWithEnd}\`. Set model to the requested ID, optionally provider-qualified.`,
+  create_schedule: `Draft to confirm. Example: \`${commandUsage.recurringWithEnd}\` or \`on message "phrase" in <#C1>: task\`. model: requested ID.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
     "Manage schedule by ID. Delete needs approval. set_end_date takes endDate (Jan 31 or null). handover takes a Slack member ID and sends an offer.",

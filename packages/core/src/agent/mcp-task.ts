@@ -141,6 +141,12 @@ export async function runMcpTask(
   const pending = attachments.files;
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const { schedule } = task;
+  // A webhook schedule's test run says what a real run, which has a payload, would do.
+  const outside =
+    saved?.outsideTrigger ??
+    (schedule?.payload !== undefined || Boolean(schedule?.testRun && schedule.noPayload));
+  const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   let grantUntrusted =
     (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
@@ -190,6 +196,7 @@ export async function runMcpTask(
         tool,
         args,
         deadline,
+        ...outsideTrigger,
         ...trust,
         grantUntrusted,
         ...readOnly,
@@ -352,6 +359,7 @@ export async function runMcpTask(
         stepsUsed: progress.stepsUsed,
         calls,
         mcp,
+        ...outsideTrigger,
         grantUntrusted,
       };
       if (await requestApproval(deps.approvals, gate, state)) answer = undefined;

@@ -19,6 +19,11 @@ export const githubScheduleRepo = z
   .string()
   .regex(/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i)
   .refine((repo) => !repo.endsWith("/.") && !repo.endsWith("/.."));
+const slackScheduleRule = z.object({
+  kind: z.literal("slack"),
+  channelId: z.string().regex(/^C[A-Z0-9]+$/),
+  keyword: z.string().trim().min(2).max(80),
+});
 const githubScheduleRule = z.object({
   kind: z.literal("github"),
   repo: githubScheduleRepo,
@@ -35,6 +40,7 @@ export const scheduleRule = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("webhook") }),
   githubScheduleRule,
+  slackScheduleRule,
 ]);
 export type ScheduleRule = z.infer<typeof scheduleRule>;
 
@@ -146,8 +152,8 @@ export function nextFire(
   after: number,
   endAt: number | null = null,
 ): number | undefined {
-  // Webhook and GitHub event schedules have no timer.
-  if (rule.kind === "webhook" || rule.kind === "github") return;
+  // Event schedules have no timer.
+  if (rule.kind === "webhook" || rule.kind === "github" || rule.kind === "slack") return;
   const format = wallFormatter(tz);
   if (rule.kind === "once") {
     const instant = resolveWall(rule.date, rule.time, format);
@@ -172,6 +178,7 @@ const githubEvents = {
 export function describeSchedule(rule: ScheduleRule): string {
   if (rule.kind === "once") return "One time";
   if (rule.kind === "webhook") return "On webhook";
+  if (rule.kind === "slack") return `On Slack message "${rule.keyword}" in #${rule.channelId}`;
   if (rule.kind === "github") {
     const label = rule.label ? ` with label “${rule.label}”` : "";
     return `On GitHub ${githubEvents[rule.event]} in ${rule.repo}${label}`;

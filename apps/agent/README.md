@@ -156,6 +156,12 @@ To filter new issues by label, use `label bug:` or `label bug,` before the task,
 
 Put the model before the colon. If you also filter new issues by label, quote the label, as in `@carl on github issue opened in acme/api label "bug" with claude-opus-5-5: summarize the issue`.
 
+### Slack message triggers
+
+Send `@carl on message "deploy failed" in #alerts: summarize the failed deploy` and reply `confirm`. Pick the channel from Slack's channel picker so the request contains a channel link. Choose a public channel in your workspace and invite Carl first. To choose a model, put `with <model>` before the colon.
+
+The first run waits for a matching top-level message. Matching ignores case and extra whitespace. Messages from bots, thread replies, messages that mention Carl and messages in Slack Connect channels are skipped. Each schedule accepts up to 10 runs per hour, charged to its creator. Carl passes the triggering message as untrusted data, so writes need the creator's approval. That includes connection tools an admin set to `allow`, unless the server marks the tool read-only. Webhook and GitHub runs work the same way.
+
 ## Connect services with MCP
 
 Set `CARL_AGENT_URL` to the agent Worker's public HTTPS origin and add `MCP_TOKEN_ENCRYPTION_KEY` as a Worker secret in the same environment. Generate the dedicated key with `openssl rand -base64 32`. In local development you can set both values in `.dev.vars` and use `http://localhost:8787` or `http://127.0.0.1:8787` as the agent origin. Set `MCP_ALLOW_PRIVATE_HOSTS=true` only when testing against a local or private MCP server.
