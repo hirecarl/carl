@@ -8,6 +8,7 @@ import {
   modelOptionValue,
   planMessage,
   replyPrivately,
+  replySummary,
   runCodeTask,
   runMcpTask,
   runTask,
@@ -64,7 +65,7 @@ import type {
   ScheduleTestReport,
 } from "./schedule-records.js";
 import { meterRun } from "./schedule-report.js";
-import { shortSlackPrompt } from "./slack-text.js";
+import { shortSchedulePrompt, shortSlackPrompt } from "./slack-text.js";
 import { instructionsCommand } from "./instructions-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
@@ -383,11 +384,22 @@ export class ThreadAgent extends Agent<Env> {
               ? { noPayload: rule.kind === "webhook" }
               : {
                   payload: run.payload,
+                  ...(run.trigger === "slack" && { slackPayload: true }),
                   ...(run.trigger === "github" && { githubPayload: true }),
                 }),
           },
         );
-        const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
+        const capturePublicReply = destination.threadTs === null && rule.kind !== "once";
+        const input = {
+          id,
+          ref,
+          memberId: creator,
+          model,
+          maxOutputTokens,
+          prompt,
+          schedule,
+          capturePublicReply,
+        };
         permalink = taskLink(chat, ref, id);
         started = true;
         const result = await this.executeTask({ ...input, text: prompt }, thread, {
@@ -402,23 +414,42 @@ export class ThreadAgent extends Agent<Env> {
           permalink: await permalink(),
         };
         if (result.outcome === "limit") {
-          try {
-            await chat.postMessage(
-              ref,
-              `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`,
-            );
-          } finally {
-            await workspace.finishScheduleRun({
-              ...report,
-              outcome: "limited",
-              limitMessage: result.message,
-            });
-          }
+          const { paused } = await workspace.finishScheduleRun({
+            ...report,
+            outcome: "limited",
+            limitMessage: result.message,
+          });
+          await chat.postMessage(
+            ref,
+            paused
+              ? `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`
+              : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
+          );
         } else {
           // A run waiting for its creator's approval counts as finished.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
           const outcome = result.outcome === "failed" ? "failed" : "done";
-          await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
+          const { state } = await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
+          if (state === "done" && result.outcome === "done") {
+            const summary = replySummary(result.publicReply);
+            if (summary) {
+              try {
+                await chat.updateMessage(
+                  ref,
+                  threadTs,
+                  // The prompt stays, so a follow-up in the thread still has the request.
+                  `${summary}\n\nDetails in the thread. Scheduled task ${scheduleId}: ${shortSchedulePrompt(prompt)}`,
+                  "plain",
+                );
+              } catch {
+                agentLogger().warn("schedule.anchor.update_failed", {
+                  workspaceId,
+                  scheduleId,
+                  taskId: id,
+                });
+              }
+            }
+          }
         }
       } catch (error) {
         const logger = agentLogger();
@@ -430,7 +461,7 @@ export class ThreadAgent extends Agent<Env> {
         }
         let retry = !started && !notInstalled;
         try {
-          const state = await workspace.finishScheduleRun({
+          const { state } = await workspace.finishScheduleRun({
             ...attempt,
             outcome: retry ? "queued" : "failed",
             ...(cost && { cost: cost() }),
@@ -592,7 +623,11 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("workspace.not_installed", fields);
       return;
     }
-    if (job.memberId !== row.requester && !(await wiring.admins.isAdmin(job.memberId))) {
+    if (
+      job.decision !== "always" &&
+      job.memberId !== row.requester &&
+      !(await wiring.admins.isAdmin(job.memberId))
+    ) {
       await wiring.chat.postEphemeral(
         cardRef(row),
         job.memberId,
@@ -601,8 +636,11 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("approval.refused", { ...fields, code: "not_requester_or_admin" });
       return;
     }
-    const approve = job.decision === "approve";
     const now = Date.now();
+    const always = job.decision === "always";
+    const grant = always ? await this.grantAlwaysAllow(row, job, wiring) : undefined;
+    if (always && !grant) return;
+    const approve = job.decision !== "reject";
     const decided = this.approvals.decide(
       row.id,
       approve ? "running" : "rejected",
@@ -631,7 +669,7 @@ export class ThreadAgent extends Agent<Env> {
             link,
             detail: {
               kind: "approval",
-              decision: job.decision,
+              decision: approve ? "approve" : "reject",
               channelId: row.thread.channelId,
               tool: auditToolName(row.call.tool),
             },
@@ -645,6 +683,7 @@ export class ThreadAgent extends Agent<Env> {
     await this.updateCard(decided, wiring, {
       kind: approve ? "approved" : "rejected",
       by: job.memberId,
+      ...(grant === "saved" && { alwaysAllowed: true }),
     });
     try {
       const { state } = decided;
@@ -702,6 +741,48 @@ export class ThreadAgent extends Agent<Env> {
   /** Deletes a task's stored results unless it waits on another approval. */
   private async clearResults(task: ApprovalRow["task_id"]) {
     if (!this.approvals.waitingTasks().includes(task)) await this.results.clear(task);
+  }
+
+  private async grantAlwaysAllow(row: ApprovalRow, job: ApprovalJob, wiring: ThreadWiring) {
+    const call = row.call;
+    if (call.kind !== "mcp") {
+      await wiring.chat.postEphemeral(
+        cardRef(row),
+        job.memberId,
+        "Always allow is only available for eligible connection tools.",
+      );
+      return false;
+    }
+    const outcome = await wiring
+      .workspace()
+      .then((workspace) =>
+        workspace.grantAlwaysAllow({
+          workspaceId: job.workspaceId,
+          actor: { memberId: job.memberId, orgId: wiring.orgId },
+          connectionId: call.connectionId,
+          tool: call.tool,
+          args: call.args,
+          expiresAt: row.expires_at,
+          id: row.id,
+        }),
+      )
+      .catch((error: unknown) => {
+        agentLogger().warn("approval.grant_failed", { approvalId: row.id, code: errorCode(error) });
+        return "failed" as const;
+      });
+    if (outcome === "saved" || outcome === "already_allowed") return outcome;
+    if (outcome === "expired") {
+      await this.expire(row.id);
+      return false;
+    }
+    const messages = {
+      admin_required: "Only a Slack workspace admin or owner can use Always allow.",
+      hidden: "Always allow is hidden in this workspace.",
+      unavailable: "Always allow is unavailable for this tool or connection.",
+      failed: "Carl couldn't confirm that the setting was saved. This request is still pending.",
+    };
+    await wiring.chat.postEphemeral(cardRef(row), job.memberId, messages[outcome]);
+    return false;
   }
 
   private async updateCard(
@@ -766,7 +847,12 @@ export class ThreadAgent extends Agent<Env> {
           ? await this.approvedCall(row, state, wiring)
           : { result: rejectedResult, untrusted: false };
         if (!decision) return { outcome: "failed" };
-        const resumed = { ...state, readUntrusted: state.readUntrusted || decision.untrusted };
+        const resumed = {
+          ...state,
+          readUntrusted: state.readUntrusted || decision.untrusted,
+          // After a rejection, an Always allow grant must not run a reworded version of the call.
+          ...(!approve && { grantUntrusted: true }),
+        };
         return this.whileRunning((signal) => {
           running = signal;
           return this.continueTask(row, resumed, decision.result, wiring, signal);
@@ -868,6 +954,22 @@ export class ThreadAgent extends Agent<Env> {
       call,
       requester: task.memberId,
       value: JSON.stringify({ thread: this.name, id }),
+      ...(call.kind === "mcp" &&
+        (await wiring
+          .workspace()
+          .then((workspace) =>
+            workspace.offerAlwaysAllow({
+              workspaceId: task.ref.workspaceId,
+              actor: { memberId: task.memberId, orgId },
+              connectionId: call.connectionId,
+              tool: call.tool,
+              args: call.args,
+            }),
+          )
+          .catch((error: unknown) => {
+            agentLogger().warn("approval.offer_failed", { approvalId: id, code: errorCode(error) });
+            return false;
+          })) && { offerAlwaysAllow: true }),
     };
     const posted = await chat.postApprovalCard(task.ref, card, direct ? task.memberId : undefined);
     this.approvals.setCard(id, posted.channelId, posted.ts);
@@ -1026,7 +1128,10 @@ export class ThreadAgent extends Agent<Env> {
     const { mcp, orgId, coding } = wiring;
     const { route, scheduleId, modelOverride } = options;
     const reference =
-      coding && !task.schedule?.githubPayload && startsCodingTask(task)
+      coding &&
+      !task.schedule?.githubPayload &&
+      !task.schedule?.slackPayload &&
+      startsCodingTask(task)
         ? parseGitHubReference(task.text)
         : undefined;
     const { ref, memberId, id } = task;

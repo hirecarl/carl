@@ -118,11 +118,19 @@ Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send th
 
 Use `every Monday at 9 with claude-opus-5-5 post a summary` to pick a model for one schedule. Put the model after the time and before any `until` date. Choose an available ID from the workspace's model settings. You can use `anthropic:claude-opus-5-5` to specify the provider. If you want Carl to flag an unavailable ID, write `with model=claude-opus-5-5`. An unmatched `with <id>` stays in the task text. Omit the model to use the workspace default at run time.
 
+Long chat and connection replies open with a short answer. Workspace instructions can set a different format. When a scheduled run starts a new thread and finishes with a public summary, Carl adds it to the channel post. One-off reminders and runs that resume after approval keep their original posts.
+
 To stop a recurring task on a date, use `every weekday at 9am until Jan 31, post a summary`. You can use `YYYY-MM-DD`, `Jan 31`, `January 31`, or `31 Jan`. Month names also work with a year. If you omit the year, Carl uses the next matching date in your Slack time zone. The date must be within two years and allow at least one run. The preview, `schedules`, and `schedule runs <id>` show the date. After its last scheduled run, the task is done and its webhook stops accepting runs.
 
 Use `@carl schedules` to see schedules you created and schedules that post to the current channel. Workspace admins and owners can see all schedules. The creator or a workspace admin or owner can use `@carl schedule run|pause|resume|delete <id>`. Charges count toward the creator's limits. If Carl pauses a schedule for a spending limit, address the limit before resuming. Mention `@carl` when starting a follow-up under a scheduled post in a new thread.
 
 The creator or a workspace admin or owner can also use `@carl schedule <id> until <date>` or `@carl schedule <id> no end date`. A paused schedule still needs `schedule resume <id>`. If the end date leaves no future runs, change or clear it to continue the schedule.
+
+Use `@carl schedule <id> handover @member` to offer a schedule to another member. Carl sends them a DM with the schedule details and an Accept button. The offer expires after seven days. Use `@carl schedule <id> handover cancel` to cancel it. When the recipient accepts, Carl charges new runs to them and revokes any existing webhook URL. They can get a new URL with `@carl schedule webhook <id>`. Paused schedules still need to be resumed.
+
+Carl cannot verify access to private Slack channels with its current permissions. Schedules that post there cannot be handed over.
+
+If Slack confirms that a schedule owner is deactivated, Carl fails the run, pauses active schedules, and DMs up to five other workspace admins. The DM gives the handover command when Carl can verify the destination, or asks admins to recreate or delete the schedule. Finished schedules stay done.
 
 After `confirm`, Carl runs a recurring or webhook schedule once as a test in the same thread. The test run is charged like a normal run. It can use read tools, but Carl refuses tools that change other systems and explains what a real run would do. Carl skips the test for one-off reminders and for coding requests.
 
@@ -147,6 +155,12 @@ Once the [GitHub App webhook](#github-app-setup) is set up, send one of these re
 To filter new issues by label, use `label bug:` or `label bug,` before the task, or wrap the label in double quotes, as in `label "needs triage"`. Issue-labeled requests match the label just added. Reply `confirm` to save the schedule. The first run waits for a matching event. Each schedule accepts up to 10 runs an hour and charges its creator. Carl passes the event as untrusted data, so writes require the creator's approval. If you rename or transfer the repository, recreate the schedule with its new `owner/repo`.
 
 Put the model before the colon. If you also filter new issues by label, quote the label, as in `@carl on github issue opened in acme/api label "bug" with claude-opus-5-5: summarize the issue`.
+
+### Slack message triggers
+
+Send `@carl on message "deploy failed" in #alerts: summarize the failed deploy` and reply `confirm`. Pick the channel from Slack's channel picker so the request contains a channel link. Choose a public channel in your workspace and invite Carl first. To choose a model, put `with <model>` before the colon.
+
+The first run waits for a matching top-level message. Matching ignores case and extra whitespace. Messages from bots, thread replies, messages that mention Carl and messages in Slack Connect channels are skipped. Each schedule accepts up to 10 runs per hour, charged to its creator. Carl passes the triggering message as untrusted data, so writes need the creator's approval. That includes connection tools an admin set to `allow`, unless the server marks the tool read-only. Webhook and GitHub runs work the same way.
 
 ## Connect services with MCP
 
@@ -219,7 +233,9 @@ Save each value as a Worker secret, for example `npx wrangler secret put MCP_GOO
 
 Only one connection per preset fits in a Slack workspace, so a Google preset serves the one member who connected it.
 
-Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id>` and `@Carl enable <id>`. An admin or the owner of a private connection can use `@Carl disconnect <id>`. If authorization expires, a workspace admin or private connection owner can run `@Carl reconnect <id>`. For custom servers, an admin can use `@Carl connection <id> allow <tool>` after verifying that the tool is read-only, or `@Carl connection <id> deny <tool>` to turn it off.
+Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id>` and `@Carl enable <id>`. An admin or the owner of a private connection can use `@Carl disconnect <id>`. If authorization expires, a workspace admin or private connection owner can run `@Carl reconnect <id>`. For custom servers, an admin can use `@Carl connection <id> allow <tool>` after verifying that the tool is read-only, or `@Carl connection <id> deny <tool>` to turn it off. Use `@Carl connection <id> ask <tool>` to clear an override and restore the tool's default policy.
+
+Slack admins can choose **Always allow** on eligible approval cards. Grants mainly apply in DMs and scheduled runs. Carl still asks after reading outside content, including earlier channel messages fetched for a new mention or a recalled fact. Use the `ask` command above to undo the grant.
 
 Full workspace members can ask `@Carl what are my open Linear issues this week?`, `@Carl what's in the Jira release?` or `@Carl use tavily to find recent reports`. For a custom connection, say `use <name>`, as in `@Carl use reports to find the latest summary`. Carl sends answers that use private connections by DM.
 

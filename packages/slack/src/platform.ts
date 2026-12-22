@@ -124,6 +124,123 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     return listSlackAdmins(await this.client(workspaceId), workspaceId);
   }
 
+  private async readUser(workspace: WorkspaceId, member: MemberId) {
+    const client = await this.client(workspace);
+    const { user } = await slackCall(
+      "users.info",
+      () => client.users.info({ user: member }),
+      userRole,
+    );
+    return user;
+  }
+
+  async isFullWorkspaceMember(workspace: WorkspaceId, member: MemberId) {
+    const user = await this.readUser(workspace, member);
+    return (
+      user.id === member &&
+      user.team_id === workspace &&
+      user.deleted === false &&
+      user.is_bot === false &&
+      !outsider(user, workspace)
+    );
+  }
+
+  async isDeactivated(workspace: WorkspaceId, member: MemberId) {
+    try {
+      const user = await this.readUser(workspace, member);
+      return (user.id === undefined || user.id === member) && user.deleted === true;
+    } catch (error) {
+      this.logger.warn("slack.deactivation.lookup_failed", {
+        workspaceId: workspace,
+        slack_code: slackErrorCode(error),
+      });
+      return false;
+    }
+  }
+
+  async canAccessChannel(workspace: WorkspaceId, channel: string, member: MemberId) {
+    const client = await this.client(workspace);
+    // For public channels, a full member of the same workspace can read without joining.
+    // Require explicit confirmation that the channel is public and local to this workspace.
+    const publicChannel = z.object({
+      channel: z.object({
+        id: z.literal(channel),
+        context_team_id: z.literal(workspace),
+        is_channel: z.literal(true),
+        is_private: z.literal(false),
+        is_shared: z.literal(false),
+      }),
+    });
+    const info = await slackCall(
+      "conversations.info",
+      () => client.conversations.info({ channel }),
+      z.object({ channel: z.looseObject({}) }),
+    );
+    if (publicChannel.safeParse(info).success) return true;
+    return this.channelHasMember(client, channel, member);
+  }
+
+  private async channelHasMember(client: SlackAPIClient, channel: string, member: MemberId) {
+    const page = z.object({
+      members: z.array(z.string()),
+      response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
+    });
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const result = await slackCall(
+        "conversations.members",
+        () => client.conversations.members({ channel, limit: 200, ...(cursor && { cursor }) }),
+        page,
+      );
+      if (result.members.includes(member)) return true;
+      cursor = result.response_metadata?.next_cursor;
+      if (!cursor || seen.has(cursor)) return false;
+      seen.add(cursor);
+    } while (cursor);
+    return false;
+  }
+
+  async postHandoverOffer(
+    workspace: WorkspaceId,
+    member: MemberId,
+    details: string,
+    prompt: string,
+    value: string,
+  ) {
+    const client = await this.client(workspace);
+    const channel = await openDm(client, member);
+    await slackCall("chat.postMessage", () =>
+      client.chat.postMessage({
+        channel,
+        text: details,
+        blocks: [
+          { type: "section", text: { type: "mrkdwn", text: details } },
+          { type: "section", text: { type: "plain_text", text: prompt } },
+          {
+            type: "actions",
+            elements: [
+              {
+                type: "button",
+                text: { type: "plain_text", text: "Accept" },
+                action_id: "handover:accept",
+                value,
+              },
+              {
+                type: "button",
+                text: { type: "plain_text", text: "Decline" },
+                action_id: "handover:decline",
+                value,
+              },
+            ],
+          },
+        ],
+        unfurl_links: false,
+        unfurl_media: false,
+      }),
+    );
+  }
+
   async postDirectMessage(workspaceId: WorkspaceId, userId: MemberId, markdown: string) {
     const client = await this.client(workspaceId);
     await postMessage(client, { channelId: await openDm(client, userId) }, markdown);
@@ -276,12 +393,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
    */
   async isOutsider(workspace: WorkspaceId, member: MemberId): Promise<boolean> {
     try {
-      const client = await this.client(workspace);
-      const { user } = await slackCall(
-        "users.info",
-        () => client.users.info({ user: member }),
-        userRole,
-      );
+      const user = await this.readUser(workspace, member);
       return outsider(user, workspace);
     } catch (error) {
       this.logger.warn("slack.outsider.failed", {
@@ -294,12 +406,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
 
   async memberRole(workspace: WorkspaceId, member: MemberId): Promise<MemberRoleLookup> {
     try {
-      const client = await this.client(workspace);
-      const { user } = await slackCall(
-        "users.info",
-        () => client.users.info({ user: member }),
-        userRole,
-      );
+      const user = await this.readUser(workspace, member);
       if (
         outsider(user, workspace) ||
         user.deleted ||
@@ -377,8 +484,8 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     return ts;
   }
 
-  async updateMessage(ref: ThreadRef, ts: string, markdown: string): Promise<void> {
-    await updateMessage(await this.client(ref.workspaceId), ref.channelId, ts, markdown);
+  async updateMessage(ref: ThreadRef, ts: string, text: string, format?: "plain"): Promise<void> {
+    await updateMessage(await this.client(ref.workspaceId), ref.channelId, ts, text, format);
   }
 
   /**

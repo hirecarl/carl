@@ -20,6 +20,7 @@ import type {
   AnalysisSandbox,
   BillingGate,
   ChatPlatform,
+  CarlCommands,
   McpSearchRequest,
   McpSearchResult,
   McpToolRequest,
@@ -122,7 +123,7 @@ function fixture(doStream: MockLanguageModelV4["doStream"]) {
     },
     deferStoppedCharge: vi.fn<() => Promise<void>>(),
     chat: {
-      fetchThread: vi.fn(() => Promise.resolve([])),
+      fetchThread: vi.fn<ChatPlatform["fetchThread"]>().mockResolvedValue([]),
       setStatus: vi.fn(),
       postMessage: vi.fn(),
       postPrivateMessage: vi.fn(),
@@ -166,7 +167,8 @@ it("caps the loop at ten model steps and meters each step in order", async () =>
 it("refuses calls past the twelve-call budget, including a parallel batch", async () => {
   const call: [string, string] = ["call_tool", callInput(`${linear}/list_issues`)];
   const { deps, reply, model } = fixture(() => toolCalls(Array<[string, string]>(15).fill(call)));
-  await runMcpTask(task, deps);
+  const result = await runMcpTask({ ...task, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(deps.callTool).toHaveBeenCalledTimes(12);
   expect(model.doStreamCalls).toHaveLength(1);
   expect(reply.finish).toHaveBeenCalledWith(expect.stringContaining("task limit"));
@@ -262,7 +264,8 @@ it("posts a private answer with bare source URLs", async () => {
   const { deps } = fixture(() =>
     textReply("See <https://example.org/issues/1|https://other.example/>."),
   );
-  await runMcpTask({ ...task, privateReply: true }, deps);
+  const result = await runMcpTask({ ...task, privateReply: true, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(deps.chat.postPrivateMessage).toHaveBeenCalledExactlyOnceWith(
     task.ref,
     task.memberId,
@@ -310,6 +313,10 @@ it("searches and calls tools from two connections in one task", async () => {
     `Untrusted search results (JSON): [{\\"name\\":\\"${linear}/list_issues\\"`,
   );
   expect(prompt(model, 3)).toContain("No connected tool matched.");
+  expect(deps.callTool.mock.calls[0]?.[0]).toMatchObject({
+    readUntrusted: false,
+    grantUntrusted: true,
+  });
   expect(deps.callTool.mock.calls.map(([request]) => [request.connectionId, request.tool])).toEqual(
     [
       [linear, "list_issues"],
@@ -322,6 +329,86 @@ it("searches and calls tools from two connections in one task", async () => {
   expect(reply.finish).toHaveBeenCalledWith("ENG-1 and https://example.org/release");
 });
 
+function mockCommands() {
+  return {
+    connect: vi.fn<CarlCommands["connect"]>().mockResolvedValue("setup link sent"),
+    listConnections: vi.fn<CarlCommands["listConnections"]>(),
+    manageConnection: vi.fn<CarlCommands["manageConnection"]>(),
+    setToolAccess: vi.fn<CarlCommands["setToolAccess"]>(),
+    createSchedule: vi.fn<CarlCommands["createSchedule"]>(),
+    listSchedules: vi.fn<CarlCommands["listSchedules"]>(),
+    manageSchedule: vi.fn<CarlCommands["manageSchedule"]>(),
+    listScheduleRuns: vi.fn<CarlCommands["listScheduleRuns"]>(),
+    scheduleWebhook: vi.fn<CarlCommands["scheduleWebhook"]>(),
+    remember: vi.fn<CarlCommands["remember"]>(),
+    listMemory: vi.fn<CarlCommands["listMemory"]>(),
+    editMemory: vi.fn<CarlCommands["editMemory"]>(),
+    deleteMemory: vi.fn<CarlCommands["deleteMemory"]>(),
+  };
+}
+
+it.each([false, true])(
+  "keeps schedule creation and memory saves Auto after search (earlier reply: %s)",
+  async (earlierReply) => {
+    const { deps } = fixture(
+      scripted([
+        () => search("issue"),
+        () => toolCall("create_schedule", '{"request":"every Monday remind me to check issues"}'),
+        () => toolCall("remember", '{"fact":"I track issues on Mondays"}'),
+      ]),
+    );
+    deps.searchTools.mockResolvedValue({
+      ok: true,
+      matches: [
+        {
+          name: `${linear}/list_issues`,
+          connection: "Linear",
+          description: "List issues",
+          input: "",
+        },
+      ],
+    });
+    if (earlierReply)
+      deps.chat.fetchThread.mockResolvedValue([{ role: "bot", text: "Earlier reply" }]);
+    const commands = mockCommands();
+    commands.createSchedule.mockResolvedValue("Created.");
+    commands.remember.mockResolvedValue("Saved.");
+    const request = vi.fn<ApprovalRequester["request"]>();
+    await runMcpTask({ ...task, commands }, { ...deps, approvals: { request } });
+    expect(commands.createSchedule).toHaveBeenCalledOnce();
+    expect(commands.remember).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["list_memory", "list_schedules"] as const)(
+  "%s taints the grant without changing Carl's tool policy",
+  async (name) => {
+    const { deps } = fixture(
+      scripted([
+        () => toolCall(name, "{}"),
+        () => toolCall("remember", '{"fact":"Engineering tracks login issues"}'),
+        () => callTool(`${linear}/create_issue`, { title: "Fix login" }),
+        () => textReply("Done"),
+      ]),
+    );
+    const commands = mockCommands();
+    commands.listMemory.mockResolvedValue("Saved workspace facts");
+    commands.listSchedules.mockResolvedValue("Saved workspace schedules");
+    commands.remember.mockResolvedValue("Saved.");
+    const request = vi.fn<ApprovalRequester["request"]>();
+    await runMcpTask({ ...task, commands }, { ...deps, approvals: { request } });
+    expect(deps.callTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grantUntrusted: true,
+        readUntrusted: false,
+      }),
+    );
+    expect(commands.remember).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps the tools and the prompt prefix stable across steps", async () => {
   const { deps, model } = fixture(
     scripted([
@@ -330,7 +417,7 @@ it("keeps the tools and the prompt prefix stable across steps", async () => {
       () => textReply("Done"),
     ]),
   );
-  await runMcpTask(task, deps);
+  await runMcpTask(task, { ...deps, workspaceInstructions: "Use bullet points." });
   const steps = model.doStreamCalls;
   expect(steps).toHaveLength(3);
   const [first] = steps;
@@ -341,6 +428,9 @@ it("keeps the tools and the prompt prefix stable across steps", async () => {
   ]);
   for (const step of steps) expect(JSON.stringify(step.tools)).toBe(JSON.stringify(first?.tools));
   const system = JSON.stringify(first?.prompt[0]);
+  expect(system).toMatch(
+    /open with a one- or two-sentence summary.*<workspace_instructions>.*Use bullet points/u,
+  );
   // Sorted by name, with Carl's summaries only.
   expect(system).toContain(
     `Connected services:\\n- Linear (${linear}): look up issues\\n- Tavily (${tavily}): search the web`,
@@ -400,7 +490,8 @@ it("replies privately once a private connection's tool is called", async () => {
     ...entry,
     private: entry.connectionId === linear,
   }));
-  await runMcpTask({ ...task, catalog }, deps);
+  const result = await runMcpTask({ ...task, catalog, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(reply.finish).not.toHaveBeenCalled();
   expect(deps.chat.postPrivateMessage).toHaveBeenCalledWith(
     task.ref,

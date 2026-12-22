@@ -39,6 +39,7 @@ const triggers = {
   manual: "Manual",
   webhook: "Webhook",
   github: "GitHub",
+  slack: "Slack message",
   test: "Test",
 };
 const outcome = {

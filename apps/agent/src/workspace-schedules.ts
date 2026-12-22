@@ -2,10 +2,15 @@ import {
   UpstreamError,
   encodeBase64Url,
   formatScheduleEnd,
+  memberId,
   nextFire,
+  decodeSlackMessage,
+  matchesSlackKeyword,
   parseScheduleEndDate,
+  scheduleWebhookBodyLimit,
 } from "@carl/core";
-import type { Logger, MemberId, ModelSpec, WorkspaceId } from "@carl/core";
+import type { Logger, MemberId, ModelSpec, OrgId, WorkspaceId } from "@carl/core";
+import type { SlackScheduleMessage } from "@carl/slack";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
@@ -19,6 +24,8 @@ import {
   scheduleRecord,
   scheduleTrigger,
   storedDraft,
+  handoverRequest,
+  handoverDecision,
 } from "./schedule-records.js";
 import { errorCode } from "./wiring/config.js";
 import type {
@@ -57,13 +64,24 @@ const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 const draftRow = z.object({ payload: z.string() });
 const startRow = z.object({
   attempts: z.int().positive(),
+  owner: memberId.nullable(),
   anchorTs: z.string().nullable(),
   trigger: scheduleTrigger,
   payload: z.string().nullable(),
 });
 const tableColumn = z.object({ name: z.string() });
 const hashRow = z.object({ webhook_hash: z.string().nullable() });
-const finishedRow = startRow.pick({ trigger: true, anchorTs: true });
+const finishedRow = startRow.pick({ trigger: true, anchorTs: true, owner: true });
+const revisionRow = z.object({ revision: z.number() });
+const offerRow = z.object({
+  offer_id: z.uuid(),
+  sender: memberId,
+  target: memberId,
+  revision: z.number(),
+  expires_at: z.number(),
+  closed: z.number(),
+});
+const offerTtl = 7 * 24 * 60 * 60_000;
 const countRow = z.object({ runs: z.int(), oldest: z.int().nullable() });
 const scheduleRow = z.object({
   id: z.string(),
@@ -131,6 +149,7 @@ type ChangeResult =
   | "forbidden"
   | "paused"
   | "github only"
+  | "slack only"
   | "queued"
   | "pending"
   | "already queued"
@@ -166,7 +185,16 @@ type CreateResult =
   { kind: "elapsed" } | ModelRefusal | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
-  | { kind: "missing" | "forbidden" | "none" | "webhook only" | "github only" | "deleted" }
+  | {
+      kind:
+        | "missing"
+        | "forbidden"
+        | "none"
+        | "webhook only"
+        | "github only"
+        | "slack only"
+        | "deleted";
+    }
   | { kind: "created"; secret: string; rotated: boolean };
 export type WebhookAcceptance =
   { kind: "missing" | "paused" | "accepted" } | { kind: "limited"; retryAfterSeconds: number };
@@ -174,10 +202,17 @@ export type WebhookAcceptance =
 interface ScheduleServices {
   logger: Logger;
   audit: RecordSetting;
+  slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
   modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
+  deactivated(member: MemberId): Promise<boolean>;
+  notifyAdmins(schedule: ScheduleRecord): Promise<void>;
+  canManage(member: MemberId): Promise<boolean>;
+  validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
+  sendOffer(schedule: ScheduleRecord, member: MemberId, id: string): Promise<void>;
+  sendDm(member: MemberId, text: string): Promise<void>;
   notify(
     report: ScheduleFinish,
     schedule: ScheduleRecord,
@@ -248,12 +283,35 @@ export class WorkspaceSchedules {
       webhook_hash TEXT,
       failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
+    sql`CREATE INDEX IF NOT EXISTS schedules_by_slack_channel
+      ON schedules (json_extract(rule, '$.channelId'), created_at)
+      WHERE status = 'active' AND json_extract(rule, '$.kind') = 'slack'`;
     const columns = columnNames(sql`PRAGMA table_info(schedules)`);
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
+    if (!columns.has("revision"))
+      sql`ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`;
+    sql`CREATE TRIGGER IF NOT EXISTS schedule_revision
+      AFTER UPDATE OF creator, end_at, webhook_hash, prompt, rule, tz,
+        model, channel_id, thread_ts, connection_id, org_id ON schedules
+      WHEN OLD.creator IS NOT NEW.creator
+        OR OLD.end_at IS NOT NEW.end_at
+        OR OLD.webhook_hash IS NOT NEW.webhook_hash OR OLD.prompt IS NOT NEW.prompt
+        OR OLD.rule IS NOT NEW.rule OR OLD.tz IS NOT NEW.tz OR OLD.model IS NOT NEW.model
+        OR OLD.channel_id IS NOT NEW.channel_id OR OLD.thread_ts IS NOT NEW.thread_ts
+        OR OLD.connection_id IS NOT NEW.connection_id OR OLD.org_id IS NOT NEW.org_id
+      BEGIN UPDATE schedules SET revision = revision + 1 WHERE id = NEW.id; END`;
+    // Keep past offer IDs tied to their recipients so old Slack buttons can still get a reply.
+    sql`CREATE TABLE IF NOT EXISTS schedule_offers (
+      schedule_id TEXT NOT NULL, offer_id TEXT PRIMARY KEY NOT NULL, sender TEXT NOT NULL,
+      target TEXT NOT NULL, revision INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      closed INTEGER NOT NULL DEFAULT 0
+    )`;
+    sql`CREATE INDEX IF NOT EXISTS schedule_offers_open
+      ON schedule_offers (schedule_id) WHERE closed = 0`;
     if (!columns.has("failure_notified"))
       sql`ALTER TABLE schedules ADD COLUMN failure_notified INTEGER NOT NULL DEFAULT 0`;
     sql`CREATE TABLE IF NOT EXISTS schedule_drafts (
@@ -273,6 +331,9 @@ export class WorkspaceSchedules {
       PRIMARY KEY (schedule_id, occurrence)
     )`;
     const runColumns = columnNames(sql`PRAGMA table_info(schedule_runs)`);
+    if (!runColumns.has("owner")) sql`ALTER TABLE schedule_runs ADD COLUMN owner TEXT`;
+    if (!runColumns.has("failure_reason"))
+      sql`ALTER TABLE schedule_runs ADD COLUMN failure_reason TEXT`;
     if (!runColumns.has("trigger"))
       sql`ALTER TABLE schedule_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'timer'`;
     if (!runColumns.has("payload")) sql`ALTER TABLE schedule_runs ADD COLUMN payload TEXT`;
@@ -284,12 +345,12 @@ export class WorkspaceSchedules {
     storage.transactionSync(() => {
       const legacy =
         sql`SELECT name FROM sqlite_schema
-        WHERE name = 'schedule_history' AND instr(sql, 'github') = 0`.length > 0;
+        WHERE name = 'schedule_history' AND instr(sql, '''slack''') = 0`.length > 0;
       if (legacy) sql`ALTER TABLE schedule_history RENAME TO schedule_history_legacy`;
       sql`CREATE TABLE IF NOT EXISTS schedule_history (
         schedule_id TEXT NOT NULL,
         occurrence INTEGER NOT NULL,
-        trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'github', 'test')),
+        trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'github', 'slack', 'test')),
         outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
         cost_micro_usd INTEGER NOT NULL,
         permalink TEXT,
@@ -328,9 +389,10 @@ export class WorkspaceSchedules {
 
   saveDraft(owner: DraftOwner, draft: DraftSchedule) {
     return this.inDraftOrder(owner, async () => {
+      const channelRefusal = await this.slackChannelRefusal(owner, draft);
       const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
       return this.serialize(() => {
-        const refusal = checkModel?.();
+        const refusal = channelRefusal ?? checkModel?.();
         if (refusal) {
           this.dropDraft(owner);
           return refusal;
@@ -340,6 +402,14 @@ export class WorkspaceSchedules {
         ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
       });
     });
+  }
+
+  private async slackChannelRefusal(owner: DraftOwner, draft: DraftSchedule) {
+    if (draft.rule.kind !== "slack") return;
+    const error = this.services.slackChannelError
+      ? await this.services.slackChannelError(owner, draft.rule.channelId)
+      : "Carl couldn't verify that Slack channel.";
+    if (error) return { kind: "model_refused", error } satisfies ModelRefusal;
   }
 
   private async prepareModelCheck(memberId: MemberId, model: ModelSpec | null) {
@@ -381,6 +451,8 @@ export class WorkspaceSchedules {
     return this.inDraftOrder<ConfirmResult>(owner, async () => {
       const current = this.readDraft(owner);
       if (!current) return { kind: "missing" };
+      const channelRefusal = await this.slackChannelRefusal(owner, current);
+      if (channelRefusal) return channelRefusal;
       const checkModel = await this.prepareModelCheck(owner.memberId, current.model);
       return this.serialize(async () => {
         const draft = this.readDraft(owner);
@@ -390,7 +462,12 @@ export class WorkspaceSchedules {
         const now = Date.now();
         const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
         const next = nextFire(draft.rule, draft.tz, now, draft.endAt) ?? null;
-        if (next === null && !webhook && draft.rule.kind !== "github") {
+        if (
+          next === null &&
+          !webhook &&
+          draft.rule.kind !== "github" &&
+          draft.rule.kind !== "slack"
+        ) {
           this.dropDraft(owner);
           return { kind: "elapsed" };
         }
@@ -492,7 +569,11 @@ export class WorkspaceSchedules {
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
-    if (schedule.rule.kind === "webhook" || schedule.rule.kind === "github") {
+    if (
+      schedule.rule.kind === "webhook" ||
+      schedule.rule.kind === "github" ||
+      schedule.rule.kind === "slack"
+    ) {
       this.updateTimer(schedule, "active", null, null);
       return "active";
     }
@@ -529,6 +610,158 @@ export class WorkspaceSchedules {
     return schedule;
   }
 
+  private revision(id: string) {
+    return revisionRow.parse(this.sql`SELECT revision FROM schedules WHERE id = ${id}`[0]).revision;
+  }
+
+  async offerHandover(raw: z.input<typeof handoverRequest>) {
+    const { scheduleId: id, memberId: sender, orgId, target } = handoverRequest.parse(raw);
+    const missing = "I couldn't find that schedule.";
+    const schedule = this.get(id);
+    if (!schedule || schedule.status === "deleted" || schedule.orgId !== (orgId ?? null))
+      return missing;
+    const revision = this.revision(id);
+    const isAdmin = sender !== schedule.creator && (await this.services.canManage(sender));
+    if (sender !== schedule.creator && !isAdmin)
+      return "Only the schedule creator or a workspace admin can offer or cancel a handover.";
+    if (target === null) {
+      return this.serialize(() => {
+        const current = this.get(id);
+        if (!current || current.status === "deleted" || current.orgId !== (orgId ?? null))
+          return missing;
+        if (current.creator !== sender && !isAdmin)
+          return "Only the schedule creator or a workspace admin can offer or cancel a handover.";
+        this.dropOffer(id);
+        this.services.audit(orgId, sender, { kind: "schedule", action: "handover_cancelled", id });
+        return "Handover offer cancelled.";
+      });
+    }
+    if (schedule.status === "done") return "This schedule has finished.";
+    if (target === schedule.creator) return "That member already owns this schedule.";
+    const error = await this.services.validateRecipient(schedule, target);
+    if (error) return error;
+    const refusal = (await this.prepareModelCheck(target, schedule.model))?.();
+    if (refusal) return refusal.error;
+    const offerId = crypto.randomUUID();
+    // The recipient can click while Slack is still returning the DM response.
+    const stored = await this.serialize(() => {
+      const current = this.get(id);
+      if (
+        !current ||
+        current.status === "done" ||
+        current.status === "deleted" ||
+        this.revision(id) !== revision
+      )
+        return false;
+      this.storage.transactionSync(() => {
+        this.dropOffer(id);
+        this
+          .sql`INSERT INTO schedule_offers (schedule_id, offer_id, sender, target, revision, expires_at)
+          VALUES (${id}, ${offerId}, ${sender}, ${target}, ${revision}, ${Date.now() + offerTtl})`;
+      });
+      return true;
+    });
+    if (!stored) return "The schedule changed. Send a new offer.";
+    try {
+      await this.services.sendOffer(schedule, target, offerId);
+    } catch (error) {
+      await this.serialize(() => {
+        this.sql`UPDATE schedule_offers SET closed = 1 WHERE offer_id = ${offerId}`;
+      });
+      this.services.logger.warn("schedule.handover.dm_failed", { code: errorCode(error) });
+      return "I couldn't send the handover offer by DM.";
+    }
+    this.services.audit(orgId, sender, { kind: "schedule", action: "handover_offered", id });
+    return "I sent the handover offer by DM.";
+  }
+
+  private dropOffer(id: string) {
+    this.sql`UPDATE schedule_offers SET closed = 1 WHERE schedule_id = ${id} AND closed = 0`;
+  }
+
+  async decideHandover(raw: z.input<typeof handoverDecision>) {
+    const { scheduleId: id, offerId, memberId: target, decision } = handoverDecision.parse(raw);
+    const readOffer = () => {
+      const row = this.sql`SELECT * FROM schedule_offers
+        WHERE schedule_id = ${id} AND offer_id = ${offerId} AND target = ${target}`[0];
+      return row ? offerRow.parse(row) : undefined;
+    };
+    const check = (offer: z.infer<typeof offerRow>, schedule: ScheduleRecord | undefined) => {
+      if (offer.closed || offer.expires_at <= Date.now())
+        return "This offer is no longer open. Ask for a new offer.";
+      if (!schedule || schedule.status === "deleted" || schedule.status === "done")
+        return "The schedule is no longer available.";
+      if (decision === "accept" && this.revision(id) !== offer.revision)
+        return "The schedule changed. Ask for a new offer.";
+    };
+    const initialOffer = readOffer();
+    if (!initialOffer) return;
+    const initialSchedule = this.get(id);
+    const initialError = check(initialOffer, initialSchedule);
+    if (initialError) return this.notify(target, initialError);
+    let validationError: string | undefined;
+    if (decision === "accept" && initialSchedule) {
+      validationError = await this.services.validateRecipient(initialSchedule, target);
+      validationError ??= (await this.prepareModelCheck(target, initialSchedule.model))?.()?.error;
+    }
+    const result = await this.serialize(() => {
+      const offer = readOffer();
+      if (!offer) return;
+      const schedule = this.get(id);
+      const error = check(offer, schedule) ?? validationError;
+      if (error) return { text: error };
+      if (!schedule) return;
+      this.storage.transactionSync(() => {
+        if (decision === "accept") {
+          this.sql`UPDATE schedule_runs SET owner = ${schedule.creator}
+            WHERE schedule_id = ${id} AND owner IS NULL`;
+          this.sql`UPDATE schedules SET creator = ${target}, webhook_hash = NULL,
+            failure_notified = 0,
+            updated_at = ${Date.now()} WHERE id = ${id}`;
+        }
+        this.dropOffer(id);
+      });
+      if (decision === "accept") this.pendingFailureNotices.delete(id);
+      this.services.audit(schedule.orgId ?? undefined, target, {
+        kind: "schedule",
+        action: decision === "accept" ? "handover_accepted" : "handover_declined",
+        id,
+      });
+      return {
+        schedule,
+        sender: offer.sender,
+        text:
+          decision === "accept"
+            ? `You now own schedule ${id}. Carl charges new runs to you.${
+                schedule.webhook
+                  ? ` The old webhook URL has been revoked. Use \`schedule webhook ${id}\` to get a new one.`
+                  : ""
+              }`
+            : `You declined the handover of schedule ${id}.`,
+      };
+    });
+    if (!result) return;
+    await this.notify(target, result.text);
+    if (result.schedule && result.sender) {
+      const recipients = new Set([result.schedule.creator, result.sender]);
+      recipients.delete(target);
+      for (const recipient of recipients) {
+        await this.notify(
+          recipient,
+          `The handover of schedule ${id} was ${decision === "accept" ? "accepted" : "declined"}.`,
+        );
+      }
+    }
+  }
+
+  private async notify(member: MemberId, text: string) {
+    try {
+      await this.services.sendDm(member, text);
+    } catch (error) {
+      this.services.logger.warn("schedule.handover.notice_failed", { code: errorCode(error) });
+    }
+  }
+
   change(change: ScheduleChange): Promise<ChangeResult> {
     return this.serialize(async () => {
       const schedule = this.changeable(change);
@@ -537,6 +770,7 @@ export class WorkspaceSchedules {
         case "run": {
           if (schedule.status === "paused") return "paused";
           if (schedule.rule.kind === "github") return "github only";
+          if (schedule.rule.kind === "slack") return "slack only";
           // Computed fire times are whole seconds. Offset manual keys by one millisecond.
           const occurrence = Math.floor(Date.now() / 60_000) * 60_000 + 1;
           if (!this.insertRun(schedule.id, occurrence, "manual")) return "already queued";
@@ -600,6 +834,7 @@ export class WorkspaceSchedules {
       const schedule = this.changeable(change);
       if (typeof schedule === "string") return { kind: schedule };
       if (schedule.rule.kind === "github") return { kind: "github only" };
+      if (schedule.rule.kind === "slack") return { kind: "slack only" };
       if (change.action === "delete") {
         if (!schedule.webhook) return { kind: "none" };
         // Without its webhook, a webhook-only schedule could never run.
@@ -685,7 +920,68 @@ export class WorkspaceSchedules {
     });
   }
 
-  private hasGitHubDelivery(scheduleId: string, deliveryId: string | undefined) {
+  acceptSlack(
+    event: SlackScheduleMessage,
+    resolveInstall: () => Promise<
+      { orgId?: OrgId; installedAt?: number; botUserId: MemberId; url?: string } | undefined
+    >,
+  ) {
+    return this.serialize(async () => {
+      const { channelId, ts, user, eventId } = event;
+      const sentAt = Number(ts) * 1_000;
+      const rows = this.sql`SELECT * FROM schedules WHERE status = 'active'
+        AND json_extract(rule, '$.kind') = 'slack'
+        AND json_extract(rule, '$.channelId') = ${channelId} AND created_at <= ${sentAt}`;
+      if (!rows.length) return;
+      const text = decodeSlackMessage(event.text);
+      const matches = rows
+        .map(decode)
+        .filter(({ rule }) => rule.kind === "slack" && matchesSlackKeyword(text, rule.keyword));
+      if (!matches.length) return;
+      const install = await resolveInstall();
+      if (
+        !install ||
+        sentAt < (install.installedAt ?? 0) ||
+        install.botUserId === user ||
+        event.text.includes(`<@${install.botUserId}>`) ||
+        event.text.includes(`<@${install.botUserId}|`)
+      )
+        return;
+      const permalink =
+        install.url && new URL(`/archives/${channelId}/p${ts.replace(".", "")}`, install.url).href;
+      const data = { text: text.trim().slice(0, 4_000), authorId: user, channelId, ts, permalink };
+      let payload = JSON.stringify(data);
+      if (payload.length > scheduleWebhookBodyLimit) {
+        const budget = scheduleWebhookBodyLimit - JSON.stringify({ ...data, text: "" }).length;
+        payload = JSON.stringify({ ...data, text: data.text.slice(0, Math.floor(budget / 6)) });
+      }
+      let failed = false;
+      for (const { id, orgId } of matches) {
+        if (orgId !== (install.orgId ?? null)) continue;
+        try {
+          const result = await this.enqueueEvent(id, "slack", payload, `slack:${channelId}:${ts}`);
+          if (result.kind === "limited")
+            this.services.logger.info("schedule.slack.limited", {
+              workspaceId: this.workspaceId,
+              scheduleId: id,
+              eventId,
+            });
+        } catch (error) {
+          failed = true;
+          this.services.logger.warn("schedule.slack.dispatch_failed", {
+            workspaceId: this.workspaceId,
+            scheduleId: id,
+            eventId,
+            code: errorCode(error),
+          });
+        }
+      }
+      if (failed) return "retry";
+    });
+  }
+
+  // The legacy column also holds namespaced Slack message IDs.
+  private hasEventDelivery(scheduleId: string, deliveryId: string | undefined) {
     return (
       deliveryId !== undefined &&
       this.sql`SELECT 1 FROM schedule_runs
@@ -695,11 +991,11 @@ export class WorkspaceSchedules {
 
   private async enqueueEvent(
     scheduleId: string,
-    trigger: "github" | "webhook",
+    trigger: "github" | "webhook" | "slack",
     payload: string,
     deliveryId?: string,
   ): Promise<WebhookAcceptance> {
-    if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+    if (this.hasEventDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
     const now = Date.now();
     const { runs, oldest } = countRow.parse(
       this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
@@ -712,7 +1008,7 @@ export class WorkspaceSchedules {
     }
     let occurrence = eventOccurrence(now);
     while (!this.insertRun(scheduleId, occurrence, trigger, payload, deliveryId)) {
-      if (this.hasGitHubDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
+      if (this.hasEventDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
       occurrence = eventOccurrence(occurrence + 1);
     }
     // A failed send leaves the run queued; the hourly cleanup sends it again.
@@ -753,8 +1049,9 @@ export class WorkspaceSchedules {
   ) {
     return (
       this.sql`INSERT INTO schedule_runs
-        (schedule_id, occurrence, state, attempts, updated_at, trigger, payload, github_delivery)
-      VALUES (${id}, ${occurrence}, 'queued', 0, ${Date.now()}, ${trigger}, ${payload ?? null}, ${deliveryId ?? null})
+        (schedule_id, occurrence, state, attempts, updated_at, trigger, payload, github_delivery, owner)
+      SELECT ${id}, ${occurrence}, 'queued', 0, ${Date.now()}, ${trigger}, ${payload ?? null},
+        ${deliveryId ?? null}, creator FROM schedules WHERE id = ${id}
       ON CONFLICT DO NOTHING
       RETURNING schedule_id`.length > 0
     );
@@ -773,7 +1070,48 @@ export class WorkspaceSchedules {
     }
   }
 
-  start({ scheduleId, occurrence }: ScheduleOccurrence): StartResult {
+  async start(run: ScheduleOccurrence): Promise<StartResult> {
+    const started = this.claim(run);
+    if (started.kind === "skip" || !(await this.services.deactivated(started.schedule.creator)))
+      return started;
+    const { scheduleId, occurrence } = run;
+    const { attempt, trigger } = started;
+    const notice = await this.serialize(async () => {
+      const schedule = this.get(scheduleId);
+      const changed = this.storage.transactionSync(() => {
+        const [failed] = this
+          .sql`UPDATE schedule_runs SET state = 'failed', updated_at = ${Date.now()},
+          payload = NULL, failure_reason = 'The schedule owner is deactivated in Slack.'
+          WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
+            AND state = 'running' AND attempts = ${attempt} RETURNING schedule_id`;
+        if (!failed) return;
+        this.recordHistory({ ...run, outcome: "failed" }, trigger);
+        if (
+          schedule?.creator !== started.schedule.creator ||
+          schedule.status === "deleted" ||
+          schedule.status === "paused"
+        )
+          return;
+        if (schedule.status === "active") this.updateTimer(schedule, "paused", null, null);
+        return schedule.status === "active" ? { ...schedule, status: "paused" as const } : schedule;
+      });
+      if (changed && schedule?.status === "active" && schedule.timerId) {
+        try {
+          await this.services.cancel(schedule.timerId);
+        } catch (error) {
+          this.services.logger.warn("schedule.deactivation.cancel_failed", {
+            code: errorCode(error),
+          });
+        }
+      }
+      return changed;
+    });
+    this.services.logger.info("schedule.owner_deactivated", { scheduleId, occurrence, attempt });
+    if (notice) await this.services.notifyAdmins(notice);
+    return { kind: "skip" };
+  }
+
+  private claim({ scheduleId, occurrence }: ScheduleOccurrence): StartResult {
     const schedule = this.get(scheduleId);
     if (!schedule || schedule.status === "deleted" || schedule.status === "paused")
       return { kind: "skip" };
@@ -782,11 +1120,19 @@ export class WorkspaceSchedules {
       attempts = attempts + 1, updated_at = ${now}
       WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence} AND attempts < ${maxRunAttempts}
         AND (state = 'queued' OR (state = 'running' AND updated_at <= ${now - staleRunMs}))
-      RETURNING attempts, anchor_ts AS anchorTs, trigger, payload`;
+      RETURNING attempts, anchor_ts AS anchorTs, trigger, payload, owner`;
     const row = rows[0];
     if (!row) return { kind: "skip" };
-    const { attempts, anchorTs, trigger, payload } = startRow.parse(row);
-    return { kind: "run", schedule, attempt: attempts, anchorTs, trigger, payload };
+    const { attempts, anchorTs, trigger, payload, owner } = startRow.parse(row);
+    const creator = owner ?? schedule.creator;
+    return {
+      kind: "run",
+      schedule: { ...schedule, creator },
+      attempt: attempts,
+      anchorTs,
+      trigger,
+      payload,
+    };
   }
 
   recordAnchor({ scheduleId, occurrence, attempt, anchorTs }: ScheduleAnchor) {
@@ -802,29 +1148,32 @@ export class WorkspaceSchedules {
   async finish(request: ScheduleFinish) {
     const { scheduleId, occurrence, attempt, outcome, pause } = request;
     const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
-    const notice = await this.serialize(async () => {
+    const finished = await this.serialize(async () => {
       const finished = this.storage.transactionSync(() => {
         const [row] = this
           .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
             payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
           WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
             AND state = 'running' AND attempts = ${attempt}
-          RETURNING trigger, anchor_ts AS anchorTs`;
+          RETURNING trigger, anchor_ts AS anchorTs, owner`;
         if (!row || state === "queued") return;
-        const { trigger, anchorTs } = finishedRow.parse(row);
+        const { trigger, anchorTs, owner } = finishedRow.parse(row);
         const result = request.waiting && state === "done" ? "waiting" : state;
         this.recordHistory({ ...request, outcome: result }, trigger);
-        if (state === "done") {
+        const schedule = this.get(scheduleId);
+        // After a handover, an old run's outcome belongs to its owner, not to the schedule.
+        const current = schedule === undefined || (owner ?? schedule.creator) === schedule.creator;
+        if (state === "done" && current) {
           this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
           this.pendingFailureNotices.delete(scheduleId);
         }
         const failed = result === "failed" || result === "limited";
         const shouldPause = outcome === "limited" || pause !== undefined;
         if (!failed && !shouldPause) return;
-        const schedule = this.get(scheduleId);
         if (!schedule || schedule.status === "deleted") return;
         const paused =
           shouldPause &&
+          current &&
           schedule.status !== "paused" &&
           !(
             schedule.status === "done" &&
@@ -835,13 +1184,20 @@ export class WorkspaceSchedules {
         const notify =
           (paused || failed) &&
           pause !== "not_installed" &&
-          this.sql`UPDATE schedules SET failure_notified = 1
-            WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
-            RETURNING id`.length > 0;
-        return { schedule, paused, anchorTs, notify };
+          (!current ||
+            this.sql`UPDATE schedules SET failure_notified = 1
+              WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
+              RETURNING id`.length > 0);
+        return {
+          schedule: { ...schedule, creator: owner ?? schedule.creator },
+          paused,
+          anchorTs,
+          notify,
+          current,
+        };
       });
       if (!finished) return;
-      if (finished.notify) {
+      if (finished.notify && finished.current) {
         if (finished.paused) this.pendingFailureNotices.delete(scheduleId);
         else this.pendingFailureNotices.set(scheduleId, occurrence);
       }
@@ -852,9 +1208,10 @@ export class WorkspaceSchedules {
           this.services.logger.warn("schedule.pause.cancel.failed", { code: errorCode(error) });
         }
       }
-      if (finished.notify) return finished;
+      return finished;
     });
-    if (notice) {
+    if (finished?.notify) {
+      const notice = finished;
       try {
         await this.services.notify(request, notice.schedule, notice.paused, notice.anchorTs);
       } catch (error) {
@@ -867,7 +1224,7 @@ export class WorkspaceSchedules {
           this.pendingFailureNotices.delete(scheduleId);
       }
     }
-    return state;
+    return { state, paused: finished?.paused ?? false };
   }
 
   /** Adds one finished run to its schedule's history and keeps only the latest rows. */
@@ -890,10 +1247,14 @@ export class WorkspaceSchedules {
   }
 
   recentRuns(scheduleId: string) {
-    return this.sql`SELECT occurrence, trigger, outcome, cost_micro_usd AS cost, permalink
-      FROM schedule_history WHERE schedule_id = ${scheduleId}
-      ORDER BY finished_at DESC, rowid DESC LIMIT ${showHistory}`.map((row) =>
-      scheduleHistoryRow.parse(row),
+    return this
+      .sql`SELECT h.occurrence, h.trigger, h.outcome, h.cost_micro_usd AS cost, h.permalink,
+        r.failure_reason AS reason
+      FROM schedule_history h LEFT JOIN schedule_runs r
+        ON h.schedule_id = r.schedule_id AND h.occurrence = r.occurrence AND h.trigger = r.trigger
+      WHERE h.schedule_id = ${scheduleId}
+      ORDER BY h.finished_at DESC, h.rowid DESC LIMIT ${showHistory}`.map((row) =>
+      scheduleHistoryRow.parse(row.reason === null ? { ...row, reason: undefined } : row),
     );
   }
 

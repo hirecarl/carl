@@ -111,34 +111,32 @@ ingress.post("/slack/events", async (context) => {
   }
   const observation =
     config.CARL_CHANNEL_LEARNING && "observation" in event ? event.observation : undefined;
-  const source = event.kind === "message" ? event.message : observation;
+  const scheduleMessage = "scheduleMessage" in event ? event.scheduleMessage : undefined;
+  const source = event.kind === "message" ? event.message : (observation ?? scheduleMessage);
   if (source) {
     const retryNum = readSlackRetry(context.req.raw.headers).number;
     const { eventId, workspaceId } = source;
     try {
-      const allowed =
-        observation &&
-        (config.CARL_MODE === "selfhost" ||
-          (await withinAckBudget(
-            () => modeServices(context.env, config).learningAllowed(workspaceId),
-            startedAt,
-          )));
-      const message =
-        event.kind === "message"
-          ? queueJob.parse({ kind: "message", eventId, retryNum, message: event.message })
-          : undefined;
-      const knowledge = allowed
-        ? queueJob.parse({ kind: "knowledge", ...observation, retryNum })
-        : undefined;
-      // Hosted coding jobs run for minutes, so they get their own queue and consumers.
-      const coding =
-        event.kind === "message" && isCodingMessage(event.message)
-          ? context.env.CARL_CODING_JOBS
-          : undefined;
       const queue = context.env.CARL_JOBS;
-      const jobs = [...(message && !coding ? [message] : []), ...(knowledge ? [knowledge] : [])];
-      if (!message && !knowledge) return context.text("OK");
-      await withinAckBudget(async () => {
+      const enqueueRepliesAndKnowledge = async () => {
+        const allowed =
+          observation &&
+          (config.CARL_MODE === "selfhost" ||
+            (await modeServices(context.env, config).learningAllowed(workspaceId)));
+        const message =
+          event.kind === "message"
+            ? queueJob.parse({ kind: "message", eventId, retryNum, message: event.message })
+            : undefined;
+        const knowledge = allowed
+          ? queueJob.parse({ kind: "knowledge", ...observation, retryNum })
+          : undefined;
+        if (!message && !knowledge) return false;
+        // Hosted coding jobs run for minutes, so they get their own queue and consumers.
+        const coding =
+          event.kind === "message" && isCodingMessage(event.message)
+            ? context.env.CARL_CODING_JOBS
+            : undefined;
+        const jobs = [...(message && !coding ? [message] : []), ...(knowledge ? [knowledge] : [])];
         const [job] = jobs;
         await Promise.all([
           coding && message ? coding.send(message) : undefined,
@@ -146,7 +144,24 @@ ingress.post("/slack/events", async (context) => {
             ? queue.sendBatch(jobs.map((body) => ({ body })))
             : job && queue.send(job),
         ]);
-      }, startedAt);
+        return true;
+      };
+      const [accepted] = await withinAckBudget(
+        () =>
+          Promise.all([
+            enqueueRepliesAndKnowledge(),
+            scheduleMessage &&
+              queue.send(queueJob.parse({ kind: "slack_schedule", ...scheduleMessage })),
+          ]),
+        startedAt,
+      );
+      if (accepted)
+        logger.info("slack.event.accepted", {
+          eventId,
+          workspaceId,
+          retryNum,
+          ack_ms: Date.now() - startedAt,
+        });
     } catch (error) {
       logger.error("slack.event.enqueue_failed", {
         eventId,
@@ -156,12 +171,6 @@ ingress.post("/slack/events", async (context) => {
       });
       return context.text("Carl is temporarily unavailable", 503);
     }
-    logger.info("slack.event.accepted", {
-      eventId,
-      workspaceId,
-      retryNum,
-      ack_ms: Date.now() - startedAt,
-    });
   }
   return context.text("OK");
 });

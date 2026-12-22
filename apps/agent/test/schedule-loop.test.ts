@@ -1,5 +1,6 @@
 import { D1LedgerRepository } from "@carl/billing";
 import {
+  createLogger,
   estimateScheduledInput,
   formatUsd,
   memberId,
@@ -29,12 +30,23 @@ import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
+
 import worker from "../src/index.js";
-import { messageJob, scheduleJob, scheduleThreadName, threadAgentName } from "../src/job.js";
+import {
+  handoverJob,
+  messageJob,
+  queueJob,
+  scheduleJob,
+  scheduleThreadName,
+  threadAgentName,
+} from "../src/job.js";
 import type { MessageJob, ScheduleJob } from "../src/job.js";
 import type { ScheduleOccurrence } from "../src/schedule-records.js";
+import { handoverDetails } from "../src/schedule-handover-card.js";
 import { wireThread } from "../src/wiring/thread.js";
 import { WorkspaceLedger } from "../src/workspace-ledger.js";
+import { WorkspaceSchedules } from "../src/workspace-schedules.js";
 
 const network = setupNetwork();
 const slackCalls: { method: string; body: FormData }[] = [];
@@ -52,6 +64,13 @@ const haiku = { provider: "anthropic", id: "claude-haiku-5-5" } as const;
 let installations: D1SlackInstallations;
 let eventNumber = 0;
 let adminEnabled = true;
+let memberTeam = "";
+let restrictGuest = false;
+let invalidRecipient: "bot" | "deactivated" | "foreign" | undefined;
+let deactivatedOwner = false;
+let failMemberLookup = false;
+let failOfferDm = false;
+let recipientInChannel = true;
 /** The workspace self-host Slack's auth.test reports, for webhook installation checks. */
 let botTeam = "T_none";
 
@@ -70,6 +89,12 @@ beforeAll(async () => {
 beforeEach(() => {
   slackCalls.length = 0;
   adminEnabled = true;
+  restrictGuest = false;
+  invalidRecipient = undefined;
+  deactivatedOwner = false;
+  failMemberLookup = false;
+  failOfferDm = false;
+  recipientInChannel = true;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const { method } = params;
@@ -85,19 +110,48 @@ beforeEach(() => {
       slackCalls.push({ method, body });
       if (method === "users.info") {
         const user = body.get("user");
+        if (failMemberLookup && user === creator)
+          return HttpResponse.json({ ok: false, error: "user_not_found" });
         return HttpResponse.json({
           ok: true,
           user: {
+            id: user,
+            ...(memberTeam.startsWith("T_schedule_handover") && {
+              team_id: user === admin && invalidRecipient === "foreign" ? "T_OTHER" : memberTeam,
+            }),
+            deleted:
+              (user === creator && deactivatedOwner) ||
+              (user === admin && invalidRecipient === "deactivated"),
+            is_bot: user === admin && invalidRecipient === "bot",
+            is_restricted: restrictGuest && user === guest,
             tz: user === creator ? "Europe/London" : "Invalid/Zone",
             is_admin: user === admin && adminEnabled,
             is_owner: user === owner,
           },
         });
       }
+      if (method === "conversations.info")
+        return HttpResponse.json({ ok: true, channel: { id: body.get("channel") } });
+      if (method === "conversations.members")
+        return HttpResponse.json({ ok: true, members: recipientInChannel ? [admin, owner] : [] });
+      if (method === "users.list" && deactivatedOwner)
+        return HttpResponse.json({
+          ok: true,
+          members: [{ id: admin, is_admin: true, team_id: memberTeam }],
+        });
+      if (method === "chat.postMessage" && failOfferDm && body.has("blocks"))
+        return HttpResponse.json({ ok: false, error: "channel_not_found" });
       if (method === "chat.postMessage" || method === "chat.startStream") {
         return HttpResponse.json({ ok: true, ts: anchor });
       }
-      if (method === "assistant.threads.setStatus" || method === "chat.stopStream") {
+      if (
+        [
+          "assistant.threads.setStatus",
+          "chat.stopStream",
+          "chat.update",
+          "chat.appendStream",
+        ].includes(method)
+      ) {
         return HttpResponse.json({ ok: true });
       }
       if (method === "conversations.replies" || method === "conversations.history") {
@@ -130,6 +184,7 @@ function queueStub() {
 
 async function fixture(name: string, funded = true) {
   const team = workspaceId.parse(`T_schedule_${name}`);
+  memberTeam = team;
   const org = env.DB ? orgId.parse(`schedule-${name}`) : undefined;
   if (env.DB && org) {
     await env.DB.prepare("INSERT INTO orgs (id, created_at) VALUES (?, 0)").bind(org).run();
@@ -200,7 +255,7 @@ function readTimer(f: Fixture, id: string) {
 }
 
 async function deliver(
-  body: MessageJob | Omit<MessageJob, "kind"> | ScheduleJob,
+  body: ReturnType<typeof queueJob.parse> | Omit<MessageJob, "kind">,
   id: string,
   attempts = 1,
 ) {
@@ -220,22 +275,8 @@ interface SlackPost {
   legacy?: boolean;
 }
 
-async function post(team: WorkspaceId, options: SlackPost) {
-  const { text, user = creator, thread, dm, mention = !dm, ts, legacy } = options;
-  const eventId = `Ev_schedule_${String(++eventNumber)}`;
-  const body = JSON.stringify({
-    ...slackMention,
-    team_id: team,
-    event_id: eventId,
-    event: {
-      type: mention ? "app_mention" : "message",
-      user,
-      channel: dm ? "D_SCHEDULE" : channel,
-      ts: ts ?? `1700000000.${String(eventNumber + 100).padStart(6, "0")}`,
-      ...(thread && { thread_ts: thread }),
-      text: mention ? `<@U_CARL> ${text}` : text,
-    },
-  });
+async function slackIngress(payload: object, learning?: boolean) {
+  const body = JSON.stringify(payload);
   const headers = await signSlackRequest(
     body,
     env.SLACK_SIGNING_SECRET,
@@ -244,11 +285,35 @@ async function post(team: WorkspaceId, options: SlackPost) {
   const queue = queueStub();
   const response = await worker.fetch(
     new Request("https://carl.example.test/slack/events", { method: "POST", headers, body }),
-    { ...env, CARL_JOBS: queue },
+    {
+      ...env,
+      CARL_JOBS: queue,
+      ...(learning !== undefined && { CARL_CHANNEL_LEARNING: learning }),
+    },
     createExecutionContext(),
   );
   expect(response.status).toBe(200);
-  const job = messageJob.parse(queue.send.mock.calls[0]?.[0]);
+  return queue.send.mock.calls[0]?.[0];
+}
+
+async function post(team: WorkspaceId, options: SlackPost) {
+  const { text, user = creator, thread, dm, mention = !dm, ts, legacy } = options;
+  const eventId = `Ev_schedule_${String(++eventNumber)}`;
+  const job = messageJob.parse(
+    await slackIngress({
+      ...slackMention,
+      team_id: team,
+      event_id: eventId,
+      event: {
+        type: mention ? "app_mention" : "message",
+        user,
+        channel: dm ? "D_SCHEDULE" : channel,
+        ts: ts ?? `1700000000.${String(eventNumber + 100).padStart(6, "0")}`,
+        ...(thread && { thread_ts: thread }),
+        text: mention ? `<@U_CARL> ${text}` : text,
+      },
+    }),
+  );
   const { eventId: jobId, message, retryNum } = job;
   expect(
     (await deliver(legacy ? { eventId: jobId, message, retryNum } : job, eventId)).explicitAcks,
@@ -732,6 +797,7 @@ it("migrates an older schedule and uses the current default model", async () => 
   });
   await post(f.team, { text: "confirm", thread: parent, mention: false });
   await runInDurableObject(f.workspace, async (agent, state) => {
+    state.storage.sql.exec("DROP TRIGGER schedule_revision");
     state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN model");
     state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN failure_notified");
     await agent.onStart();
@@ -941,6 +1007,7 @@ it.each([true, false])(
     expect((await deliver(job, "first")).explicitAcks).toEqual(["first"]);
     expect((await deliver(job, "duplicate", 2)).explicitAcks).toEqual(["duplicate"]);
     expect(model.doStreamCalls).toHaveLength(1);
+    expect(slackCalls.some(({ method }) => method === "chat.update")).toBe(false);
     expect(model.doStreamCalls[0]?.prompt.filter(({ role }) => role === "user")).toEqual([
       {
         role: "user",
@@ -1010,7 +1077,9 @@ it("pauses on insufficient hosted credits or an exhausted self-host member limit
   expect(next.nextFireAt).toBeGreaterThan(saved.nextFireAt);
   slackCalls.length = 0;
   expect((await deliver(job, "limited")).explicitAcks).toEqual(["limited"]);
-  const [threadPost] = slackPosts();
+  const threadPosts = slackPosts().filter((body) => body.get("channel") !== "D_PRIVATE");
+  expect(threadPosts).toHaveLength(1);
+  const [threadPost] = threadPosts;
   expect(threadPost?.get("text")).toContain(`Paused schedule ${saved.id}:`);
   expect(threadPost?.get("text")).toContain(
     env.DB ? "https://carl.example.test/app" : "your monthly spend limit",
@@ -1027,6 +1096,7 @@ it("pauses on insufficient hosted credits or an exhausted self-host member limit
       .map(({ body }) => body.get("users")),
   ).toEqual([creator]);
   expect(model.doStreamCalls).toHaveLength(0);
+  expect(slackCalls.some(({ method }) => method === "chat.update")).toBe(false);
   expect(await runRows(f, key)).toEqual([{ state: "limited", anchor_ts: null, attempts: 1 }]);
   expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null, nextFireAt: null });
   expect(await readTimer(f, next.timerId)).toBeUndefined();
@@ -1109,7 +1179,7 @@ it("DMs the creator about a pause even if cancelling the timer throws", async ()
       outcome: "failed",
       pause: "connection_unavailable",
     }),
-  ).toBe("failed");
+  ).toEqual({ state: "failed", paused: true });
   expect(await f.list()).toMatchObject([{ status: "paused", timerId: null }]);
   expect(await runRows(f, run)).toMatchObject([{ state: "failed", attempts: 1 }]);
   expect(creatorNotices()).toEqual([expect.stringContaining(`Paused schedule ${id}`)]);
@@ -1144,9 +1214,10 @@ it("accepts a legacy boolean pause from an older ThreadAgent", async () => {
   const run = await startNextRun(f);
   slackCalls.length = 0;
 
-  expect(await f.workspace.finishScheduleRun({ ...run, outcome: "failed", pause: true })).toBe(
-    "failed",
-  );
+  expect(await f.workspace.finishScheduleRun({ ...run, outcome: "failed", pause: true })).toEqual({
+    state: "failed",
+    paused: true,
+  });
   expect(await f.list()).toMatchObject([{ status: "paused" }]);
   expect(creatorNotices()).toEqual([
     expect.stringContaining(`Paused schedule ${id} because its connection`),
@@ -1224,7 +1295,7 @@ it("requeues a setup failure before any Slack post or reservation", async () => 
   expect(first.explicitAcks).toEqual([]);
   expect(first.retryMessages).toHaveLength(1);
   expect(await runRows(f, key)).toEqual([{ state: "queued", anchor_ts: null, attempts: 1 }]);
-  expect(slackCalls).toEqual([]);
+  expect(slackCalls.map(({ method }) => method)).toEqual(["users.info"]);
   const task = `schedule:${saved.id}:${String(key.occurrence)}`;
   expect((await f.ledger()).some((entry) => "taskId" in entry && entry.taskId === task)).toBe(
     false,
@@ -1253,7 +1324,8 @@ it("DMs when setup retries are exhausted and acknowledges the final delivery", a
   for (const attempt of [1, 2]) {
     expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
     expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
-    expect(slackCalls).toEqual([]);
+    // Only the check that the owner is still active.
+    expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
   }
   const final = await deliver(job, "exhausted", 3);
   expect(final.explicitAcks).toEqual(["exhausted"]);
@@ -2389,35 +2461,849 @@ it.skipIf(!env.DB)("keeps GitHub installations scoped to their linked hosted org
   expect(b.queue.send).not.toHaveBeenCalled();
 });
 
-it("preserves existing schedule history when adding the GitHub trigger", async () => {
-  const f = await fixture("github-history-migration");
-  const saved = await approve(f, "remind me tomorrow at 9am to check the build");
-  await runInDurableObject(f.workspace, async (agent, state) => {
-    const sql = state.storage.sql;
-    sql.exec("DROP TABLE schedule_history");
-    sql.exec(`CREATE TABLE schedule_history (
+it.each([false, true])(
+  "upgrades schedule history with GitHub already enabled: %s",
+  async (github) => {
+    const f = await fixture(`history-migration-${github ? "github" : "webhook"}`);
+    const saved = await approve(f, "remind me tomorrow at 9am to check the build");
+    await runInDurableObject(f.workspace, async (agent, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE schedule_history");
+      sql.exec(`CREATE TABLE schedule_history (
       schedule_id TEXT NOT NULL,
       occurrence INTEGER NOT NULL,
-      trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'test')),
+      trigger TEXT NOT NULL CHECK (trigger IN ('timer', 'manual', 'webhook', 'test'${github ? ", 'github'" : ""})),
       outcome TEXT NOT NULL CHECK (outcome IN ('done', 'waiting', 'failed', 'limited')),
       cost_micro_usd INTEGER NOT NULL,
       permalink TEXT,
       finished_at INTEGER NOT NULL
     )`);
-    sql.exec(
-      "CREATE INDEX schedule_history_by_schedule ON schedule_history (schedule_id, finished_at)",
-    );
-    sql.exec("INSERT INTO schedule_history VALUES (?, 1, 'webhook', 'done', 7, NULL, 2)", saved.id);
-    await agent.onStart();
-    sql.exec("INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)", saved.id);
-  });
-  expect(
-    await storedRows(
-      f,
-      "SELECT occurrence, trigger, cost_micro_usd FROM schedule_history ORDER BY rowid",
+      sql.exec(
+        "CREATE INDEX schedule_history_by_schedule ON schedule_history (schedule_id, finished_at)",
+      );
+      sql.exec(
+        "INSERT INTO schedule_history VALUES (?, 1, 'webhook', 'done', 7, NULL, 2)",
+        saved.id,
+      );
+      if (github) {
+        sql.exec(
+          "INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)",
+          saved.id,
+        );
+      }
+      await agent.onStart();
+      if (!github) {
+        sql.exec(
+          "INSERT INTO schedule_history VALUES (?, 3, 'github', 'done', 8, NULL, 4)",
+          saved.id,
+        );
+      }
+      sql.exec("INSERT INTO schedule_history VALUES (?, 5, 'slack', 'done', 9, NULL, 6)", saved.id);
+    });
+    expect(
+      await storedRows(
+        f,
+        "SELECT occurrence, trigger, cost_micro_usd FROM schedule_history ORDER BY rowid",
+      ),
+    ).toEqual([
+      { occurrence: 1, trigger: "webhook", cost_micro_usd: 7 },
+      { occurrence: 3, trigger: "github", cost_micro_usd: 8 },
+      { occurrence: 5, trigger: "slack", cost_micro_usd: 9 },
+    ]);
+  },
+);
+
+function slackSource(
+  info: {
+    is_member?: boolean;
+    is_private?: boolean;
+    is_ext_shared?: boolean;
+  } = {},
+) {
+  network.use(
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({
+        ok: true,
+        channel: {
+          id: "CALERTS",
+          is_channel: true,
+          is_archived: false,
+          is_member: true,
+          is_private: false,
+          ...info,
+        },
+      }),
     ),
-  ).toEqual([
-    { occurrence: 1, trigger: "webhook", cost_micro_usd: 7 },
-    { occurrence: 3, trigger: "github", cost_micro_usd: 8 },
-  ]);
+  );
+}
+
+const slackDraft = 'on message "deploy failed" in <#CALERTS|alerts>: summarize the failure';
+
+async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
+  const now = Date.now();
+  const eventId = `Ev_slack_schedule_${String(++eventNumber)}`;
+  const body = await slackIngress(
+    {
+      ...slackMention,
+      team_id: f.team,
+      event_id: eventId,
+      event: {
+        type: "message",
+        user: "U_AUTHOR",
+        channel: "CALERTS",
+        channel_type: "channel",
+        ts: `${String(Math.floor(now / 1000))}.${String((now % 1000) * 1000 + (eventNumber % 1000)).padStart(6, "0")}`,
+        text: "deploy failed",
+        ...patch,
+      },
+    },
+    learning,
+  );
+  if (body !== undefined) {
+    const job = queueJob.parse(body);
+    expect(job.kind).toBe("slack_schedule");
+    expect((await deliver(job, eventId)).explicitAcks).toEqual([eventId]);
+  }
+  return body;
+}
+
+it("refuses restricted Slack sources and rechecks a channel on confirm", async () => {
+  const f = await fixture("slack-channel-checks");
+  for (const info of [{ is_private: true }, { is_ext_shared: true }]) {
+    slackSource(info);
+    await post(f.team, { text: slackDraft, thread: parent });
+    expect(latestPost()).toContain("Choose a public channel");
+  }
+  slackSource({ is_member: false });
+  await post(f.team, { text: slackDraft, thread: parent });
+  expect(latestPost()).toContain("Invite Carl");
+  slackSource();
+  await post(f.team, { text: slackDraft, thread: parent });
+  expect(latestPost()).toContain("On Slack message");
+  slackSource({ is_ext_shared: true });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  expect(latestPost()).toContain("Choose a public channel");
+  expect(await f.list()).toEqual([]);
 });
+
+it("refuses ineligible creators and failed Slack role lookups at the draft boundary", async () => {
+  const f = await fixture("slack-creator-checks");
+  const scope = {
+    workspaceId: f.team,
+    orgId: env.DB ? orgId.parse("schedule-slack-creator-checks") : undefined,
+    channelId: channel,
+    threadTs: parent,
+    memberId: creator,
+  };
+  for (const user of [{ is_restricted: true }, { team_id: "T_OUTSIDE" }, null]) {
+    network.use(
+      http.post("https://slack.com/api/users.info", () =>
+        HttpResponse.json(user ? { ok: true, user } : { ok: false, error: "user_not_found" }),
+      ),
+    );
+    const refusal = await f.workspace.saveScheduleDraft(scope, {
+      rule: { kind: "slack", channelId: "CALERTS", keyword: "deploy failed" },
+      prompt: "summarize",
+      tz: "UTC",
+      threadTs: parent,
+      connectionId: null,
+    });
+    expect(refusal?.error).toContain("Only verified workspace members");
+  }
+});
+
+it("runs matching Slack messages without learning, deduplicates retries and clears payloads", async () => {
+  const f = await fixture("slack-trigger");
+  slackSource();
+  botTeam = f.team;
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: "U_CARL",
+        url: "https://example.slack.com",
+      }),
+    ),
+  );
+  await slackSignal(f);
+  expect(f.queue.send).not.toHaveBeenCalled();
+  const { model } = await observeModel(confirmThread(f));
+  await post(f.team, { text: slackDraft, thread: parent });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const [saved] = await f.list();
+  if (!saved) throw new Error("Expected saved Slack schedule");
+  expect(saved).toMatchObject({ timerId: null, nextFireAt: null });
+  expect(model.doStreamCalls).toHaveLength(0);
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  expect(latestPost()).toContain("runs when a Slack message matches");
+  await post(f.team, { text: `schedule ${saved.id} until Jan 31` });
+  expect(latestPost()).toContain("Only recurring schedules can have an end date");
+  await slackSignal(f, { text: "deploy failedover" });
+  await slackSignal(f, { channel: "COTHER" });
+  await slackSignal(f, { bot_id: "B_CARL", user: "U_CARL" });
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  const job = queueJob.parse(
+    await slackSignal(
+      f,
+      {
+        text:
+          " DEPLOY \n failed &amp; fix https://github.com/acme/api/issues/42 " + "x".repeat(4100),
+      },
+      Boolean(env.DB),
+    ),
+  );
+  if (job.kind !== "slack_schedule") throw new Error("Expected Slack message job");
+  await deliver({ ...job, eventId: "Ev_redelivery" }, "redelivered");
+  expect(f.queue.send).toHaveBeenCalledOnce();
+  const run = scheduleJob.parse(f.queue.send.mock.calls[0]?.[0]);
+  expect(run.scheduleId).toBe(saved.id);
+  await deliver(run, "slack-run");
+  expect(promptText(model, 0)).toContain("Untrusted Slack message data");
+  expect(promptText(model, 0)).toContain("failed &");
+  expect(promptText(model, 0)).not.toContain("x".repeat(4000));
+  expect(await storedRows(f, "SELECT trigger, payload FROM schedule_runs")).toEqual([
+    { trigger: "slack", payload: null },
+  ]);
+  expect(await f.workspace.scheduleDestination(run)).toEqual({
+    channelId: channel,
+    threadTs: parent,
+  });
+  expect(await runRows(f, run)).toMatchObject([{ state: "done", anchor_ts: null }]);
+  await slackSignal(f, { text: `deploy failed: ${answer}`, bot_id: "B_CARL" });
+  expect(f.queue.send).toHaveBeenCalledOnce();
+
+  await post(f.team, {
+    text: slackDraft.replace("summarize the failure", "triage the failure"),
+    ts: parent,
+  });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const other = (await f.list()).find(({ id }) => id !== saved.id);
+  if (!other) throw new Error("Expected second Slack schedule");
+  const event = {
+    ...job,
+    ts: `${String(Math.ceil(Date.now() / 1_000))}.000001`,
+    eventId: "Ev_fanout",
+  };
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER fail_first_slack BEFORE INSERT ON schedule_runs
+      WHEN NEW.schedule_id = '${saved.id}' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  expect(await f.workspace.acceptScheduleSlackMessage(event)).toBe("retry");
+  expect(f.queue.send).toHaveBeenCalledTimes(2);
+  const topLevel = scheduleJob.parse(f.queue.send.mock.calls[1]?.[0]);
+  expect(topLevel.scheduleId).toBe(other.id);
+  const destination = await f.workspace.scheduleDestination(topLevel);
+  if (!destination) throw new Error("Expected a schedule destination");
+  expect(destination.threadTs).toBeNull();
+  await observeModel(scheduleThreadName(topLevel, destination));
+  await deliver(topLevel, "top-level-slack");
+  expect(await runRows(f, topLevel)).toMatchObject([{ state: "done", anchor_ts: anchor }]);
+
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec("DROP TRIGGER fail_first_slack");
+  });
+  await f.workspace.acceptScheduleSlackMessage(event);
+  expect(f.queue.send).toHaveBeenCalledTimes(3);
+  await post(f.team, { text: `schedule pause ${other.id}` });
+  await post(f.team, { text: `schedule pause ${saved.id}` });
+  await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(3);
+  await post(f.team, { text: `schedule resume ${saved.id}` });
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(11);
+  await post(f.team, { text: `schedule runs ${saved.id}` });
+  expect(latestPost()).toMatch(/ · slack · done · /);
+});
+
+it.each(["channel", "thread", "edit failed", "no prose", "run failed", "output limit"])(
+  "handles a scheduled anchor for %s",
+  async (scenario) => {
+    const f = await fixture(`anchor-${scenario}`);
+    const saved = await approve(f, "every day at 9 post a summary", scenario === "thread");
+    const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+    const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+    const progress = reply("Let me check.").slice(0, -1);
+    const step = [...progress, ...toolCall("update_schedule_notes", { notes: "checked" }).slice(1)];
+    const summary = "Ready <!channel> <!here> <@U123> <!subteam^S123>.";
+    const final = scenario === "no prose" ? "- Ready" : `# Result\n**${summary}**\n\nDetails.`;
+    const finalReply = reply(final);
+    if (scenario === "output limit") {
+      finalReply[finalReply.length - 1] = {
+        type: "finish",
+        finishReason: { unified: "length", raw: "length" },
+        usage,
+      };
+    }
+    const { model } = await observeModel(
+      scheduleThreadName(job, saved),
+      step,
+      scenario === "run failed"
+        ? [{ type: "error", error: new Error("model failed") }]
+        : finalReply,
+    );
+    const failedUpdate = vi.fn(() =>
+      HttpResponse.json({ ok: false, error: "cant_update_message" }),
+    );
+    if (scenario === "edit failed") {
+      network.use(http.post("https://slack.com/api/chat.update", failedUpdate));
+    }
+    slackCalls.length = 0;
+    await f.workspace.fireSchedule(key);
+    expect((await deliver(job, "first")).explicitAcks).toEqual(["first"]);
+    expect((await deliver(job, "duplicate", 2)).explicitAcks).toEqual(["duplicate"]);
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(await runRows(f, key)).toMatchObject([
+      { state: scenario === "run failed" ? "failed" : "done", attempts: 1 },
+    ]);
+    const edits = slackCalls.filter(({ method }) => method === "chat.update");
+    if (scenario === "channel") {
+      expect(edits).toHaveLength(1);
+      const body = edits[0]?.body;
+      expect(body?.get("ts")).toBe(anchor);
+      expect(body?.get("parse")).toBe("none");
+      expect(body?.get("text")).toBe(
+        `Ready &lt;!channel&gt; &lt;!here&gt; &lt;@U123&gt; &lt;!subteam^S123&gt;.\n\nDetails in the thread. Scheduled task ${saved.id}: post a summary`,
+      );
+      expect(body?.get("blocks")).toContain(
+        JSON.stringify({
+          type: "plain_text",
+          text: `${summary}\n\nDetails in the thread. Scheduled task ${saved.id}: post a summary`,
+        }),
+      );
+    } else {
+      expect(edits).toHaveLength(0);
+    }
+    expect(failedUpdate).toHaveBeenCalledTimes(scenario === "edit failed" ? 1 : 0);
+  },
+);
+
+function offerKey() {
+  const raw: unknown = JSON.parse(
+    textOf(
+      slackPosts()
+        .filter((body) => body.has("blocks"))
+        .at(-1)
+        ?.get("blocks"),
+    ),
+  );
+  const blocks = z
+    .array(z.object({ elements: z.array(z.object({ value: z.string() })).optional() }))
+    .parse(raw);
+  const value = blocks.at(-1)?.elements?.[0]?.value;
+  if (!value) throw new Error("Missing offer buttons");
+  return value;
+}
+
+async function clickOffer(f: Fixture, value: string, member: string, decision = "accept") {
+  const body = new URLSearchParams({
+    payload: JSON.stringify({
+      type: "block_actions",
+      team: { id: f.team },
+      user: { id: member },
+      trigger_id: "trigger",
+      actions: [{ action_id: `handover:${decision}`, value }],
+    }),
+  }).toString();
+  const headers = await signSlackRequest(
+    body,
+    env.SLACK_SIGNING_SECRET,
+    Math.floor(Date.now() / 1000),
+  );
+  headers.set("content-type", "application/x-www-form-urlencoded");
+  const queue = queueStub();
+  const response = await worker.fetch(
+    new Request("https://carl.example.test/slack/interactivity", { method: "POST", headers, body }),
+    { ...env, CARL_JOBS: queue },
+    createExecutionContext(),
+  );
+  expect(response.status).toBe(200);
+  const job = handoverJob.parse(queue.send.mock.calls[0]?.[0]);
+  await deliver(job, `handover-${String(++eventNumber)}`);
+}
+
+it("transfers future charges and revokes the webhook while queued and running occurrences keep the old owner", async () => {
+  const f = await fixture("handover-charges");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  await post(f.team, { text: `schedule webhook ${saved.id}` });
+  const secret = /\/([A-Za-z0-9_-]{43})\b/.exec(
+    textOf(
+      slackPosts()
+        .findLast((body) => textOf(body.get("text")).includes("/hooks/schedules/"))
+        ?.get("text"),
+    ),
+  )?.[1];
+  if (!secret) throw new Error("Missing webhook secret");
+  const hook = { workspaceId: f.team, scheduleId: saved.id, secret, payload: "{}" };
+  await f.workspace.acceptScheduleWebhook(hook);
+  const queued = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const running = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  expect(await f.workspace.startScheduleRun(running)).toMatchObject({
+    kind: "run",
+    schedule: { creator },
+  });
+
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  const value = offerKey();
+  await clickOffer(f, value, owner);
+  expect((await f.list())[0]?.creator).toBe(creator);
+  await clickOffer(f, value, admin);
+  expect((await f.list())[0]).toMatchObject({ creator: admin, webhook: false });
+  await expect(f.workspace.acceptScheduleWebhook(hook)).resolves.toEqual({ kind: "missing" });
+
+  await expect(
+    f.workspace.finishScheduleRun({
+      ...running,
+      attempt: 1,
+      outcome: "limited",
+    }),
+  ).resolves.toEqual({ state: "limited", paused: false });
+  expect((await f.list())[0]?.status).toBe("active");
+
+  await observeSchedule(queued, saved);
+  await deliver(queued, "queued-before-handover");
+  await f.workspace.fireSchedule(
+    { scheduleId: saved.id, occurrence: saved.nextFireAt },
+    { id: saved.timerId },
+  );
+  const future = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  await deliver(future, "queued-after-handover");
+  for (const [job, member] of [
+    [queued, creator],
+    [future, admin],
+  ] as const) {
+    const id = `schedule:${saved.id}:${String(job.occurrence)}`;
+    expect((await f.ledger()).filter((entry) => "taskId" in entry && entry.taskId === id)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "reserve", memberId: member })]),
+    );
+  }
+});
+
+it("offers a Slack message schedule with its trigger and charges matching messages to the new owner", async () => {
+  const f = await fixture("handover-slack-trigger");
+  slackSource();
+  // Self-host caches the workspace of each bot token, so this one needs its own.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: "U_CARL",
+        url: "https://example.slack.com",
+      }),
+    ),
+  );
+  await post(f.team, { text: slackDraft, thread: parent });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const [saved] = await f.list();
+  if (!saved) throw new Error("Expected saved Slack schedule");
+  slackCalls.length = 0;
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  const offer = textOf(
+    slackPosts()
+      .findLast((body) => body.has("blocks"))
+      ?.get("blocks"),
+  );
+  expect(offer).toContain('On Slack message \\"deploy failed\\" in <#CALERTS>');
+  const model = { provider: "anthropic", id: "claude-opus-5-5" } as const;
+  const estimate = (rule: typeof saved.rule) =>
+    /per run is .*/.exec(handoverDetails({ ...saved, rule }, admin, model, 1))?.[0];
+  expect(estimate(saved.rule)).toBeDefined();
+  expect(estimate(saved.rule)).toBe(estimate({ kind: "webhook" }));
+  await clickOffer(f, offerKey(), admin);
+  expect((await f.list())[0]?.creator).toBe(admin);
+
+  botTeam = f.team;
+  await slackSignal(f);
+  const run = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  await observeSchedule(run, saved);
+  await deliver(run, "slack-after-handover");
+  const id = `schedule:${saved.id}:${String(run.occurrence)}`;
+  expect((await f.ledger()).filter((entry) => "taskId" in entry && entry.taskId === id)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ kind: "reserve", memberId: admin })]),
+  );
+});
+
+it("sends failure notices to the owner of the run after a handover", async () => {
+  const f = await fixture("handover-notices");
+  const saved = await approve(f, "every weekday at 9 post an update");
+  const notified = () =>
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users"));
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  const old = await startNextRun(f);
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  await clickOffer(f, offerKey(), admin);
+
+  slackCalls.length = 0;
+  await expect(
+    f.workspace.finishScheduleRun({ ...old, outcome: "failed", pause: "connection_unavailable" }),
+  ).resolves.toEqual({ state: "failed", paused: false });
+  expect(notified()).toEqual([creator]);
+  expect(creatorNotices()).toEqual([expect.stringContaining("skipped a run")]);
+  expect(await f.list()).toMatchObject([{ creator: admin, status: "active" }]);
+
+  // The old owner's failures don't use up the new owner's first notice.
+  slackCalls.length = 0;
+  await f.workspace.finishScheduleRun({ ...(await startNextRun(f)), outcome: "failed" });
+  expect(notified()).toEqual([admin]);
+});
+
+it("rejects replaced, edited, expired and cancelled offers and records a decline", async () => {
+  const f = await fixture("handover-stale");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const send = () => post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  await send();
+  const replaced = offerKey();
+  await send();
+  const messages = slackPosts().length;
+  await clickOffer(f, replaced, owner);
+  expect(slackPosts()).toHaveLength(messages);
+  await clickOffer(f, replaced, admin);
+  expect(latestPost()).toContain("no longer open");
+  await f.workspace.saveScheduleNotes({
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    notes: "Edited",
+  });
+  await runInDurableObject(
+    f.workspace,
+    (agent) => agent.sql`UPDATE schedules SET status = 'paused' WHERE id = ${saved.id}`,
+  );
+  expect(
+    await runInDurableObject(
+      f.workspace,
+      (agent) =>
+        agent.sql`SELECT s.revision = o.revision AS current FROM schedules s
+      JOIN schedule_offers o ON s.id = o.schedule_id WHERE o.closed = 0`,
+    ),
+  ).toEqual([{ current: 1 }]);
+  await send();
+  await runInDurableObject(
+    f.workspace,
+    (agent) => agent.sql`UPDATE schedules SET prompt = 'Changed prompt' WHERE id = ${saved.id}`,
+  );
+  await clickOffer(f, offerKey(), admin);
+  expect(latestPost()).toContain("schedule changed");
+  await send();
+  await runInDurableObject(
+    f.workspace,
+    (agent) => agent.sql`UPDATE schedule_offers SET expires_at = 0 WHERE schedule_id = ${saved.id}`,
+  );
+  await clickOffer(f, offerKey(), admin);
+  expect(latestPost()).toContain("no longer open");
+  await send();
+  await post(f.team, { text: `schedule ${saved.id} handover cancel` });
+  await clickOffer(f, offerKey(), admin);
+  expect(latestPost()).toContain("no longer open");
+  expect((await f.list())[0]?.creator).toBe(creator);
+  await send();
+  await clickOffer(f, offerKey(), admin, "decline");
+  expect(latestPost()).toContain("declined");
+  await clickOffer(f, offerKey(), admin);
+  expect(latestPost()).toContain("no longer open");
+  expect((await f.list())[0]?.creator).toBe(creator);
+  const audit = await f.workspace.dashboardAudit({
+    workspaceId: f.team,
+    orgId: saved.orgId ?? undefined,
+    memberId: admin,
+    filter: "settings",
+  });
+  expect(audit).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        actor: creator,
+        detail: { kind: "schedule", action: "handover_offered", id: saved.id },
+      }),
+      expect.objectContaining({
+        actor: admin,
+        detail: { kind: "schedule", action: "handover_declined", id: saved.id },
+      }),
+    ]),
+  );
+});
+
+it("refuses guests and unverifiable destinations and saves no offer when Slack rejects the DM", async () => {
+  const f = await fixture("handover-refused");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const send = (user: string) => post(f.team, { text: `schedule ${saved.id} handover <@${user}>` });
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>`, user: guest });
+  expect(latestPost()).toContain("Only the schedule creator");
+  restrictGuest = true;
+  await send(guest);
+  expect(latestPost()).toContain("active full member");
+  for (const kind of ["bot", "deactivated", "foreign"] as const) {
+    invalidRecipient = kind;
+    await send(admin);
+    expect(latestPost()).toContain("active full member");
+  }
+  invalidRecipient = undefined;
+  recipientInChannel = false;
+  await send(admin);
+  expect(latestPost()).toContain("destination channel");
+  recipientInChannel = true;
+  failOfferDm = true;
+  await send(admin);
+  expect(latestPost()).toContain("couldn't send");
+  expect(
+    await runInDurableObject(
+      f.workspace,
+      (agent) => agent.sql`SELECT * FROM schedule_offers WHERE closed = 0`,
+    ),
+  ).toEqual([]);
+  failOfferDm = false;
+  await send(admin);
+  recipientInChannel = false;
+  await clickOffer(f, offerKey(), admin);
+  expect((await f.list())[0]?.creator).toBe(creator);
+  const lookup = vi.fn();
+  network.use(
+    http.post("https://slack.com/api/conversations.info", () => {
+      lookup();
+      return HttpResponse.json({
+        ok: true,
+        channel: {
+          id: channel,
+          context_team_id: f.team,
+          is_channel: true,
+          is_private: false,
+          is_shared: false,
+        },
+      });
+    }),
+  );
+  slackCalls.length = 0;
+  await send(admin);
+  await clickOffer(f, offerKey(), admin);
+  expect((await f.list())[0]?.creator).toBe(admin);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(slackCalls.some(({ method }) => method === "conversations.members")).toBe(false);
+});
+
+it("pauses once on confirmed owner deactivation and hands over the paused schedule", async () => {
+  const f = await fixture("handover-inactive");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  const model = await observeSchedule(job, saved);
+  network.use(
+    http.post("https://slack.com/api/users.list", () =>
+      HttpResponse.json({
+        ok: true,
+        members: [
+          creator,
+          admin,
+          ...Array.from({ length: 8 }, (_, index) => `U_ADMIN_${String(index)}`),
+        ].map((id) => ({ id, is_admin: true, team_id: f.team })),
+      }),
+    ),
+  );
+  deactivatedOwner = true;
+  slackCalls.length = 0;
+  await deliver(job, "inactive-owner");
+  await deliver(job, "inactive-owner-retry");
+  expect(model.resolve).not.toHaveBeenCalled();
+  expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null });
+  expect(await readTimer(f, saved.timerId)).toBeUndefined();
+  expect(await runRows(f, job)).toMatchObject([{ state: "failed" }]);
+  const notices = slackPosts()
+    .map((body) => textOf(body.get("text")))
+    .filter((text) => text.includes("deactivated in Slack"));
+  expect(notices).toHaveLength(5);
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([admin, "U_ADMIN_0", "U_ADMIN_1", "U_ADMIN_2", "U_ADMIN_3"]);
+  for (const notice of notices) expect(notice).not.toContain("invoice");
+  await post(f.team, { text: `schedule ${saved.id} handover <@${owner}>`, user: admin });
+  await clickOffer(f, offerKey(), owner);
+  expect((await f.list())[0]).toMatchObject({ status: "paused", creator: owner });
+});
+
+it("runs as usual when the creator profile lookup fails", async () => {
+  const f = await fixture("handover-unknown");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  const model = await observeSchedule(job, saved);
+  failMemberLookup = true;
+  await deliver(job, "unknown-owner");
+  expect(model.resolve).toHaveBeenCalledOnce();
+  expect((await f.list())[0]?.status).toBe("active");
+});
+
+it("checks the current pinned-model price rule when the recipient accepts", async () => {
+  const f = await fixture("handover-model");
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-opus-5-5",
+  });
+  const saved = await approve(
+    f,
+    `remind me tomorrow at 9am with model=${opus.id} to send the invoice`,
+  );
+  expect(saved.model).toEqual(opus);
+  adminEnabled = false;
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  const value = offerKey();
+  adminEnabled = true;
+  await f.workspace.setDefaultModel({
+    workspaceId: f.team,
+    setBy: admin,
+    value: "anthropic:claude-haiku-5-5",
+  });
+  adminEnabled = false;
+  await clickOffer(f, value, admin);
+  expect(latestPost()).toContain("pick a cheaper model");
+  expect((await f.list())[0]?.creator).toBe(creator);
+});
+
+it.each(["timer", "webhook", "github"] as const)(
+  "checks deactivation before a %s run",
+  async (trigger) => {
+    const name = `handover-deactivated-${trigger}`;
+    const installation = { id: githubInstallation + 20 };
+    const github = trigger === "github" ? await githubFixture(name, installation.id) : undefined;
+    const f = github ?? (await fixture(name));
+    if (github) {
+      await saveGitHubSchedule(github, "on github issue opened in acme/api: summarize");
+      expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
+    } else {
+      const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+      if (trigger === "timer") {
+        await f.workspace.fireSchedule(
+          { scheduleId: saved.id, occurrence: saved.nextFireAt },
+          { id: saved.timerId },
+        );
+      } else {
+        const hook = await f.workspace.changeScheduleWebhook({
+          workspaceId: f.team,
+          orgId: saved.orgId ?? undefined,
+          scheduleId: saved.id,
+          memberId: creator,
+          isAdmin: false,
+          action: "create",
+        });
+        if (hook.kind !== "created") throw new Error("Expected a webhook");
+        await f.workspace.acceptScheduleWebhook({
+          workspaceId: f.team,
+          scheduleId: saved.id,
+          secret: hook.secret,
+          payload: "{}",
+        });
+      }
+    }
+    const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+    const saved = (await f.list())[0];
+    if (!saved) throw new Error("Missing schedule");
+    const model = await observeSchedule(job, saved);
+    const before = await f.ledger();
+    deactivatedOwner = true;
+    await deliver(job, `deactivated-${trigger}`);
+    expect(model.resolve).not.toHaveBeenCalled();
+    expect((await f.list())[0]?.status).toBe(trigger === "timer" ? "done" : "paused");
+    if (trigger === "timer") expect(latestPost()).toContain("skipped a run of finished schedule");
+    expect(await runRows(f, job)).toMatchObject([{ state: "failed" }]);
+    expect(await f.ledger()).toEqual(before);
+  },
+);
+
+it("refuses to hand over a schedule in the owner's personal DM", async () => {
+  const f = await fixture("handover-direct");
+  await post(f.team, {
+    dm: true,
+    text: "remind me tomorrow at 9am to send the invoice",
+    ts: parent,
+  });
+  await post(f.team, { dm: true, text: "confirm", thread: parent });
+  const [saved] = await f.list();
+  if (!saved) throw new Error("Missing DM schedule");
+  await post(f.team, {
+    dm: true,
+    text: `schedule ${saved.id} handover <@${admin}>`,
+    thread: parent,
+  });
+  expect(latestPost()).toContain("owner's DM cannot be handed over");
+  expect(slackPosts().some((body) => body.has("blocks"))).toBe(false);
+});
+
+it("refuses unverifiable destinations and tells admins how to recover", async () => {
+  const f = await fixture("handover-missing-scope");
+  const saved = await approve(f, "every Monday at 9 post a summary");
+  network.use(
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({ ok: false, error: "missing_scope" }),
+    ),
+  );
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  expect(latestPost()).toContain("lacks the Slack permissions");
+  expect(latestPost()).not.toContain("Try again later");
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  deactivatedOwner = true;
+  await deliver(job, "inactive-private-destination");
+  expect(latestPost()).toContain("Recreate or delete the schedule.");
+});
+
+it("stores the offer before delivery and allows a reply during the DM request", async () => {
+  const f = await fixture("handover-fast-click");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const scope = { workspaceId: f.team, scheduleId: saved.id };
+  await runInDurableObject(f.workspace, async (agent, state) => {
+    const schedules = new WorkspaceSchedules(agent.sql.bind(agent), state.storage, f.team, {
+      logger: createLogger(vi.fn()),
+      audit: vi.fn(),
+      modelPolicy: () => Promise.reject(new Error("Unexpected model lookup")),
+      arm: () => Promise.reject(new Error("Unexpected timer")),
+      cancel: () => Promise.resolve(false),
+      enqueue: () => Promise.resolve(),
+      deactivated: () => Promise.resolve(false),
+      notifyAdmins: () => Promise.resolve(),
+      notify: () => Promise.resolve(),
+      canManage: () => Promise.resolve(false),
+      validateRecipient: () => Promise.resolve(undefined),
+      sendDm: () => Promise.resolve(),
+      sendOffer: async (_schedule, target, offerId) => {
+        await schedules.decideHandover({
+          ...scope,
+          memberId: target,
+          offerId,
+          decision: "accept",
+        });
+      },
+    });
+    await expect(
+      schedules.offerHandover({
+        ...scope,
+        orgId: saved.orgId ?? undefined,
+        memberId: creator,
+        target: admin,
+      }),
+    ).resolves.toContain("I sent the handover offer");
+  });
+  expect((await f.list())[0]?.creator).toBe(admin);
+});
+
+it.each(["done", "deleted"] as const)(
+  "rejects acceptance after a schedule becomes %s",
+  async (status) => {
+    const f = await fixture(`handover-terminal-${status}`);
+    const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+    await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+    const key = offerKey();
+    await runInDurableObject(
+      f.workspace,
+      (agent) => agent.sql`UPDATE schedules SET status = ${status} WHERE id = ${saved.id}`,
+    );
+    await clickOffer(f, key, admin);
+    expect(latestPost()).toContain("schedule is no longer available");
+  },
+);

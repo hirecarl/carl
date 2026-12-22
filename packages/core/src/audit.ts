@@ -43,6 +43,7 @@ export const auditSetting = z.discriminatedUnion("kind", [
     action: z.enum(["saved", "removed"]),
     provider: z.enum(["anthropic", "openai", "google", "openrouter"]),
   }),
+  z.object({ kind: z.literal("always_allow_button"), shown: z.boolean() }),
   z.object({ kind: z.literal("instructions"), cleared: z.boolean() }),
   z.object({ kind: z.literal("ai_mode"), mode: z.enum(["credits", "own"]) }),
   z.object({
@@ -63,7 +64,10 @@ export const auditSetting = z.discriminatedUnion("kind", [
     kind: z.literal("tool_policy"),
     connection,
     tool: toolName,
-    policy: z.enum(["off", "ask", "auto"]),
+    policy: z.enum(["off", "ask", "auto", "always"]),
+    policyReason: z
+      .literal("now runs without asking, because it is a curated read tool")
+      .optional(),
   }),
   z.object({
     kind: z.literal("schedule"),
@@ -74,6 +78,10 @@ export const auditSetting = z.discriminatedUnion("kind", [
       "deleted",
       "webhook_created",
       "webhook_rotated",
+      "handover_offered",
+      "handover_accepted",
+      "handover_declined",
+      "handover_cancelled",
       "webhook_removed",
     ]),
     id: z.string().regex(/^[a-z2-7]{6}$/),

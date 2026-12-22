@@ -2,9 +2,9 @@ import { SLACK_ACK_BUDGET_MS } from "@carl/config";
 import { UpstreamError, inboundMessage, memberId, workspaceId } from "@carl/core";
 import type { InboundMessage, ThreadRef } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
-import { channelObservation } from "@carl/slack";
+import { channelObservation, slackScheduleMessage } from "@carl/slack";
 import { z } from "zod";
-import { scheduleRunKey } from "./schedule-records.js";
+import { handoverDecision, scheduleRunKey } from "./schedule-records.js";
 
 export const threadRef = z.object({
   workspaceId,
@@ -20,7 +20,7 @@ export const approvalJob = z.object({
   workspaceId,
   thread: z.string().min(1).max(512),
   approvalId,
-  decision: z.enum(["approve", "reject"]),
+  decision: z.enum(["approve", "reject", "always"]),
   memberId,
   cardChannel: z.string().min(1),
   cardTs: z.string().min(1),
@@ -40,10 +40,13 @@ export type MessageJob = z.infer<typeof messageJob>;
 
 export const scheduleJob = scheduleRunKey.extend({ kind: z.literal("schedule") });
 export type ScheduleJob = z.infer<typeof scheduleJob>;
+export const handoverJob = handoverDecision.extend({ kind: z.literal("handover") });
 export const queueJob = z.union([
   messageJob,
   scheduleJob,
   approvalJob,
+  slackScheduleMessage.extend({ kind: z.literal("slack_schedule") }),
+  handoverJob,
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
 

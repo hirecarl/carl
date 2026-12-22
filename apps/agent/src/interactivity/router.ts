@@ -1,4 +1,5 @@
 import { approvalRoute } from "./approval.js";
+import { handoverRoute } from "./handover.js";
 import { homeRoute } from "./home.js";
 import { onboardingRoute } from "./onboarding.js";
 import { interaction, interactionKey, readField } from "./payloads.js";
@@ -6,7 +7,12 @@ import { acknowledged } from "./types.js";
 import type { InteractionContext, InteractionRoute } from "./types.js";
 
 /** Append a route to handle another feature's buttons or modals. */
-const routes: readonly InteractionRoute[] = [homeRoute, approvalRoute, onboardingRoute];
+const routes: readonly InteractionRoute[] = [
+  homeRoute,
+  approvalRoute,
+  onboardingRoute,
+  handoverRoute,
+];
 
 export function routeInteraction(payload: unknown, context: InteractionContext): Promise<Response> {
   const parsed = readField(interaction, payload);

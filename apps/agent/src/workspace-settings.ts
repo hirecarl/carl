@@ -33,6 +33,7 @@ export const workspaceInstructionsInput = z
 
 const valueRow = z.object({ value: z.string() });
 const modelKey = "default_model";
+const alwaysAllowKey = "always_allow_button";
 const instructionsKey = "workspace_instructions";
 const sealedKey = (provider: KeyProvider) => `model_key:${provider}`;
 
@@ -56,6 +57,14 @@ export class WorkspaceSettings {
 
   setModel(spec: ModelSpec, setBy: MemberId, now: number) {
     this.set(modelKey, JSON.stringify(modelSpec.parse(spec)), setBy, now);
+  }
+
+  alwaysAllowShown() {
+    return this.get(alwaysAllowKey) !== "hidden";
+  }
+
+  setAlwaysAllowShown(shown: boolean, setBy: MemberId, now: number) {
+    this.set(alwaysAllowKey, shown ? "shown" : "hidden", setBy, now);
   }
 
   instructions(): string | undefined {

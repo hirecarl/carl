@@ -48,7 +48,7 @@ export interface ChatPlatform {
   ): Promise<void>;
   uploadFile?(ref: ThreadRef, file: ChatFile, privateTo?: MemberId): Promise<void>;
   postMessage(ref: ThreadRef, markdown: string): Promise<string>;
-  updateMessage(ref: ThreadRef, ts: string, markdown: string): Promise<void>;
+  updateMessage(ref: ThreadRef, ts: string, text: string, format?: "plain"): Promise<void>;
 }
 
 export interface MemberProfiles {

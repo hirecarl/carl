@@ -1,3 +1,4 @@
+import { escapeSlack } from "./escape.js";
 import { UpstreamError } from "@carl/core";
 import type { ChatMessage, InboundMessage, ThreadRef } from "@carl/core";
 import type { SlackAPIClient } from "slack-web-api-client";
@@ -275,6 +276,18 @@ export async function updateMessage(
   channel: string,
   ts: string,
   text: string,
+  format?: "plain",
 ) {
-  await slackCall("chat.update", () => client.chat.update({ channel, ts, text }));
+  await slackCall("chat.update", () =>
+    client.chat.update({
+      channel,
+      ts,
+      text: format === "plain" ? escapeSlack(text) : text,
+      ...(format === "plain" && {
+        parse: "none",
+        link_names: false,
+        blocks: [{ type: "section", text: { type: "plain_text", text } }],
+      }),
+    }),
+  );
 }

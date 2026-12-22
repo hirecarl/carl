@@ -34,3 +34,7 @@ Carl reads untrusted content (web pages, issues, emails, Slack messages) and hol
 ## Addendum: readable approval messages (2026-12)
 
 - The message lists every argument in plain words. The exact JSON sits below it, folded, and starts open if the plain version had to shorten anything. Argument values are untrusted, so they are shown as literal text and can't imitate another argument.
+
+## Addendum
+
+[ADR 0043](0043-always-allow-from-approval-cards.md) lets a Slack workspace admin grant automatic use of an eligible connection tool until the task reads outside content.

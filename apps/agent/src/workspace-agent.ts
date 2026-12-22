@@ -25,6 +25,9 @@ import {
   reservationId,
   taskId,
   workspaceId,
+  connectionId,
+  mcpActor,
+  mcpToolRequest,
   graceNudge,
 } from "@carl/core";
 import type {
@@ -47,7 +50,15 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import { monthlyPeriod, quoteModelCost } from "@carl/metering";
-import { MAX_HOME_RECEIPTS, SlackChatPlatform, channelObservation } from "@carl/slack";
+import type { SlackScheduleMessage } from "@carl/slack";
+import {
+  MAX_HOME_RECEIPTS,
+  SlackChannels,
+  SlackChatPlatform,
+  channelObservation,
+  slackScheduleMessage,
+  slackErrorCode,
+} from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
 import { Agent } from "agents";
 import { z } from "zod";
@@ -85,6 +96,8 @@ import {
   draftOwner,
   draftSchedule,
   newSchedule,
+  handoverDecision,
+  handoverRequest,
   scheduleAnchor,
   scheduleChange,
   scheduleEndDateChange,
@@ -154,6 +167,7 @@ import {
 } from "./workspace-limits.js";
 import { WorkspaceMemory, memoryScope } from "./workspace-memory.js";
 import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory.js";
+import { handoverDetails } from "./schedule-handover-card.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
 
@@ -191,6 +205,16 @@ type ReserveResult =
 export type TaskAdmission =
   { kind: "ok" } | { kind: "plan_inactive" } | { kind: "no_key" } | { kind: "not_installed" };
 
+const alwaysAllowRequest = z.object({
+  workspaceId,
+  actor: mcpActor,
+  connectionId,
+  tool: z.string().min(1).max(128),
+  args: mcpToolRequest.shape.args,
+});
+const alwaysAllowClick = alwaysAllowRequest.extend({ expiresAt: z.int(), id: z.string().min(1) });
+const alwaysAllowSetting = z.object({ workspaceId, setBy: memberId, shown: z.boolean() });
+
 const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
@@ -221,6 +245,8 @@ export class WorkspaceAgent extends Agent<Env> {
   };
   private settings?: {
     home: WorkspaceHome;
+    storage: WorkspaceSettings;
+    slackAdmin: (member: MemberId) => Promise<boolean>;
     admins: ReturnType<typeof workspaceAdmins>;
     currentOrg: () => Promise<OrgId | undefined>;
   };
@@ -245,9 +271,134 @@ export class WorkspaceAgent extends Agent<Env> {
     this.memory = memory;
     this.viewed = new WorkspaceContext(this.sql.bind(this));
     this.activity = new WorkspaceActivity(this.sql.bind(this), this.ctx.storage);
+    const admins = workspaceAdmins({
+      workspaceId: account,
+      chat,
+      installer: () => mode.installer(account),
+      logger,
+    });
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      slackChannelError: async (owner, channelId) => {
+        const role = await chat.memberRole(account, owner.memberId);
+        if (role !== "admin" && role !== "member")
+          return "Only verified workspace members can create Slack message schedules.";
+        try {
+          const { orgId, token } = await mode.credentials(account);
+          if (orgId !== owner.orgId) return "Carl couldn't verify this Slack installation.";
+          const channel = await new SlackChannels(token).info(channelId);
+          if (channel?.id !== channelId || channel.is_ext_shared)
+            return "Choose a public channel in this workspace.";
+          if (!channel.is_member) return "Invite Carl to that channel first.";
+        } catch (error) {
+          logger.warn("schedule.slack.channel_lookup_failed", {
+            workspaceId: account,
+            channelId,
+            code: errorCode(error),
+          });
+          return "Carl couldn't verify that channel. Choose a public channel in this workspace and invite Carl.";
+        }
+      },
+      deactivated: (member) => chat.isDeactivated(account, member),
+      notifyAdmins: async (schedule) => {
+        const { id, creator, status } = schedule;
+        try {
+          const recipients = (await admins.list())
+            .filter((member) => member !== creator)
+            .slice(0, 5);
+          let action = "Recreate or delete the schedule.";
+          if (
+            status !== "done" &&
+            !schedule.channelId.startsWith("D") &&
+            !this.integrations?.isPrivateConnection(
+              schedule.connectionId,
+              schedule.orgId ?? undefined,
+            )
+          ) {
+            const access = await Promise.allSettled(
+              recipients.map((member) =>
+                chat.canAccessChannel(account, schedule.channelId, member),
+              ),
+            );
+            if (access.some((result) => result.status === "fulfilled" && result.value))
+              action = `Offer it to another member with \`schedule ${id} handover @member\`.`;
+          }
+          const outcome =
+            status === "done"
+              ? `Carl skipped a run of finished schedule ${id}`
+              : `Carl paused schedule ${id}`;
+          const text = `${outcome} because its owner is deactivated in Slack. ${action}`;
+          for (const member of recipients) {
+            try {
+              await chat.postDirectMessage(account, member, text);
+            } catch (error) {
+              logger.warn("schedule.deactivation.dm_failed", { code: errorCode(error) });
+            }
+          }
+        } catch (error) {
+          logger.warn("schedule.deactivation.admins_failed", { code: errorCode(error) });
+        }
+      },
+      canManage: (member) => admins.isAdmin(member),
+      validateRecipient: async (schedule, member) => {
+        try {
+          if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
+            return "This schedule belongs to a different organization.";
+          if (
+            this.integrations?.isPrivateConnection(
+              schedule.connectionId,
+              schedule.orgId ?? undefined,
+            )
+          )
+            return "Schedules that use a private connection cannot be handed over.";
+          if (schedule.channelId.startsWith("D"))
+            return "Schedules that post to the owner's DM cannot be handed over.";
+          if (!(await chat.isFullWorkspaceMember(account, member)))
+            return "The recipient must be an active full member of this Slack workspace.";
+          if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
+            return "I couldn't verify that the recipient can access the destination channel.";
+          if (schedule.connectionId) {
+            const selected = await this.mcpTools({
+              actor: { memberId: member, orgId: schedule.orgId ?? undefined },
+              connectionIds: [schedule.connectionId],
+            });
+            if (selected.private || !selected.tools.length)
+              return "The recipient cannot use this schedule's workspace connection.";
+          }
+          if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
+            return "This schedule belongs to a different organization.";
+        } catch (error) {
+          logger.warn("schedule.handover.validation_failed", { code: errorCode(error) });
+          if (slackErrorCode(error) === "missing_scope")
+            return "Carl lacks the Slack permissions needed to verify access to this destination. This schedule cannot be handed over.";
+          return "I couldn't verify the recipient's access. Try again later.";
+        }
+      },
+      sendOffer: async (schedule, member, offerId) => {
+        const chosen = await this.threadModel(account);
+        const model = schedule.model ??
+          chosen.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
+        await chat.postHandoverOffer(
+          account,
+          member,
+          handoverDetails(
+            schedule,
+            member,
+            model,
+            config.MAX_OUTPUT_TOKENS,
+            schedule.connectionId
+              ? this.integrations?.connectionName(
+                  schedule.connectionId,
+                  schedule.orgId ?? undefined,
+                )
+              : undefined,
+          ),
+          schedule.prompt,
+          `${schedule.id}:${offerId}`,
+        );
+      },
+      sendDm: (member, text) => chat.postDirectMessage(account, member, text),
       modelPolicy: async (member) => {
         const role = await chat.memberRole(account, member);
         if (role === "lookup_failed") return { role };
@@ -285,12 +436,6 @@ export class WorkspaceAgent extends Agent<Env> {
       workspaceLedger: ledger,
       memberLimit: limitFor,
       storage: this.ctx.storage,
-      logger,
-    });
-    const admins = workspaceAdmins({
-      workspaceId: account,
-      chat,
-      installer: () => mode.installer(account),
       logger,
     });
     this.planUrl = mode.topUpUrl;
@@ -394,7 +539,14 @@ export class WorkspaceAgent extends Agent<Env> {
         ),
       });
     }
+    const settings = new WorkspaceSettings(this.sql.bind(this));
     this.settings = {
+      storage: settings,
+      slackAdmin: (member) =>
+        chat.isWorkspaceAdmin(account, member).catch((error: unknown) => {
+          logger.warn("admins.lookup_failed", { code: errorCode(error) });
+          return false;
+        }),
       admins,
       currentOrg,
       home: new WorkspaceHome({
@@ -408,7 +560,7 @@ export class WorkspaceAgent extends Agent<Env> {
           openai: Boolean(config.OPENAI_API_KEY),
           openrouter: config.CARL_MODE !== "hosted" && Boolean(config.OPENROUTER_API_KEY),
         },
-        settings: new WorkspaceSettings(this.sql.bind(this)),
+        settings,
         crypto: config.secretsKey === undefined ? undefined : new McpCrypto(config.secretsKey),
         memory,
         connections: (org, member, admin) => this.integrations?.homeConnections(org, member, admin),
@@ -542,6 +694,77 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async mcpScheduleRoute(request: ScheduleRouteRequest): Promise<RouteResult> {
     return (await this.integrations?.scheduleRoute(request)) ?? { kind: "none" };
+  }
+
+  async offerAlwaysAllow(raw: z.input<typeof alwaysAllowRequest>) {
+    const request = alwaysAllowRequest.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    return (
+      (await settings.currentOrg()) === request.actor.orgId &&
+      settings.storage.alwaysAllowShown() &&
+      Boolean(
+        this.integrations?.alwaysAllowCandidate(
+          request.actor,
+          request.connectionId,
+          request.tool,
+          request.args,
+        ),
+      )
+    );
+  }
+
+  async grantAlwaysAllow(raw: z.input<typeof alwaysAllowClick>) {
+    const request = alwaysAllowClick.parse(raw);
+    const settings = this.settingsFor(request.workspaceId);
+    if (!(await settings.slackAdmin(request.actor.memberId))) return "admin_required";
+    if ((await settings.currentOrg()) !== request.actor.orgId) return "unavailable";
+    if (Date.now() >= request.expiresAt) return "expired";
+    if (!settings.storage.alwaysAllowShown()) return "hidden";
+    const integration = this.integrations;
+    const row = integration?.alwaysAllowCandidate(
+      request.actor,
+      request.connectionId,
+      request.tool,
+      request.args,
+    );
+    if (!integration || !row) return "unavailable";
+    return this.ctx.storage.transactionSync(() =>
+      integration.saveAlwaysAllow(row, request.tool, request.actor, (org, actor, detail) => {
+        this.audit.record(org, {
+          id: `always:${request.id}`,
+          actor,
+          detail,
+          at: Date.now(),
+          link: null,
+        });
+      }),
+    );
+  }
+
+  async dashboardAlwaysAllow(workspace: WorkspaceId, member: MemberId) {
+    const settings = this.settingsFor(workspaceId.parse(workspace));
+    if (await settings.slackAdmin(memberId.parse(member)))
+      return settings.storage.alwaysAllowShown();
+  }
+
+  async setAlwaysAllow(raw: z.input<typeof alwaysAllowSetting>) {
+    const { workspaceId: workspace, setBy, shown } = alwaysAllowSetting.parse(raw);
+    const settings = this.settingsFor(workspace);
+    if (!(await settings.slackAdmin(setBy))) return false;
+    const org = await settings.currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      if (settings.storage.alwaysAllowShown() === shown) return;
+      const at = Date.now();
+      settings.storage.setAlwaysAllowShown(shown, setBy, at);
+      this.audit.record(org, {
+        id: crypto.randomUUID(),
+        actor: setBy,
+        at,
+        link: null,
+        detail: { kind: "always_allow_button", shown },
+      });
+    });
+    return true;
   }
 
   async callMcpTool(request: McpToolRequest) {
@@ -751,6 +974,16 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.schedulesFor().fire(scheduleOccurrence.parse(payload), id);
   }
 
+  offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
+    const request = handoverRequest.parse(raw);
+    return this.schedulesFor(request.workspaceId).offerHandover(request);
+  }
+
+  decideScheduleHandover(raw: z.input<typeof handoverDecision>) {
+    const request = handoverDecision.parse(raw);
+    return this.schedulesFor(request.workspaceId).decideHandover(request);
+  }
+
   startScheduleRun(request: ScheduleRunKey) {
     const parsed = scheduleRunKey.parse(request);
     return this.schedulesFor(parsed.workspaceId).start(parsed);
@@ -791,6 +1024,13 @@ export class WorkspaceAgent extends Agent<Env> {
   acceptScheduleWebhook(call: ScheduleWebhookCall) {
     const parsed = scheduleWebhookCall.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptWebhook(parsed);
+  }
+
+  acceptScheduleSlackMessage(call: SlackScheduleMessage) {
+    const parsed = slackScheduleMessage.parse(call);
+    return this.schedulesFor(parsed.workspaceId).acceptSlack(parsed, () =>
+      modeServices(this.env, this.config).scheduleSlackInstall(parsed.workspaceId),
+    );
   }
 
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {

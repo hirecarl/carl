@@ -53,6 +53,8 @@ Carl checks the pinned model again at confirmation and refuses to save the draft
 
 ### Delivery and billing
 
+2026-12-22: After a successful run that starts a new thread, Carl adds the answer’s opening paragraph to the channel post when there is usable public text. One-off reminders and runs that resume after approval keep their original posts. An edit failure leaves the run complete.
+
 The timer callback and queue send each get up to three attempts. If sending still fails, Carl logs the occurrence ID and leaves the run `queued` with zero attempts. The callback advances the timer and reports the send failure to the SDK. When the callback retries, the saved timer determines whether it can still retry the transition. The hourly cleanup resends queued runs with zero attempts that are between five minutes and 24 hours old. This covers active schedules and schedules that have finished firing, including one-offs. Paused and deleted schedules are excluded. A run can be enqueued twice if its first delivery has yet to claim it.
 
 Queue deliveries move a queued run to `running`. A setup error before a Slack post or runner call puts the run back in `queued` for a retry. Once Carl calls Slack to post an anchor or invokes the runner, an error ends the run as `failed` and the queue acknowledges it. A case where Slack posted the anchor and the response was lost is treated the same way. Failed, completed, and limited runs are terminal. Deliveries for paused or deleted schedules are skipped.
@@ -76,3 +78,33 @@ If the queue remains unavailable through the 24-hour recovery window, that occur
 
 - [Slack `users.info`](https://docs.slack.dev/reference/methods/users.info/)
 - [Slack user object](https://docs.slack.dev/reference/objects/user-object/)
+
+## 2026-12-21: Schedule handover and deactivated owners
+
+The schedule owner or a workspace admin can offer a handover. Carl sends the
+recipient a Slack DM with the full prompt, destination, timing, model, connection,
+and estimated model cost. An offer expires after seven days. The owner or an
+admin can cancel it or replace it with a new offer.
+
+Carl checks access before sending the prompt and again when the recipient
+accepts. The recipient must be an active full workspace member with access to
+the destination and connection. Carl applies the existing model price rule as
+the recipient. It refuses handover for private connections, personal DMs, and
+channels where the existing Slack token cannot verify access.
+Carl cannot verify access to private Slack channels with its current scopes.
+Edits to the agreed schedule details invalidate the offer. Runs can update notes
+and the next run time while an offer remains open. Pausing and resuming also
+preserve the offer. Finished and deleted schedules cannot be accepted.
+
+Acceptance changes the owner and revokes the existing webhook URL in one SQLite
+transaction. The new owner can request a fresh URL. A paused schedule stays
+paused. Queued runs, active runs, and pending approvals keep their original
+owner and billing. Carl records handover offers and decisions in the audit trail.
+
+At run time, Carl checks the run owner's Slack profile before posting or
+spending. A confirmed deactivation fails the run and pauses an active schedule
+if that member still owns it. Finished schedules stay done. Carl cancels the
+timer when it pauses the schedule and DMs up to five workspace admins, excluding
+the deactivated owner. The DM suggests recreating or deleting the schedule if
+it finished or cannot be handed over. If Slack cannot confirm deactivation, the
+run proceeds as usual.

@@ -1,5 +1,6 @@
 export * from "./agent/code-task.js";
 export * from "./agent/run-task.js";
+export { replySummary } from "./agent/reply-summary.js";
 export * from "./analysis.js";
 export { graceNudge, planMessage } from "./agent/task-helpers.js";
 export {
@@ -77,3 +78,4 @@ export type { CarlToolName } from "./commands.js";
 export { Attachments, deliverFiles, fileTools } from "./agent/file-tools.js";
 export { buildCsv, safeFilename, safeName } from "./files/csv.js";
 export { isProviderBusy, providerRetryAfterMs } from "./agent/provider-busy.js";
+export { decodeSlackMessage, matchesSlackKeyword } from "./schedule/slack-message.js";

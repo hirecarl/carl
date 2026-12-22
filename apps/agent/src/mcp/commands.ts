@@ -53,7 +53,7 @@ export const commandRequest = z.object({
   threadTs: z.string().min(1),
 });
 
-export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. For custom tools, use \`${commandUsage.toolAccess}\`. ${replyModelHelp}`;
+export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. To change tool access, use \`${commandUsage.toolAccess}\`. ${replyModelHelp}`;
 
 const reserved = new Set([
   ...mcpPresetWords,
