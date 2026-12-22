@@ -130,6 +130,12 @@ async function saveFact(team: WorkspaceId) {
   return saved.id;
 }
 
+it("omits GitHub delivery status without a webhook secret", async () => {
+  const team = newTeam();
+  const state = await (await workspace(team)).homeState({ workspaceId: team, memberId: admin });
+  expect(state.connections).not.toHaveProperty("githubDelivery");
+});
+
 it("requires a valid Slack signature", async () => {
   const response = await interact(action(newTeam(), admin, { action_id: "home:limit:open" }), "x");
   expect(response.status).toBe(401);

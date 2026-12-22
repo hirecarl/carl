@@ -1,7 +1,7 @@
 import { CarlError, orgId, workspaceId } from "@carl/core";
 import type { OrgId } from "@carl/core";
 import { createDb, githubInstallations, slackInstallations } from "@carl/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, lte, or } from "drizzle-orm";
 
 export class GitHubInstallationConflictError extends CarlError<"installation_conflict"> {
   constructor() {
@@ -36,12 +36,27 @@ export class D1GitHubInstallations {
     throw new GitHubInstallationConflictError();
   }
 
+  async recordEvent(installationId: number, receivedAt: number): Promise<void> {
+    const { lastEventAt } = githubInstallations;
+    await this.db
+      .update(githubInstallations)
+      .set({ lastEventAt: receivedAt })
+      .where(
+        and(
+          eq(githubInstallations.installationId, installationId),
+          or(isNull(lastEventAt), lte(lastEventAt, receivedAt - 5 * 60_000)),
+        ),
+      )
+      .run();
+  }
+
   listForOrg(org: OrgId) {
     return this.db
       .select({
         installationId: githubInstallations.installationId,
         accountLogin: githubInstallations.accountLogin,
         linkedAt: githubInstallations.linkedAt,
+        lastEventAt: githubInstallations.lastEventAt,
       })
       .from(githubInstallations)
       .where(eq(githubInstallations.orgId, org))

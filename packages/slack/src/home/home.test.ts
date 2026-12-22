@@ -762,3 +762,20 @@ it("links to the web app's Connections page only when there is one", () => {
     json(view(state({ connections: { mcp: undefined, github: false, webUrl } })).blocks),
   ).not.toContain(HOME_ACTIONS.manageConnections);
 });
+
+it("shows GitHub webhook status in Connections when enabled", () => {
+  const { connections } = state();
+  expect(json(view(state()).blocks)).not.toContain("No events received yet");
+  for (const [githubDelivery, expected] of [
+    [{ lastEventAt: null, verified: false }, "No events received yet"],
+    [
+      { lastEventAt: null, verified: true },
+      "Webhook verified, no issue or pull request events yet",
+    ],
+    [{ lastEventAt: 1_800_000_000_000, verified: true }, "Last event received <!date^1800000000"],
+  ] as const) {
+    const blocks = json(view(state({ connections: { ...connections, githubDelivery } })).blocks);
+    expect(blocks).toContain("*GitHub:* configured");
+    expect(blocks).toContain(expected);
+  }
+});

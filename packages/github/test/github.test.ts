@@ -48,7 +48,7 @@ it("refuses another org's installation without minting a token", async () => {
   );
   await store.link({ ...installation, accountLogin: "changed", linkedAt: 20 });
   expect(await store.listForOrg(b)).toEqual([
-    { installationId: 42, accountLogin: "acme", linkedAt: 10 },
+    { installationId: 42, accountLogin: "acme", linkedAt: 10, lastEventAt: null },
   ]);
 
   const fetcher = vi.fn<typeof fetch>((input, init) => {

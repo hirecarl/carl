@@ -27,6 +27,7 @@ import {
 } from "react-router";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
+import Dashboard from "../app/routes/dashboard.js";
 import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
 import ConnectionDetail from "../app/routes/connection.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
@@ -924,6 +925,25 @@ it("links a GitHub installation only after OAuth verifies access and rejects ano
     account_type: "Organization",
   });
   expect(JSON.stringify(row)).not.toContain("ghu_fixture");
+  const request = new Request(`${origin}/app`, { headers: { Cookie: owner.cookie } });
+  const renderDashboard = async () => {
+    const loaderData = await overviewPage(request, webServices(env, Date.now));
+    if (loaderData instanceof Response) throw new Error("Expected a dashboard");
+    const stream = await renderToReadableStream(
+      createElement(StaticRouter, {
+        location: "/app",
+        children: createElement(Dashboard, { loaderData }),
+      }),
+    );
+    return new Response(stream).text();
+  };
+  expect(await renderDashboard()).toContain("No events received yet");
+  await env.DB.prepare(
+    "UPDATE github_installations SET last_event_at = ? WHERE installation_id = 45",
+  )
+    .bind(Date.UTC(2026, 11, 22, 12, 30))
+    .run();
+  expect(await renderDashboard()).toContain("Last event received Dec 22, 12:30 UTC");
   expect(
     await env.DB.prepare("SELECT * FROM github_installations WHERE installation_id = 47").first(),
   ).toBeNull();
