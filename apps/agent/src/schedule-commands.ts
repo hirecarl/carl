@@ -8,6 +8,7 @@ import {
   formatUsd,
   isScheduleRequest,
   microUsd,
+  memberId as slackMemberId,
   modelOptionValue,
   nextFire,
   parseSchedule,
@@ -45,6 +46,7 @@ type ScheduleCommandsStore = Pick<
   | "changeScheduleEndDate"
   | "listScheduleRuns"
   | "changeScheduleWebhook"
+  | "offerScheduleHandover"
 >;
 type SavedSchedule = Extract<
   Awaited<ReturnType<WorkspaceAgent["confirmScheduleDraft"]>>,
@@ -77,7 +79,8 @@ export const scheduleHelp =
   `Use \`${commandUsage.schedules}\` to list schedules, \`${commandUsage.manageSchedule}\` to manage them, ` +
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
-  `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.`;
+  `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.` +
+  " Use `schedule <id> handover @member` to offer a handover.";
 const noDraft =
   "You don't have an open schedule draft in this thread. Drafts expire after 30 minutes.";
 const webhookSetup =
@@ -96,7 +99,7 @@ function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
 }
 
-function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
+export function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
   return `On Slack message "${escapeSlack(rule.keyword)}" in ${channelLink(rule.channelId)}`;
 }
 
@@ -119,7 +122,8 @@ function listLine(schedule: ScheduleRecord) {
 function runLine(run: ScheduleHistoryRow, tz: string) {
   const { occurrence, trigger, outcome, cost, permalink } = run;
   const link = permalink ? ` · <${permalink}|thread>` : "";
-  return `${formatLocal(occurrence, tz)} · ${trigger} · ${outcome} · ${formatUsd(microUsd(cost))}${link}`;
+  const reason = run.reason ? ` · ${escapeSlack(run.reason)}` : "";
+  return `${formatLocal(occurrence, tz)} · ${trigger} · ${outcome}${reason} · ${formatUsd(microUsd(cost))}${link}`;
 }
 
 /** The private message with a webhook URL. Only the secret's hash is stored, so it shows once. */
@@ -222,6 +226,19 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
   if (!explicit) return;
   if (/^schedules$/i.test(command)) return listSchedules(message, deps);
   if (/^schedule\b/i.test(command)) {
+    const [, handoverId, recipient] =
+      /^schedule\s+([a-z2-7]{6})\s+handover\s+(cancel|<@[A-Z0-9_]+>)$/i.exec(command) ?? [];
+    if (handoverId && recipient) {
+      const target =
+        recipient.toLowerCase() === "cancel" ? null : slackMemberId.parse(recipient.slice(2, -1));
+      return (await deps.store()).offerScheduleHandover({
+        workspaceId,
+        orgId: deps.orgId,
+        scheduleId: handoverId.toLowerCase(),
+        memberId,
+        target,
+      });
+    }
     const lower = command.toLowerCase();
     const runs = /^schedule\s+runs\s+([a-z2-7]{6})$/.exec(lower)?.[1];
     if (runs) return scheduleRuns(message, deps, runs);

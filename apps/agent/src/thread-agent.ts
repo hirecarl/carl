@@ -403,18 +403,17 @@ export class ThreadAgent extends Agent<Env> {
           permalink: await permalink(),
         };
         if (result.outcome === "limit") {
-          try {
-            await chat.postMessage(
-              ref,
-              `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`,
-            );
-          } finally {
-            await workspace.finishScheduleRun({
-              ...report,
-              outcome: "limited",
-              limitMessage: result.message,
-            });
-          }
+          const { paused } = await workspace.finishScheduleRun({
+            ...report,
+            outcome: "limited",
+            limitMessage: result.message,
+          });
+          await chat.postMessage(
+            ref,
+            paused
+              ? `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`
+              : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
+          );
         } else {
           // A run waiting for its creator's approval counts as finished.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
@@ -431,7 +430,7 @@ export class ThreadAgent extends Agent<Env> {
         }
         let retry = !started && !notInstalled;
         try {
-          const state = await workspace.finishScheduleRun({
+          const { state } = await workspace.finishScheduleRun({
             ...attempt,
             outcome: retry ? "queued" : "failed",
             ...(cost && { cost: cost() }),
