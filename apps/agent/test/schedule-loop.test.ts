@@ -142,7 +142,14 @@ beforeEach(() => {
       if (method === "chat.postMessage" || method === "chat.startStream") {
         return HttpResponse.json({ ok: true, ts: anchor });
       }
-      if (method === "assistant.threads.setStatus" || method === "chat.stopStream") {
+      if (
+        [
+          "assistant.threads.setStatus",
+          "chat.stopStream",
+          "chat.update",
+          "chat.appendStream",
+        ].includes(method)
+      ) {
         return HttpResponse.json({ ok: true });
       }
       if (method === "conversations.replies" || method === "conversations.history") {
@@ -988,6 +995,7 @@ it.each([true, false])(
     expect((await deliver(job, "first")).explicitAcks).toEqual(["first"]);
     expect((await deliver(job, "duplicate", 2)).explicitAcks).toEqual(["duplicate"]);
     expect(model.doStreamCalls).toHaveLength(1);
+    expect(slackCalls.some(({ method }) => method === "chat.update")).toBe(false);
     expect(model.doStreamCalls[0]?.prompt.filter(({ role }) => role === "user")).toEqual([
       {
         role: "user",
@@ -1076,6 +1084,7 @@ it("pauses on insufficient hosted credits or an exhausted self-host member limit
       .map(({ body }) => body.get("users")),
   ).toEqual([creator]);
   expect(model.doStreamCalls).toHaveLength(0);
+  expect(slackCalls.some(({ method }) => method === "chat.update")).toBe(false);
   expect(await runRows(f, key)).toEqual([{ state: "limited", anchor_ts: null, attempts: 1 }]);
   expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null, nextFireAt: null });
   expect(await readTimer(f, next.timerId)).toBeUndefined();
@@ -2472,6 +2481,68 @@ it("preserves existing schedule history when adding the GitHub trigger", async (
     { occurrence: 3, trigger: "github", cost_micro_usd: 8 },
   ]);
 });
+
+it.each(["channel", "thread", "edit failed", "no prose", "run failed", "output limit"])(
+  "handles a scheduled anchor for %s",
+  async (scenario) => {
+    const f = await fixture(`anchor-${scenario}`);
+    const saved = await approve(f, "every day at 9 post a summary", scenario === "thread");
+    const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+    const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+    const progress = reply("Let me check.").slice(0, -1);
+    const step = [...progress, ...toolCall("update_schedule_notes", { notes: "checked" }).slice(1)];
+    const summary = "Ready <!channel> <!here> <@U123> <!subteam^S123>.";
+    const final = scenario === "no prose" ? "- Ready" : `# Result\n**${summary}**\n\nDetails.`;
+    const finalReply = reply(final);
+    if (scenario === "output limit") {
+      finalReply[finalReply.length - 1] = {
+        type: "finish",
+        finishReason: { unified: "length", raw: "length" },
+        usage,
+      };
+    }
+    const { model } = await observeModel(
+      scheduleThreadName(job, saved),
+      step,
+      scenario === "run failed"
+        ? [{ type: "error", error: new Error("model failed") }]
+        : finalReply,
+    );
+    const failedUpdate = vi.fn(() =>
+      HttpResponse.json({ ok: false, error: "cant_update_message" }),
+    );
+    if (scenario === "edit failed") {
+      network.use(http.post("https://slack.com/api/chat.update", failedUpdate));
+    }
+    slackCalls.length = 0;
+    await f.workspace.fireSchedule(key);
+    expect((await deliver(job, "first")).explicitAcks).toEqual(["first"]);
+    expect((await deliver(job, "duplicate", 2)).explicitAcks).toEqual(["duplicate"]);
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(await runRows(f, key)).toMatchObject([
+      { state: scenario === "run failed" ? "failed" : "done", attempts: 1 },
+    ]);
+    const edits = slackCalls.filter(({ method }) => method === "chat.update");
+    if (scenario === "channel") {
+      expect(edits).toHaveLength(1);
+      const body = edits[0]?.body;
+      expect(body?.get("ts")).toBe(anchor);
+      expect(body?.get("parse")).toBe("none");
+      expect(body?.get("text")).toBe(
+        `Ready &lt;!channel&gt; &lt;!here&gt; &lt;@U123&gt; &lt;!subteam^S123&gt;.\n\nDetails in the thread. Scheduled task ${saved.id}: post a summary`,
+      );
+      expect(body?.get("blocks")).toContain(
+        JSON.stringify({
+          type: "plain_text",
+          text: `${summary}\n\nDetails in the thread. Scheduled task ${saved.id}: post a summary`,
+        }),
+      );
+    } else {
+      expect(edits).toHaveLength(0);
+    }
+    expect(failedUpdate).toHaveBeenCalledTimes(scenario === "edit failed" ? 1 : 0);
+  },
+);
 
 function offerKey() {
   const raw: unknown = JSON.parse(

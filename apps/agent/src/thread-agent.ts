@@ -8,6 +8,7 @@ import {
   modelOptionValue,
   planMessage,
   replyPrivately,
+  replySummary,
   runCodeTask,
   runMcpTask,
   runTask,
@@ -64,7 +65,7 @@ import type {
   ScheduleTestReport,
 } from "./schedule-records.js";
 import { meterRun } from "./schedule-report.js";
-import { shortSlackPrompt } from "./slack-text.js";
+import { shortSchedulePrompt, shortSlackPrompt } from "./slack-text.js";
 import { instructionsCommand } from "./instructions-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
@@ -387,7 +388,17 @@ export class ThreadAgent extends Agent<Env> {
                 }),
           },
         );
-        const input = { id, ref, memberId: creator, model, maxOutputTokens, prompt, schedule };
+        const capturePublicReply = destination.threadTs === null && rule.kind !== "once";
+        const input = {
+          id,
+          ref,
+          memberId: creator,
+          model,
+          maxOutputTokens,
+          prompt,
+          schedule,
+          capturePublicReply,
+        };
         permalink = taskLink(chat, ref, id);
         started = true;
         const result = await this.executeTask({ ...input, text: prompt }, thread, {
@@ -417,7 +428,27 @@ export class ThreadAgent extends Agent<Env> {
           // A run waiting for its creator's approval counts as finished.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
           const outcome = result.outcome === "failed" ? "failed" : "done";
-          await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
+          const { state } = await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
+          if (state === "done" && result.outcome === "done") {
+            const summary = replySummary(result.publicReply);
+            if (summary) {
+              try {
+                await chat.updateMessage(
+                  ref,
+                  threadTs,
+                  // The prompt stays, so a follow-up in the thread still has the request.
+                  `${summary}\n\nDetails in the thread. Scheduled task ${scheduleId}: ${shortSchedulePrompt(prompt)}`,
+                  "plain",
+                );
+              } catch {
+                agentLogger().warn("schedule.anchor.update_failed", {
+                  workspaceId,
+                  scheduleId,
+                  taskId: id,
+                });
+              }
+            }
+          }
         }
       } catch (error) {
         const logger = agentLogger();

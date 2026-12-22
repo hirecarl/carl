@@ -167,7 +167,8 @@ it("caps the loop at ten model steps and meters each step in order", async () =>
 it("refuses calls past the twelve-call budget, including a parallel batch", async () => {
   const call: [string, string] = ["call_tool", callInput(`${linear}/list_issues`)];
   const { deps, reply, model } = fixture(() => toolCalls(Array<[string, string]>(15).fill(call)));
-  await runMcpTask(task, deps);
+  const result = await runMcpTask({ ...task, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(deps.callTool).toHaveBeenCalledTimes(12);
   expect(model.doStreamCalls).toHaveLength(1);
   expect(reply.finish).toHaveBeenCalledWith(expect.stringContaining("task limit"));
@@ -263,7 +264,8 @@ it("posts a private answer with bare source URLs", async () => {
   const { deps } = fixture(() =>
     textReply("See <https://example.org/issues/1|https://other.example/>."),
   );
-  await runMcpTask({ ...task, privateReply: true }, deps);
+  const result = await runMcpTask({ ...task, privateReply: true, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(deps.chat.postPrivateMessage).toHaveBeenCalledExactlyOnceWith(
     task.ref,
     task.memberId,
@@ -415,7 +417,7 @@ it("keeps the tools and the prompt prefix stable across steps", async () => {
       () => textReply("Done"),
     ]),
   );
-  await runMcpTask(task, deps);
+  await runMcpTask(task, { ...deps, workspaceInstructions: "Use bullet points." });
   const steps = model.doStreamCalls;
   expect(steps).toHaveLength(3);
   const [first] = steps;
@@ -426,6 +428,9 @@ it("keeps the tools and the prompt prefix stable across steps", async () => {
   ]);
   for (const step of steps) expect(JSON.stringify(step.tools)).toBe(JSON.stringify(first?.tools));
   const system = JSON.stringify(first?.prompt[0]);
+  expect(system).toMatch(
+    /open with a one- or two-sentence summary.*<workspace_instructions>.*Use bullet points/u,
+  );
   // Sorted by name, with Carl's summaries only.
   expect(system).toContain(
     `Connected services:\\n- Linear (${linear}): look up issues\\n- Tavily (${tavily}): search the web`,
@@ -485,7 +490,8 @@ it("replies privately once a private connection's tool is called", async () => {
     ...entry,
     private: entry.connectionId === linear,
   }));
-  await runMcpTask({ ...task, catalog }, deps);
+  const result = await runMcpTask({ ...task, catalog, capturePublicReply: true }, deps);
+  expect(result.outcome).toEqual({ outcome: "done" });
   expect(reply.finish).not.toHaveBeenCalled();
   expect(deps.chat.postPrivateMessage).toHaveBeenCalledWith(
     task.ref,

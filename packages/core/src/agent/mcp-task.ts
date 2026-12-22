@@ -38,6 +38,7 @@ import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
 import type { ResultReadOptions, ResultStore } from "./task-results.js";
+import { summaryInstruction } from "./reply-summary.js";
 import { runToolLoop } from "./tool-loop.js";
 
 const instructions = [
@@ -272,6 +273,7 @@ export async function runMcpTask(
     .join("\n");
 
   let answer: string | undefined;
+  let finalText: string | undefined;
   let outcome: TaskOutcome = { outcome: "done" };
   try {
     signal.throwIfAborted();
@@ -298,6 +300,7 @@ export async function runMcpTask(
       (await runToolLoop(task, deps, messages, {
         instructions: [
           instructions,
+          summaryInstruction,
           ...analysis.instructions,
           ...(task.commands ? [commandInstruction] : []),
           connectionList(catalog),
@@ -322,13 +325,15 @@ export async function runMcpTask(
           }
           return Promise.resolve(null);
         },
-        complete: ({ toolCalls, text }) => {
+        complete: ({ toolCalls, text, finishReason }) => {
           analysis.throwIfStopped();
           // The step that asked is already settled; the task waits without a reservation.
           if (gate.pending) return "";
           if (atCallLimit) return limit;
-          if (!toolCalls.length)
+          if (!toolCalls.length) {
+            if (finishReason === "stop") finalText = text;
             return text || "Carl couldn't find an answer with the connected tools.";
+          }
         },
       })) ?? limit;
     if (gate.pending) {
@@ -388,6 +393,15 @@ export async function runMcpTask(
   } finally {
     await analysis.dispose();
     if (!task.privateReply) await chat.setStatus(ref, "");
+  }
+  if (
+    outcome.outcome === "done" &&
+    task.capturePublicReply &&
+    finalText &&
+    !privateReply &&
+    !stop?.aborted
+  ) {
+    outcome = { outcome: "done", publicReply: finalText };
   }
   return { outcome, reconnect: [...reconnect] };
 }
