@@ -31,6 +31,7 @@ import { sameModel } from "./model-choices.js";
 import type { RouteResult } from "./mcp/workspace.js";
 import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
+import { channelLink, slackScheduleDescription } from "./schedule-handover-card.js";
 import { shortSlackPrompt } from "./slack-text.js";
 import { errorCode } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
@@ -87,20 +88,12 @@ const webhookSetup =
   "Schedule webhooks need `CARL_AGENT_URL`, the public URL of Carl's agent. Ask whoever runs Carl to set it.";
 const forbidden = "Only the creator or a workspace admin or owner can change this schedule.";
 
-function channelLink(channelId: string) {
-  return `<#${channelId}>`;
-}
-
 function missingSchedule(id: string) {
   return `I couldn't find schedule ${id}. Use \`schedules\` to check the ID.`;
 }
 
 function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
-}
-
-export function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
-  return `On Slack message "${escapeSlack(rule.keyword)}" in ${channelLink(rule.channelId)}`;
 }
 
 function listLine(schedule: ScheduleRecord) {

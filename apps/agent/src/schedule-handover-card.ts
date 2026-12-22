@@ -12,8 +12,15 @@ import type { MemberId, ModelSpec } from "@carl/core";
 import { quoteModelCost } from "@carl/metering";
 import { escapeSlack } from "@carl/slack";
 import { parseGitHubReference } from "@carl/github";
-import { slackScheduleDescription } from "./schedule-commands.js";
 import type { ScheduleRecord } from "./schedule-records.js";
+
+export function channelLink(channelId: string) {
+  return `<#${channelId}>`;
+}
+
+export function slackScheduleDescription(rule: Extract<ScheduleRecord["rule"], { kind: "slack" }>) {
+  return `On Slack message "${escapeSlack(rule.keyword)}" in ${channelLink(rule.channelId)}`;
+}
 
 export function handoverDetails(
   schedule: ScheduleRecord,

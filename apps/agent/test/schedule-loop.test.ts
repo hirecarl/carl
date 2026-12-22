@@ -2884,6 +2884,10 @@ it("transfers future charges and revokes the webhook while queued and running oc
 it("offers a Slack message schedule with its trigger and charges matching messages to the new owner", async () => {
   const f = await fixture("handover-slack-trigger");
   slackSource();
+  // Self-host caches the workspace of each bot token, so this one needs its own.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
   network.use(
     http.post("https://slack.com/api/auth.test", () =>
       HttpResponse.json({
