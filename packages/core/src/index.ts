@@ -1,5 +1,6 @@
 export * from "./agent/code-task.js";
 export * from "./agent/run-task.js";
+export { replySummary } from "./agent/reply-summary.js";
 export * from "./analysis.js";
 export { graceNudge, planMessage } from "./agent/task-helpers.js";
 export {
