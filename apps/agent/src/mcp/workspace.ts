@@ -409,6 +409,16 @@ export class WorkspaceMcp {
     return this.services.store;
   }
 
+  connectionName(id: string, org?: OrgId) {
+    const row = this.store.get(id);
+    return row && this.belongs(row, org) ? row.name : undefined;
+  }
+
+  isPrivateConnection(id: string | null, org?: OrgId) {
+    const row = id ? this.store.get(id) : undefined;
+    return row !== undefined && this.belongs(row, org) && row.visibility === "private";
+  }
+
   private belongs(row: McpConnection, org?: OrgId) {
     return row.workspace_id === this.services.workspace && row.org_id === (org ?? null);
   }

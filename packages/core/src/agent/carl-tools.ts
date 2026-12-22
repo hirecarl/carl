@@ -9,6 +9,7 @@ import {
   toolAccess,
 } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
+import { memberId } from "../ids.js";
 import { connectionId } from "../mcp/contracts.js";
 import { mcpPreset } from "../mcp/presets.js";
 import { decideCarlToolPolicy } from "../tool-policy.js";
@@ -47,8 +48,9 @@ export interface CarlCommands {
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
 const scheduleManagement = z.object({
   id: scheduleId,
-  action: z.enum([...scheduleAction.options, "set_end_date"]),
+  action: z.enum([...scheduleAction.options, "set_end_date", "handover"]),
   endDate: z.string().max(64).nullable().optional(),
+  member: memberId.optional(),
 });
 const factId = z.int().positive();
 const fact = z.string().min(1).max(1_000);
@@ -94,7 +96,7 @@ const descriptions: Record<CarlToolName, string> = {
   create_schedule: `Draft a schedule to confirm. Example: \`${commandUsage.recurringWithEnd}\`. Set model to the requested ID, optionally provider-qualified.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
-    "Run, pause, resume or delete a schedule by ID. Delete needs approval. Use set_end_date with endDate (e.g. Jan 31, or null to clear).",
+    "Manage schedule by ID. Delete needs approval. set_end_date takes endDate (Jan 31 or null). handover takes a Slack member ID and sends an offer.",
   list_schedule_runs: same(commandUsage.scheduleRuns),
   schedule_webhook: `${same(commandUsage.scheduleWebhook)} Create also replaces the URL. A member approves delete first.`,
   remember: `Save a fact for this conversation. ${same(commandUsage.remember)}`,

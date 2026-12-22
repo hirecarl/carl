@@ -4,7 +4,7 @@ import type { InboundMessage, ThreadRef } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { channelObservation } from "@carl/slack";
 import { z } from "zod";
-import { scheduleRunKey } from "./schedule-records.js";
+import { handoverDecision, scheduleRunKey } from "./schedule-records.js";
 
 export const threadRef = z.object({
   workspaceId,
@@ -40,10 +40,12 @@ export type MessageJob = z.infer<typeof messageJob>;
 
 export const scheduleJob = scheduleRunKey.extend({ kind: z.literal("schedule") });
 export type ScheduleJob = z.infer<typeof scheduleJob>;
+export const handoverJob = handoverDecision.extend({ kind: z.literal("handover") });
 export const queueJob = z.union([
   messageJob,
   scheduleJob,
   approvalJob,
+  handoverJob,
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
 

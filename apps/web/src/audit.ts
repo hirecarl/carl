@@ -69,6 +69,10 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         deleted: "deleted",
         webhook_created: "created the webhook for",
         webhook_rotated: "rotated the webhook secret for",
+        handover_offered: "offered to hand over",
+        handover_accepted: "accepted ownership of",
+        handover_declined: "declined ownership of",
+        handover_cancelled: "cancelled the handover of",
         webhook_removed: "removed the webhook for",
       };
       return `${who} ${actions[detail.action]} scheduled task ${detail.id}.`;
