@@ -39,6 +39,8 @@ export const mcpPreset = z.enum([
   "klaviyo",
   "coda-docs",
   "hex-tech",
+  "make-com",
+  "framer",
 ]);
 export type McpPreset = z.output<typeof mcpPreset>;
 
@@ -101,7 +103,7 @@ interface PreRegisteredClient {
   readonly params?: Readonly<Record<string, string>>;
 }
 
-interface McpPresetDefinition {
+export interface McpPresetDefinition {
   readonly name: string;
   readonly url: string;
   /**
@@ -116,6 +118,8 @@ interface McpPresetDefinition {
    * exchanging the code: Carl registers a client dynamically instead.
    */
   readonly registerClient?: true;
+  /** Require dynamic registration with this token endpoint authentication method. */
+  readonly tokenEndpointAuthMethod?: "client_secret_post";
   /** Personal data such as mail: the connection is private to the member who connects it. */
   readonly private?: true;
   /**
@@ -123,7 +127,7 @@ interface McpPresetDefinition {
    * checked against its published tool list. Every other tool asks first.
    */
   readonly readOnly: ReadonlySet<string>;
-  /** What the read-only tools let Carl do, for the connected message. */
+  /** What Carl can do with the connection, for the catalog and connected message. */
   readonly capabilities: string;
   /** Other words that name the preset in requests and in `connect`. */
   readonly aliases?: readonly string[];
@@ -1220,6 +1224,7 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     // Each member connects their own account because it can read their private docs.
     url: "https://docs.superhuman.com/apis/mcp",
     auth: "oauth",
+    tokenEndpointAuthMethod: "client_secret_post",
     private: true,
     aliases: ["coda.io", "coda docs", "superhuman docs"],
     docs: "https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Superhuman-Docs-MCP",
@@ -1248,6 +1253,28 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     // Threads, notebook contents and outputs, data connections and code execution ask.
     readOnly: new Set(["search_projects", "get_project"]),
   },
+  "make-com": {
+    name: "Make",
+    url: "https://mcp.make.com/v2",
+    auth: "oauth",
+    tokenEndpointAuthMethod: "client_secret_post",
+    private: true,
+    docs: "https://help.make.com/make-mcp-server",
+    aliases: ["make.com"],
+    capabilities: "run your scenarios and manage them on paid plans",
+    // Make does not publish its tool names, so every tool asks by default.
+    readOnly: new Set(),
+  },
+  framer: {
+    name: "Framer",
+    url: "https://mcp.framer.com/mcp",
+    auth: "oauth",
+    private: true,
+    docs: "https://www.framer.com/help/articles/getting-started-with-framer-mcp/",
+    capabilities: "work with your site pages, layouts and CMS content",
+    // Framer does not publish its tool names, so every tool asks by default.
+    readOnly: new Set(),
+  },
 };
 
 /** The clients one workspace may use: those without a workspace list, or whose list names it. */
@@ -1270,6 +1297,12 @@ export function presetNotSetUp(preset: McpPreset, clients: McpOAuthClients) {
 /** Words that name each preset in requests: its key and aliases. */
 function presetWords(preset: McpPreset) {
   return [preset, ...(mcpPresets[preset].aliases ?? [])];
+}
+
+/** A name to show users when explaining how to select a preset in a request. */
+export function presetMention(preset: McpPreset): string {
+  const { name, aliases } = mcpPresets[preset];
+  return presetWords(preset).includes(name.toLowerCase()) ? name : (aliases?.[0] ?? preset);
 }
 
 /** The preset a word names, by key or alias, ignoring case. */

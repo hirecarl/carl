@@ -809,6 +809,7 @@ function mockOAuthMcp(
   offered: readonly FixtureTool[],
   scopes?: readonly string[],
   metadataDocuments = false,
+  tokenAuth: "none" | "client_secret_post" = "none",
 ) {
   const { origin, pathname } = new URL(url);
   const resource = `${origin}/.well-known/oauth-protected-resource${pathname}`;
@@ -817,6 +818,8 @@ function mockOAuthMcp(
     clientId: null as string | null,
     registered: 0,
     exchanges: 0,
+    refreshes: 0,
+    expired: false,
   };
   network.use(
     http.get(resource, () =>
@@ -835,23 +838,39 @@ function mockOAuthMcp(
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none"],
+        token_endpoint_auth_methods_supported: [tokenAuth],
         ...(metadataDocuments && { client_id_metadata_document_supported: true }),
       }),
     ),
     http.post(`${issuer}/register`, async ({ request }) => {
       pkce.registered++;
-      const meta = z.object({ redirect_uris: z.url().array() }).parse(await request.json());
+      const meta = z
+        .object({
+          redirect_uris: z.url().array(),
+          token_endpoint_auth_method: z.literal(tokenAuth),
+        })
+        .parse(await request.json());
       return HttpResponse.json({
         ...meta,
         client_id: "oauth-fixture",
-        client_secret: clientSecret,
-        token_endpoint_auth_method: "none",
+        ...(tokenAuth === "client_secret_post" && { client_secret: clientSecret }),
       });
     }),
     http.post(`${issuer}/token`, async ({ request }) => {
-      pkce.exchanges++;
       const data = new URLSearchParams(new TextDecoder().decode(await request.arrayBuffer()));
+      if (tokenAuth === "client_secret_post") {
+        expect(data.get("client_id")).toBe("oauth-fixture");
+        expect(data.get("client_secret")).toBe(clientSecret);
+        expect(request.headers.get("authorization")).toBeNull();
+      } else {
+        expect(data.get("client_secret")).toBeNull();
+      }
+      if (data.get("grant_type") === "refresh_token") {
+        expect(data.get("refresh_token")).toBe(oauthRefresh);
+        pkce.refreshes++;
+        return HttpResponse.json({ access_token: `${oauthToken}-renewed`, token_type: "Bearer" });
+      }
+      pkce.exchanges++;
       expect(data.get("code")).toBe("fixture-authorization-code");
       const verifier = z
         .string()
@@ -869,7 +888,8 @@ function mockOAuthMcp(
   mockMcp(
     url,
     (request) => {
-      if (request.headers.get("authorization") !== `Bearer ${oauthToken}`) {
+      const accepted = pkce.expired ? `${oauthToken}-renewed` : oauthToken;
+      if (request.headers.get("authorization") !== `Bearer ${accepted}`) {
         return new HttpResponse(null, {
           status: 401,
           headers: { "www-authenticate": `Bearer resource_metadata="${resource}"` },
@@ -1290,6 +1310,79 @@ it("connects Plain with its required scopes and asks before opening customer con
   const id = z.string().parse(chosen.tools[0]?.connectionId);
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
+
+it.each([
+  ["make.com", "Make", "https://mcp.make.com/v2", undefined, "client_secret_post"],
+  ["framer", "Framer", "https://mcp.framer.com/mcp", ["mcp:project"], "none"],
+  [
+    "coda-docs",
+    "Superhuman Docs",
+    "https://docs.superhuman.com/apis/mcp",
+    undefined,
+    "client_secret_post",
+  ],
+] as const)(
+  "connects %s privately and asks before running any tool",
+  async (target, name, url, scopes, tokenAuth) => {
+    const pkce = mockOAuthMcp(
+      url,
+      [{ name: "fixture_tool", inputSchema: readArgs, annotations: { readOnlyHint: true } }],
+      scopes,
+      tokenAuth === "client_secret_post",
+      tokenAuth,
+    );
+    const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+    const start = await stub.mcpCommand({
+      actor: admin,
+      ...anchor,
+      action: { kind: "connect", target, private: false },
+    });
+    const begin = await browser(connectUrl(start.text));
+    const authorize = new URL(z.url().parse(begin.headers.get("location")));
+    expect(authorize.searchParams.get("scope")).toBe(scopes?.join(" ") ?? null);
+    expect((await browser(approve(begin, pkce).href)).status).toBe(200);
+    expect(pkce.registered).toBe(1);
+    expect(pkce.exchanges).toBe(1);
+    if (target !== "coda-docs") {
+      const summary = messages.find(({ text }) => text.includes(`${name} is connected.`));
+      expect(summary?.text).toContain("0 run automatically, 1 ask first");
+      expect(summary?.text).toContain(
+        `Mention ${target === "framer" ? name : target} and Carl can`,
+      );
+      expect(summary?.text).toContain("asking you before each call");
+    }
+    const request = { text: target };
+    const chosen = await stub.mcpTools({ actor: admin, ...request });
+    expect(chosen.private).toBe(true);
+    expect(chosen.tools.map(({ name, policy }) => [name, policy])).toEqual([
+      ["fixture_tool", "ask"],
+    ]);
+    expect((await stub.mcpTools({ actor: member, ...request })).catalog).toEqual([]);
+    const id = z.string().parse(chosen.tools[0]?.connectionId);
+    pkce.expired = true;
+    await restart(stub);
+    const resumed = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+    await expect(
+      resumed.callMcpTool({
+        actor: admin,
+        taskId: taskId.parse("preset-refresh"),
+        connectionId: id,
+        tool: "fixture_tool",
+        args: { query: "refresh" },
+        approved: true,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(pkce.refreshes).toBe(1);
+    expect(pkce.registered).toBe(1);
+    const raw = await runInDurableObject(resumed, async (_agent, state) =>
+      JSON.stringify([...(await state.storage.list()).entries()]),
+    );
+    expect(raw).toContain("/carl/client");
+    expect(raw).not.toContain(clientSecret);
+    await resumed.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+  },
+  25_000,
+);
 
 it("connects the Stripe preset with an agent key and asks before writes", async () => {
   let accepted = true;
