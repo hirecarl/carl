@@ -34,6 +34,8 @@ const logos: Readonly<Record<McpPreset, string>> = {
   "apollo-io": "/assets/logos/apollo-io.png",
   klaviyo: "/assets/logos/klaviyo.png",
   "hex-tech": "/assets/logos/hex-tech.svg",
+  "make-com": "/assets/logos/make.svg",
+  framer: "/assets/logos/framer.svg",
   "monday-com": "/assets/logos/monday-com.png",
   attio: "/assets/logos/attio.png",
   amplitude: "/assets/logos/amplitude.png",

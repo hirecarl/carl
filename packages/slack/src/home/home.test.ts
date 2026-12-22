@@ -227,7 +227,7 @@ it("lists the presets that aren't connected yet with their connect commands", ()
     ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`),",
   );
   expect(text).toContain(
-    "Apollo (`connect apollo-io`), Superhuman Docs (`connect coda-docs`), Hex (`connect hex-tech`).",
+    "Apollo (`connect apollo-io`), Superhuman Docs (`connect coda-docs`), Hex (`connect hex-tech`), Make (`connect make-com`), Framer (`connect framer`).",
   );
   expect(text).not.toContain("connect notion");
   expect(text).not.toContain("Not set up on this deployment");

@@ -12,12 +12,17 @@ import {
 
 describe("MCP presets", () => {
   it.each(mcpPreset.options)(
-    "%s points at a vendor HTTPS endpoint with a curated read list",
+    "%s points at a vendor HTTPS endpoint and uses the expected default Auto policy",
     (preset) => {
       const { url, auth, key, docs, readOnly } = mcpPresets[preset];
       expect(new URL(url).protocol).toBe("https:");
       expect(new URL(docs).protocol).toBe("https:");
-      expect(readOnly.size).toBeGreaterThan(0);
+      if (preset === "make-com" || preset === "framer") {
+        expect(readOnly.size).toBe(0);
+        expect(mcpPresets[preset].private).toBe(true);
+      } else {
+        expect(readOnly.size).toBeGreaterThan(0);
+      }
       // Bearer presets explain which key to paste; OAuth presets never show a key form.
       expect(key !== undefined).toBe(auth === "bearer");
     },
@@ -69,6 +74,8 @@ describe("MCP presets", () => {
       klaviyo: ["oauth", "https://mcp.klaviyo.com/mcp"],
       "coda-docs": ["oauth", "https://docs.superhuman.com/apis/mcp"],
       "hex-tech": ["oauth", "https://app.hex.tech/mcp"],
+      "make-com": ["oauth", "https://mcp.make.com/v2"],
+      framer: ["oauth", "https://mcp.framer.com/mcp"],
     });
   });
 
@@ -146,6 +153,19 @@ describe("MCP presets", () => {
     expect(findMcpPreset(alias)).toBe(preset);
     expect(selectConnections(`show updates from ${alias}`, connections)).toEqual(connections);
     expect(selectConnections(unrelated, connections)).toEqual([]);
+  });
+
+  it("selects Make only by its preset key or domain", () => {
+    const connections = [{ name: "Make", preset: mcpPreset.enum["make-com"] }];
+    expect(findMcpPreset("make")).toBeUndefined();
+    for (const name of ["make-com", "Make.com"]) {
+      expect(findMcpPreset(name)).toBe("make-com");
+      expect(selectConnections(`run a scenario in ${name}`, connections)).toEqual(connections);
+    }
+    for (const request of ["make a chart", "make me a report"]) {
+      expect(couldSelectMcpConnection(request)).toBe(false);
+      expect(selectConnections(request, connections)).toEqual([]);
+    }
   });
 
   it("uses private connections for Apollo, Superhuman Docs and Hex", () => {

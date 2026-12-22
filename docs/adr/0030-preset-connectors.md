@@ -53,3 +53,14 @@ Four more vendors' servers accept dynamic registration, checked against each ser
 | Intercom | `https://mcp.intercom.com/mcp` | The read tools in Intercom's [docs](https://developers.intercom.com/docs/guides/mcp). EU workspaces connect `https://mcp.eu.intercom.com/mcp` by URL. |
 
 All four use OAuth, and each tool outside its Auto list asks, as above.
+
+## Addendum, 2026-12-22: Make and Framer
+
+| Vendor | Endpoint | OAuth |
+| --- | --- | --- |
+| Make | `https://mcp.make.com/v2` | Dynamic registration, S256 and `client_secret_post`. Members choose an organization and scopes at sign-in. [Docs](https://developers.make.com/mcp-server/make-mcp-server) |
+| Framer | `https://mcp.framer.com/mcp` | Dynamic registration, S256 and public clients with the `mcp:project` scope. [Docs](https://www.framer.com/help/articles/getting-started-with-framer-mcp/) |
+
+Carl requests `client_secret_post` when dynamically registering with Make and Superhuman Docs.
+
+Both connections are private to the member who signs in. Neither vendor publishes tool names, so both Auto lists are empty and every tool asks by default.

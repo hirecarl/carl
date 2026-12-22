@@ -128,7 +128,7 @@ Needs a [Tavily connection](apps/agent/README.md#connect-services-with-mcp) with
 - **Self-host on Cloudflare.** Use your own model key. Follow the [agent setup guide](apps/agent/README.md) to create your Slack app, deploy Carl, and optionally enable coding.
 - **Develop the hosted version.** Run the [web control plane](apps/web/README.md) alongside the [Slack agent](apps/agent/README.md) to work on sign-in, prepaid credits, or usage history.
 
-Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain and Klaviyo. Members can connect their own Granola, Apollo, Superhuman Docs and Hex accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp).
+Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain and Klaviyo. Members can connect their own Granola, Apollo, Superhuman Docs, Hex, Make and Framer accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp).
 
 ## Contribute
 

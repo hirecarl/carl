@@ -5,7 +5,7 @@ import {
   mcpPresets,
   presetNotSetUp,
 } from "@carl/core";
-import type { McpOAuthClients, McpPreset, OrgId } from "@carl/core";
+import type { McpOAuthClients, McpPreset, McpPresetDefinition, OrgId } from "@carl/core";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { z } from "zod";
 import type { McpCrypto } from "./crypto.js";
@@ -122,7 +122,7 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     private readonly cipher: McpCrypto,
     private readonly bearer: (id: string) => (() => Promise<string | undefined>) | undefined,
     private readonly preRegistered: (id: string) => Promise<PreRegisteredSignIn | undefined>,
-    private readonly registers: (id: string) => boolean = () => false,
+    private readonly presetFor: (id: string) => McpPresetDefinition | undefined,
   ) {
     super(storage, workspace, callback, clientMetadataUrl ? { clientMetadataUrl } : {});
     this.metadataUrl = clientMetadataUrl;
@@ -136,19 +136,27 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
 
   private readonly metadataUrl: string | undefined;
 
-  private ownMetadataUrl() {
+  private registrationPreset() {
+    if (this.signInFirst) return;
     let id: string;
     try {
       id = this.serverId;
     } catch {
       // The SDK sets the connection before it signs in.
-      return this.metadataUrl;
+      return;
     }
-    return this.registers(id) ? undefined : this.metadataUrl;
+    return this.presetFor(id);
+  }
+
+  private ownMetadataUrl() {
+    const preset = this.registrationPreset();
+    return preset?.registerClient || preset?.tokenEndpointAuthMethod ? undefined : this.metadataUrl;
   }
 
   override get clientMetadata() {
-    return mcpClientMetadata(this.redirectUrl);
+    const metadata = mcpClientMetadata(this.redirectUrl);
+    const method = this.registrationPreset()?.tokenEndpointAuthMethod;
+    return method ? { ...metadata, token_endpoint_auth_method: method } : metadata;
   }
 
   get signInFirst() {
@@ -234,7 +242,8 @@ export class EncryptedMcpOAuthProvider extends DurableObjectOAuthClientProvider 
     if (!this.signInFirst) {
       const saved = await this.read("client", clientInformation);
       // A metadata document's ID saved before its preset switched to registration.
-      if (saved?.client_id === this.metadataUrl && !this.ownMetadataUrl()) return;
+      if (saved?.client_id === this.metadataUrl && this.registrationPreset()?.registerClient)
+        return;
       return saved;
     }
     const generation = this.generation;
