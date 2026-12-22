@@ -33,4 +33,4 @@ A workspace member can confirm a schedule that matches a keyword or phrase in on
 
 The Slack event queue handles triggers even when channel learning is off. The workspace looks up active schedules for the channel and deduplicates runs by schedule, channel and message timestamp. Each schedule accepts ten runs per rolling hour. The creator pays for the runs, and results go to the schedule's usual destination.
 
-Matched runs receive the message as untrusted data. Writes need the creator's approval, except for connection tools an admin set to `allow` (ADR 0028), as with GitHub events. The payload is cleared when the run finishes.
+Matched runs receive the message as untrusted data. Writes need the creator's approval. In runs started by a Slack message, GitHub event or webhook, an admin's `allow` (ADR 0028) covers only tools their server marks read-only, because people outside the schedule supply the text. The rule still applies after an approval resumes the run. Timer and manual runs without a payload keep using `allow` as before. The payload is cleared when the run finishes.

@@ -152,7 +152,7 @@ Put the model before the colon. If you also filter new issues by label, quote th
 
 Send `@carl on message "deploy failed" in #alerts: summarize the failed deploy` and reply `confirm`. Pick the channel from Slack's channel picker so the request contains a channel link. Choose a public channel in your workspace and invite Carl first. To choose a model, put `with <model>` before the colon.
 
-The first run waits for a matching top-level message. Matching ignores case and extra whitespace. Messages from bots, thread replies, messages that mention Carl and messages in Slack Connect channels are skipped. Each schedule accepts up to 10 runs per hour, charged to its creator. Carl passes the triggering message as untrusted data, so writes need the creator's approval, except for connection tools an admin set to `allow`.
+The first run waits for a matching top-level message. Matching ignores case and extra whitespace. Messages from bots, thread replies, messages that mention Carl and messages in Slack Connect channels are skipped. Each schedule accepts up to 10 runs per hour, charged to its creator. Carl passes the triggering message as untrusted data, so writes need the creator's approval. That includes connection tools an admin set to `allow`, unless the server marks the tool read-only. Webhook and GitHub runs work the same way.
 
 ## Connect services with MCP
 

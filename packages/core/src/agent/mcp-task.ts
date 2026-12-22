@@ -140,6 +140,12 @@ export async function runMcpTask(
   const pending = attachments.files;
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const { schedule } = task;
+  // A webhook schedule's test run says what a real run, which has a payload, would do.
+  const outside =
+    saved?.outsideTrigger ??
+    (schedule?.payload !== undefined || Boolean(schedule?.testRun && schedule.noPayload));
+  const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
@@ -176,7 +182,16 @@ export async function runMcpTask(
     if (entry.private) privateReply = true;
     const readOnly = task.schedule?.testRun ? { readOnly: true as const } : {};
     const result = await withAbort(signal, () =>
-      deps.callTool({ taskId: id, actor, connectionId, tool, args, deadline, ...readOnly }),
+      deps.callTool({
+        taskId: id,
+        actor,
+        connectionId,
+        tool,
+        args,
+        deadline,
+        ...outsideTrigger,
+        ...readOnly,
+      }),
     );
     if (!result.ok) {
       if (result.code === "needs_auth") reconnect.add(connectionId);
@@ -318,7 +333,14 @@ export async function runMcpTask(
         ...(route ? { connectionIds: route } : {}),
         privateReply,
       };
-      const state = { kind: "mcp" as const, messages, stepsUsed: progress.stepsUsed, calls, mcp };
+      const state = {
+        kind: "mcp" as const,
+        messages,
+        stepsUsed: progress.stepsUsed,
+        calls,
+        mcp,
+        ...outsideTrigger,
+      };
       if (await requestApproval(deps.approvals, gate, state)) answer = undefined;
     }
   } catch (error) {

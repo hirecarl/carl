@@ -253,12 +253,12 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
 }
 
 /** A tool whose annotations don't parse is treated as destructive: it can ask, never run alone. */
-function destructive(annotations: string) {
+function toolHints(annotations: string) {
   try {
-    const hints = toolAnnotations.safeParse(JSON.parse(annotations));
-    return !hints.success || hints.data.destructiveHint === true;
+    const { destructiveHint, readOnlyHint } = toolAnnotations.parse(JSON.parse(annotations));
+    return { destructiveHint: destructiveHint === true, readOnlyHint: readOnlyHint === true };
   } catch {
-    return true;
+    return { destructiveHint: true, readOnlyHint: false };
   }
 }
 
@@ -790,7 +790,7 @@ export class WorkspaceMcp {
         if (!tool) return notice("This server did not advertise that tool.");
         const allowed = action.kind === "allow";
         // An allow means "safe to run unattended", which a destructive tool never is.
-        if (allowed && (!tool.input_schema || destructive(tool.annotations))) {
+        if (allowed && (!tool.input_schema || toolHints(tool.annotations).destructiveHint)) {
           return notice("Carl refuses tools marked destructive or missing a usable input schema.");
         }
         this.store.setToolAccess(row.id, tool.name, actor.memberId, action.kind);
@@ -1052,7 +1052,7 @@ export class WorkspaceMcp {
   ) {
     return {
       name: tool.name,
-      destructiveHint: destructive(tool.annotations),
+      ...toolHints(tool.annotations),
       usableSchema: tool.input_schema !== "",
       access: access.get(tool.name) ?? null,
     };
@@ -1063,21 +1063,22 @@ export class WorkspaceMcp {
     row: McpConnection,
     tool: Pick<McpToolRow, "name" | "input_schema" | "annotations">,
     access: ReadonlyMap<string, "allow" | "deny">,
+    outsideTrigger = false,
   ) {
     return decideToolPolicy(
       this.policyTool(tool, access),
       { preset: row.preset },
       // Tools that aren't known reads ask anyway, so untrusted content changes nothing here.
-      { readUntrusted: false },
+      { readUntrusted: false, outsideTrigger },
     );
   }
 
   /** Cached tools with their policy. */
-  private toolsFor(row: McpConnection) {
+  private toolsFor(row: McpConnection, outsideTrigger = false) {
     const access = this.store.toolAccess(row.id);
     return this.store
       .tools(row.id)
-      .map((tool) => ({ ...tool, policy: this.policy(row, tool, access) }));
+      .map((tool) => ({ ...tool, policy: this.policy(row, tool, access, outsideTrigger) }));
   }
 
   /**
@@ -1086,7 +1087,9 @@ export class WorkspaceMcp {
    * call that can't run.
    */
   private checkTool(row: McpConnection, request: z.output<typeof mcpToolRequest>) {
-    const tool = this.toolsFor(row).find(({ name }) => name === request.tool);
+    const tool = this.toolsFor(row, request.outsideTrigger).find(
+      ({ name }) => name === request.tool,
+    );
     if (!tool) return refused("unknown_tool", "Carl refused a tool the server did not advertise.");
     if (tool.policy === "off")
       return refused("tool_off", "Carl refused a tool that is turned off.");

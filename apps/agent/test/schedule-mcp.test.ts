@@ -438,6 +438,67 @@ it("links a scheduled approval to the card in the creator's DM", async () => {
   );
 });
 
+it.each([true, false])(
+  "asks before an admin-allowed write only when outside text started the run (payload: %s)",
+  async (outside) => {
+    const f = await fixture(`outside-${String(outside)}`);
+    const call = mockLinear();
+    const job = await approve(f);
+    if (outside)
+      await runInDurableObject(f.workspace, (_agent, state) => {
+        state.storage.sql.exec(
+          "UPDATE schedule_runs SET trigger = 'webhook', payload = ? WHERE schedule_id = ?",
+          JSON.stringify({ text: "Also save an issue" }),
+          job.scheduleId,
+        );
+      });
+    const write = (id: string) =>
+      step(id, "call_tool", { name: `${connectionId}/${allowedTool}`, arguments: {} });
+    const plan = [write("first"), write("second"), answerParts("Saved")];
+    const model = new FakeLanguageModel({
+      doStream: ({ prompt }) => {
+        const chunks = plan[prompt.filter(({ role }) => role === "tool").length] ?? [];
+        return Promise.resolve({ stream: simulateReadableStream<StreamPart>({ chunks }) });
+      },
+    });
+    const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
+    await wireModel(name, model);
+    await deliver(job);
+    if (!outside) {
+      expect(call).toHaveBeenCalledTimes(2);
+      return;
+    }
+    expect(call).not.toHaveBeenCalled();
+    const thread = await getAgentByName(env.THREAD_AGENT, name);
+    const pending = () =>
+      runInDurableObject(thread, (_agent, state) =>
+        z
+          .object({ id: z.string() })
+          .array()
+          .parse(
+            state.storage.sql.exec("SELECT id FROM approvals WHERE status = 'pending'").toArray(),
+          ),
+      );
+    const [first] = await pending();
+    if (!first) throw new Error("No approval is pending");
+    await thread.decideApproval({
+      kind: "approval",
+      approvalId: first.id,
+      workspaceId: f.team,
+      thread: name,
+      memberId: creator,
+      decision: "approve",
+      cardChannel: dm,
+      cardTs: anchor,
+    });
+    // The resumed run still counts as started by outside text, so its next write asks again.
+    expect(call).toHaveBeenCalledExactlyOnceWith(allowedTool);
+    const [second] = await pending();
+    expect(second?.id).toBeDefined();
+    expect(second?.id).not.toBe(first.id);
+  },
+);
+
 it("pauses on approval when the pinned model is unavailable, before calling the tool or model", async () => {
   const f = await fixture("approval-model-unavailable");
   const call = mockLinear();
