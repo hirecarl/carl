@@ -11,7 +11,7 @@ const execInput = z.object({
   unprivileged: z.boolean().default(false),
   stdin: z
     .string()
-    .max(4 * 1024 * 1024)
+    .max(8 * 1024 * 1024)
     .optional(),
   /** Analysis runs start the container without internet access (ADR 0030). */
   internet: z.boolean().default(true),

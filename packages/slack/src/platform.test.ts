@@ -186,6 +186,36 @@ it("reads a linked reply and its thread only from the channel where Carl was tag
   expect(calls[0]?.body.get("ts")).toBe("8.000001");
 });
 
+it("keeps the files of a thread message the trigger links to", async () => {
+  const channel = { ...ref, channelId: "C123ABC", threadTs: "8.000001" };
+  const files = [{ id: "F1", mimetype: "application/pdf" }];
+  const trigger = inboundMessage.parse({
+    ...channel,
+    messageTs: "8.000003",
+    eventId: "Ev_linked_file",
+    userId: recipient,
+    text: "Summarize https://example.slack.com/archives/C123ABC/p8000002?thread_ts=8.000001",
+    trigger: "mention",
+  });
+  const { platform } = setup({
+    "conversations.replies": {
+      ok: true,
+      messages: [
+        { ts: "8.000001", user: recipient, text: "Root" },
+        { ts: "8.000002", user: recipient, text: "The contract", files },
+        // The event's own copy had no files.
+        { ts: "8.000003", user: recipient, text: "ignored", files: [{ id: "F2" }] },
+      ],
+    },
+  });
+  const thread = await platform.fetchThread(channel, trigger);
+  expect(thread.filter((message) => message.files)).toMatchObject([
+    { text: "The contract", files },
+    { text: trigger.text, files: [{ id: "F2" }] },
+  ]);
+  expect(thread.filter(({ text }) => text === "The contract")).toHaveLength(1);
+});
+
 function directMessage(viewedChannelId?: string) {
   const dm = { ...ref, channelId: "D_dm" };
   const trigger = inboundMessage.parse({

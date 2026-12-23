@@ -1,3 +1,4 @@
+import { inboundFileLimits } from "../chat.js";
 import { modelMessageSchema } from "ai";
 import type { JSONValue, ModelMessage } from "ai";
 import { z } from "zod";
@@ -36,6 +37,7 @@ export interface SuspendedTask {
   readonly toolCallId: string;
   readonly stepsUsed: number;
   readonly calls: number;
+  readonly fileReads?: number | undefined;
   readonly readUntrusted: boolean;
   readonly outsideTrigger?: true | undefined;
   readonly grantUntrusted?: boolean | undefined;
@@ -59,6 +61,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   toolCallId,
   stepsUsed: z.int().nonnegative(),
   calls: z.int().nonnegative(),
+  fileReads: z.int().min(0).max(inboundFileLimits.reads).optional(),
   readUntrusted: z.boolean(),
   outsideTrigger: z.literal(true).optional(),
   grantUntrusted: z.boolean().optional(),
@@ -137,7 +140,40 @@ export async function requestApproval(
   const { toolCallId: id } = call;
   await approvals.request({
     call,
-    state: { ...state, toolCallId: id, readUntrusted: gate.readUntrusted },
+    state: {
+      ...state,
+      messages: state.messages.map((message): ModelMessage => {
+        if (message.role === "user" && Array.isArray(message.content)) {
+          return {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === "image" || (part.type === "file" && part.mediaType.startsWith("image/"))
+                ? { type: "text", text: "Slack image omitted during approval." }
+                : part,
+            ),
+          };
+        }
+        if (message.role !== "tool") return message;
+        return {
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "tool-result" &&
+            (part.toolName === "read_file" ||
+              (state.fileReads !== undefined && part.toolName === "run_python"))
+              ? {
+                  ...part,
+                  output: {
+                    type: "text" as const,
+                    value: "Slack file contents omitted during approval.",
+                  },
+                }
+              : part,
+          ),
+        };
+      }),
+      toolCallId: id,
+      readUntrusted: gate.readUntrusted,
+    },
   });
   return true;
 }

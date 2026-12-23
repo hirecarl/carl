@@ -135,3 +135,80 @@ it.each([0, 1024 * 1024 + 1])("rejects %s bytes before any Slack request", async
   expect(openDm).not.toHaveBeenCalled();
   expect(ticket).not.toHaveBeenCalled();
 });
+
+const infoUrl = "https://slack.com/api/files.info";
+const privateFileUrl = "https://files.slack.com/files-pri/F123/notes.txt";
+const open = () => chat.downloadFile(ref, "F123", new AbortController().signal);
+
+function fileInfo(url = privateFileUrl) {
+  return http.get(infoUrl, () =>
+    HttpResponse.json({
+      ok: true,
+      file: { id: "F123", url_private: url, mimetype: "text/plain", size: 12 },
+    }),
+  );
+}
+
+it("uses the workspace bot token for metadata and Slack file bytes", async () => {
+  const lookup = vi.fn(() => Promise.resolve("workspace-specific-token"));
+  const platform = new SlackChatPlatform({ botToken: lookup }, createLogger(log));
+  network.use(
+    fileInfo(),
+    http.get(privateFileUrl, ({ request }) => {
+      expect(request.headers.get("authorization")).toBe("Bearer workspace-specific-token");
+      return HttpResponse.text("hello");
+    }),
+  );
+  await expect(
+    platform.downloadFile(ref, "F123", new AbortController().signal),
+  ).resolves.toMatchObject({
+    bytes: new TextEncoder().encode("hello"),
+  });
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(ref.workspaceId);
+});
+
+it.each(["external URL", "redirect"] as const)("never fetches an %s destination", async (kind) => {
+  const externalHost = "https://example.com/file.txt";
+  const external = vi.fn(() => HttpResponse.text("external"));
+  network.use(
+    fileInfo(kind === "external URL" ? externalHost : privateFileUrl),
+    http.get(privateFileUrl, () => HttpResponse.redirect(externalHost)),
+    http.get(externalHost, external),
+  );
+  await expect(open()).rejects.toThrow(ValidationError);
+  expect(external).not.toHaveBeenCalled();
+});
+
+it("rejects an HTML sign-in page and a response larger than its declared size", async () => {
+  network.use(
+    fileInfo(),
+    http.get(privateFileUrl, () => HttpResponse.html("<html>Sign in</html>")),
+  );
+  await expect(open()).rejects.toThrow("Slack did not return file contents");
+  network.use(
+    http.get(privateFileUrl, () => HttpResponse.arrayBuffer(new ArrayBuffer(5 * 1024 * 1024 + 1))),
+  );
+  await expect(open()).rejects.toThrow("download limit");
+});
+
+it("reports files:read when an older installation lacks the scope", async () => {
+  network.use(http.get(infoUrl, () => HttpResponse.json({ ok: false, error: "missing_scope" })));
+  await expect(open()).rejects.toMatchObject({ scope: "files:read" });
+});
+
+it.each([
+  ["a large photo", { mimetype: "image/jpeg", size: 9_000_000, original_w: 6000 }],
+  ["a HEIC photo", { mimetype: "image/heic", size: 1_000, original_w: 100 }],
+])("uses Slack's thumbnail for %s", async (_, fields) => {
+  const thumb = "https://files.slack.com/files-tmb/F123/photo_1024.png";
+  network.use(
+    http.get(infoUrl, () =>
+      HttpResponse.json({
+        ok: true,
+        file: { id: "F123", url_private: privateFileUrl, thumb_1024: thumb, ...fields },
+      }),
+    ),
+    http.get(thumb, () => HttpResponse.arrayBuffer(Uint8Array.of(1, 2, 3).buffer)),
+  );
+  await expect(open()).resolves.toMatchObject({ bytes: Uint8Array.of(1, 2, 3) });
+});

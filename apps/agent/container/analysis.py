@@ -61,8 +61,10 @@ def write_inputs(cwd, inputs):
         name = item.get("name", "")
         if not NAME.match(name) or name.strip(" .") != name or ".." in name:
             fail(f"Invalid input name: {name!r}.")
-        with open(os.path.join(folder, name), "x", encoding="utf-8") as file:
-            file.write(item.get("content", ""))
+        with open(os.path.join(folder, name), "xb") as file:
+            data = item.get("base64")
+            file.write(base64.b64decode(data, validate=True) if data is not None
+                       else item.get("content", "").encode("utf-8"))
 
 
 def limits(seconds):

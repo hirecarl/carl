@@ -30,7 +30,14 @@ const ran = (overrides: Partial<AnalysisResult> = {}): AnalysisResult => ({
   ...overrides,
 });
 
-function setup(options: { now?: number; deadline?: number; readResult?: boolean } = {}) {
+function setup(
+  options: {
+    now?: number;
+    deadline?: number;
+    readResult?: boolean;
+    readFile?: (id: string, signal: AbortSignal) => Promise<{ bytes: Uint8Array }>;
+  } = {},
+) {
   let now = options.now ?? 0;
   const sandbox = {
     run: vi.fn<AnalysisSandbox["run"]>(() => {
@@ -56,6 +63,7 @@ function setup(options: { now?: number; deadline?: number; readResult?: boolean 
     logger: createLogger(log),
     deadline: options.deadline ?? 180_000,
     signal: new AbortController().signal,
+    ...(options.readFile && { readFile: options.readFile }),
     ...(options.readResult === false
       ? {}
       : {
@@ -282,4 +290,12 @@ it("offers no tool without a sandbox, only the deployment's how-to-enable senten
   const on = taskAnalysis({ ...deps, analysis: { sandbox, quote } }, options);
   expect(Object.keys(on.tools)).toEqual(["run_python"]);
   expect(on.instructions[0]).toContain("call run_python");
+});
+
+it("passes Slack file inputs to Python as base64 bytes", async () => {
+  const readFile = vi.fn(() => Promise.resolve({ bytes: Uint8Array.of(0, 255, 42) }));
+  const { sandbox, run } = setup({ readFile });
+  await run({ inputs: [{ name: "source.xlsx", fileId: "F123" }] });
+  expect(readFile.mock.calls).toHaveLength(1);
+  expect(sandbox.run.mock.calls[0]?.[0].inputs).toEqual([{ name: "source.xlsx", base64: "AP8q" }]);
 });

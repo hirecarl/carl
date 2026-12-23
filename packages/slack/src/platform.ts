@@ -26,7 +26,7 @@ import type { HomeLearning } from "./home/intro.js";
 import { homeSections } from "./home/sections.js";
 import type { HomeState } from "./home/types.js";
 import { homeView } from "./home/view.js";
-import { uploadSlackFile, validateFileSize } from "./files.js";
+import { downloadSlackFile, uploadSlackFile, validateFileSize } from "./files.js";
 import { readMessageLinks } from "./message-links.js";
 import {
   fetchChannelBefore,
@@ -73,7 +73,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
   private readonly identities = new Map<WorkspaceId, Promise<OwnIdentity>>();
 
   constructor(
-    tokens: TokenProvider,
+    private readonly tokens: TokenProvider,
     private readonly logger: Logger,
     options?: SlackClientOptions,
     private readonly clock = Date.now,
@@ -299,7 +299,12 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       readMessageLinks(client, ref, trigger, this.logger),
       this.viewedChannel(client, trigger),
     ]);
-    const seen = new Set([trigger.messageTs]);
+    // Only the thread's own copy of a message has files, so it stands in for a linked one.
+    const withFiles = new Set(
+      conversation.filter(({ files }) => files?.length).map(({ messageTs }) => messageTs),
+    );
+    withFiles.add(trigger.messageTs);
+    const seen = new Set(withFiles);
     const extra = linked.filter(({ messageTs }) => {
       if (!messageTs) return true;
       if (seen.has(messageTs)) return false;
@@ -309,9 +314,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     return [
       ...viewed,
       ...extra,
-      ...conversation.filter(
-        ({ messageTs }) => messageTs === trigger.messageTs || !seen.has(messageTs),
-      ),
+      ...conversation.filter(({ messageTs }) => withFiles.has(messageTs) || !seen.has(messageTs)),
     ];
   }
 
@@ -457,6 +460,10 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     }
     await post(client, { channelId }, text);
     if (acknowledgment) await postMessage(client, ref, acknowledgment);
+  }
+
+  async downloadFile(ref: ThreadRef, id: string, signal: AbortSignal) {
+    return downloadSlackFile(await this.tokens.botToken(ref.workspaceId), id, signal);
   }
 
   async uploadFile(ref: ThreadRef, file: ChatFile, privateTo?: MemberId): Promise<void> {

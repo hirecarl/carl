@@ -26,6 +26,7 @@ export function introSection(mascotUrl: string, learning?: HomeLearning): HomeSe
         text: [
           ":speech_balloon: *DM me* in *Messages* like you’d message a coworker.",
           ":mega: *Mention `@Carl`* in any channel I’m in. I read the thread first, or the recent channel messages if you start a new one.",
+          ":paperclip: *Attach a file* and tell me what to do with it. I can read text, CSV, TSV, PDFs, Excel files and supported images.",
           ":link: *Paste a Slack link* from the same channel and I’ll read that message too.",
           ":hammer_and_wrench: *Send me a GitHub issue link* and I’ll open a pull request for it.",
           ":brain: *Tell me what to remember:* `@Carl remember that our fiscal year starts in April`. Send `memory` to see, edit or delete what I’ve saved. Facts stay in the conversation where you saved them.",

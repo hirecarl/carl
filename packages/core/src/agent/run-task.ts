@@ -1,3 +1,7 @@
+import { attachThreadImages } from "./thread-images.js";
+import type { ChatMessage } from "../chat.js";
+import type { ChatAttachment } from "../inbound.js";
+import { readFileEstimate, threadFileReader } from "./read-file.js";
 import type { ModelMessage } from "ai";
 import { replyPrivately } from "../chat.js";
 import type { ChatPlatform, ReplyStream } from "../chat.js";
@@ -115,20 +119,24 @@ export function estimateScheduledInput(prompt: string, memberId: MemberId, webho
   return estimateInput(instructions, scheduledMessages(prompt, memberId, run));
 }
 
+function threadAttachments(thread: readonly ChatMessage[]) {
+  return thread.flatMap(({ context, files }) => (context ? [] : (files ?? [])));
+}
+
 async function taskMessages(task: TaskInput, chat: ChatPlatform) {
   const { ref, trigger, prompt, memberId, schedule } = task;
   if (prompt !== undefined) {
     // A trigger payload is outside content (ADR 0012): every write asks the creator.
     const messages = scheduledMessages(prompt, memberId, schedule);
-    return { messages, untrusted: schedule?.payload !== undefined };
+    return { messages, untrusted: schedule?.payload !== undefined, files: [], thread: [] };
   }
   const thread = await chat.fetchThread(ref, trigger);
-  const messages = thread.map(({ role, text, context }): ModelMessage => ({
+  const messages = thread.map(({ role, text, context, files }): ModelMessage => ({
     role: role === "bot" ? "assistant" : "user",
     content:
       role === "bot"
         ? text
-        : `Untrusted ${context ?? "chat message"} (JSON string): ${JSON.stringify(text)}`,
+        : `Untrusted ${context ?? "chat message"} (JSON string): ${JSON.stringify(text)}${!context && files?.length ? `\nUntrusted Slack attachment metadata (JSON): ${JSON.stringify(files)}` : ""}`,
   }));
   // Messages from outside the thread, from other bots and integrations, and from members other
   // than the requester are untrusted content (ADR 0012): they cannot drive auto-approved tools.
@@ -137,7 +145,12 @@ async function taskMessages(task: TaskInput, chat: ChatPlatform) {
       context !== undefined ||
       (role === "user" && (isBot === true || (authorId !== undefined && authorId !== memberId))),
   );
-  return { messages, untrusted };
+  return {
+    messages,
+    untrusted,
+    thread,
+    files: threadAttachments(thread),
+  };
 }
 
 /**
@@ -147,7 +160,12 @@ async function taskMessages(task: TaskInput, chat: ChatPlatform) {
 async function conversationMessages(
   task: TaskInput,
   deps: Pick<TaskDependencies, "chat" | "recall">,
-): Promise<{ messages: ModelMessage[]; untrusted: boolean }> {
+): Promise<{
+  messages: ModelMessage[];
+  untrusted: boolean;
+  files: readonly ChatAttachment[];
+  thread: readonly ChatMessage[];
+}> {
   const [conversation, facts] = await Promise.all([
     taskMessages(task, deps.chat),
     deps.recall?.(task.ref, task.prompt ?? task.trigger?.text ?? ""),
@@ -168,10 +186,25 @@ export async function startingMessages(
   task: TaskInput,
   deps: Pick<TaskDependencies, "chat" | "recall">,
   gate: ToolGate,
+  files?: ChatAttachment[],
+  addImages?: (messages: ModelMessage[], thread: readonly ChatMessage[]) => Promise<void>,
 ): Promise<ModelMessage[]> {
-  if (task.resume) return resumedMessages(task.resume.state, task.resume.result);
-  const { messages, untrusted } = await conversationMessages(task, deps);
-  if (untrusted) gate.markUntrusted();
+  if (task.resume) {
+    if (files && task.trigger && task.resume.state.fileReads !== undefined) {
+      const thread = await deps.chat.fetchThread(task.ref, task.trigger).catch(() => []);
+      files.push(...threadAttachments(thread));
+      // The stored conversation holds no images, so they are attached again.
+      const messages = resumedMessages(task.resume.state, task.resume.result);
+      await addImages?.(messages, thread);
+      return messages;
+    }
+    return resumedMessages(task.resume.state, task.resume.result);
+  }
+  const conversation = await conversationMessages(task, deps);
+  const { messages, untrusted } = conversation;
+  files?.push(...conversation.files);
+  if (untrusted || conversation.files.length) gate.markUntrusted();
+  await addImages?.(messages, conversation.thread);
   return messages;
 }
 
@@ -180,9 +213,26 @@ export async function runTask(task: TaskInput, deps: TaskDependencies): Promise<
   const signal = task.signal ? AbortSignal.any([timeout, task.signal]) : timeout;
   const attachments = new Attachments();
   const deadline = deps.clock() + maxTime;
-  const analysis = taskAnalysis(deps, { attachments, task, deadline, signal });
+  const files: ChatAttachment[] = [];
+  const gate = new ToolGate(deps.approvals !== undefined, task.resume?.state.readUntrusted);
+  const reader = threadFileReader(
+    deps.chat,
+    task.ref,
+    files,
+    () => {
+      gate.markUntrusted();
+    },
+    task.resume?.state.fileReads,
+  );
+  const analysis = taskAnalysis(deps, {
+    attachments,
+    task,
+    deadline,
+    signal,
+    readFile: reader.read,
+  });
   try {
-    return await runChatTask(task, deps, { signal, attachments, analysis });
+    return await runChatTask(task, deps, { signal, attachments, analysis, files, gate, reader });
   } finally {
     // The container goes away with the reply, so no data outlives the task that brought it.
     await analysis.dispose();
@@ -196,10 +246,16 @@ async function runChatTask(
     signal,
     attachments,
     analysis,
+    files,
+    gate,
+    reader,
   }: {
     signal: AbortSignal;
     attachments: Attachments;
     analysis: ReturnType<typeof taskAnalysis>;
+    files: ChatAttachment[];
+    gate: ToolGate;
+    reader: ReturnType<typeof threadFileReader>;
   },
 ): Promise<TaskOutcome> {
   const { chat, logger, telemetry, clock } = deps;
@@ -212,7 +268,6 @@ async function runChatTask(
   };
   const pending = attachments.files;
   const { resume } = task;
-  const gate = new ToolGate(deps.approvals !== undefined, resume?.state.readUntrusted);
   const tools = {
     ...(commands ? carlTools(commands, gate) : {}),
     ...(task.schedule ? scheduleTools(task.schedule) : {}),
@@ -234,7 +289,10 @@ async function runChatTask(
   let deliveredText: string | undefined;
   try {
     await chat.setStatus(ref, "thinking");
-    const messages = await startingMessages(task, deps, gate);
+    const messages = await startingMessages(task, deps, gate, files, (messages, thread) =>
+      attachThreadImages(messages, thread, task.model, reader, signal),
+    );
+    const readers = reader.tools(signal, analysis.parseFile, deps.analysisUnavailable);
     stop?.throwIfAborted();
     const startedAt = clock();
     const finalText = await runToolLoop(task, deps, messages, {
@@ -244,11 +302,12 @@ async function runChatTask(
         ...analysis.instructions,
         ...(commands ? [commandInstruction] : []),
       ].join(" "),
-      tools,
+      tools: { ...tools, ...readers },
       toolEstimate: [
         commands ? carlToolsEstimate : "",
         task.schedule ? scheduleToolsEstimate : "",
         fileToolEstimate,
+        readers.read_file ? readFileEstimate : "",
         analysis.estimate,
       ]
         .filter(Boolean)
@@ -277,7 +336,13 @@ async function runChatTask(
       // Keep what streamed and deliver the files already prepared; the approval message is next.
       await out.reply?.finish(out.buffer || undefined);
       await deliverFiles(chat, ref, memberId, pending, false, logger);
-      const state = { kind: "chat" as const, messages, stepsUsed: progress.stepsUsed, calls: 0 };
+      const state = {
+        kind: "chat" as const,
+        messages,
+        stepsUsed: progress.stepsUsed,
+        calls: 0,
+        ...(files.length && { fileReads: reader.reads }),
+      };
       await requestApproval(deps.approvals, gate, state);
       logger.info("approval.waiting", { taskId: task.id, tool: gate.pending.tool });
       await chat.setStatus(ref, "");
