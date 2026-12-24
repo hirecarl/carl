@@ -17,11 +17,12 @@
     "dup": "jscpd",
     "knip": "knip --include files,dependencies,unlisted,unresolved,exports,types,duplicates",
     "deps": "depcruise --config .dependency-cruiser.cjs apps packages eslint.config.js",
-    "check": "pnpm format:check && turbo run typecheck lint test && pnpm dup && pnpm knip && pnpm deps",
+    "check": "node --test scripts/check-presets.test.mjs && pnpm format:check && turbo run typecheck lint test && pnpm dup && pnpm knip && pnpm deps",
     "changeset": "changeset",
     "deploy": "wrangler deploy",
     "deploy:sandbox": "pnpm --filter @carl/agent deploy:sandbox",
-    "deploy:hosted": "node scripts/deploy-hosted.mjs"
+    "deploy:hosted": "node scripts/deploy-hosted.mjs",
+    "check:presets": "node scripts/check-presets.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",
