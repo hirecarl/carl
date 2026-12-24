@@ -33,7 +33,7 @@ import {
   searchResultText,
 } from "./connection-tools.js";
 import { startingMessages, stoppedMessage } from "./run-task.js";
-import { scheduleTools, scheduleToolsEstimate } from "./schedule-tools.js";
+import { scheduleTools, scheduleToolsEstimate, startedOutside } from "./schedule-tools.js";
 import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
@@ -142,10 +142,7 @@ export async function runMcpTask(
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
   const { schedule } = task;
-  // A webhook schedule's test run says what a real run, which has a payload, would do.
-  const outside =
-    saved?.outsideTrigger ??
-    (schedule?.payload !== undefined || Boolean(schedule?.testRun && schedule.noPayload));
+  const outside = startedOutside(schedule, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   let grantUntrusted =
     (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
@@ -265,7 +262,7 @@ export async function runMcpTask(
           grantUntrusted = true;
         })
       : {}),
-    ...(task.schedule ? scheduleTools(task.schedule) : {}),
+    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
   };

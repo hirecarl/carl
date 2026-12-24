@@ -25,6 +25,7 @@ import {
   scheduleTools,
   scheduleToolsEstimate,
   scheduleWebhookBodyLimit,
+  startedOutside,
 } from "./schedule-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
 import type { ScheduledRun, TaskDependencies, TaskInput, TaskOutcome } from "./task.js";
@@ -213,9 +214,10 @@ async function runChatTask(
   const pending = attachments.files;
   const { resume } = task;
   const gate = new ToolGate(deps.approvals !== undefined, resume?.state.readUntrusted);
+  const outside = startedOutside(task.schedule, resume?.state);
   const tools = {
     ...(commands ? carlTools(commands, gate) : {}),
-    ...(task.schedule ? scheduleTools(task.schedule) : {}),
+    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
   };
@@ -277,7 +279,13 @@ async function runChatTask(
       // Keep what streamed and deliver the files already prepared; the approval message is next.
       await out.reply?.finish(out.buffer || undefined);
       await deliverFiles(chat, ref, memberId, pending, false, logger);
-      const state = { kind: "chat" as const, messages, stepsUsed: progress.stepsUsed, calls: 0 };
+      const state = {
+        kind: "chat" as const,
+        messages,
+        stepsUsed: progress.stepsUsed,
+        calls: 0,
+        ...(outside && { outsideTrigger: true as const }),
+      };
       await requestApproval(deps.approvals, gate, state);
       logger.info("approval.waiting", { taskId: task.id, tool: gate.pending.tool });
       await chat.setStatus(ref, "");
