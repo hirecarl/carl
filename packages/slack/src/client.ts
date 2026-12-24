@@ -1,4 +1,4 @@
-import { UpstreamError, workspaceId } from "@carl/core";
+import { UpstreamError, withAbort, workspaceId } from "@carl/core";
 import type { MemberId, WorkspaceId } from "@carl/core";
 import { SlackAPIClient, SlackAPIError } from "slack-web-api-client";
 import { z } from "zod";
@@ -10,6 +10,12 @@ export interface TokenProvider {
 export interface SlackClientOptions {
   readonly baseUrl?: string;
 }
+
+/**
+ * Longest wait for one Slack request. Slack may still finish a request Carl stopped waiting for, so
+ * this stays well above Slack's usual response time.
+ */
+export const slackTimeoutMs = 30_000;
 
 const success = z.object({ ok: z.literal(true) });
 const openedConversation = z.object({ channel: z.object({ id: z.string().min(1) }) });
@@ -24,6 +30,7 @@ export function slackErrorCode(error: unknown): string {
   if (cause instanceof SlackAPIError) {
     return slackCode.safeParse(cause.error).data ?? "slack_api_error";
   }
+  if (cause instanceof Error && cause.name === "TimeoutError") return "timeout";
   return "upstream";
 }
 
@@ -61,7 +68,8 @@ export async function slackCall(
   schema: z.ZodType = success,
 ): Promise<unknown> {
   try {
-    const response = await call();
+    // The Slack client takes no abort signal, so a call that hangs is left behind, not cancelled.
+    const response = await withAbort(AbortSignal.timeout(slackTimeoutMs), call);
     if (!success.safeParse(response).success) throw new UpstreamError("Slack rejected the call");
     return schema.parse(response);
   } catch (cause) {
