@@ -770,7 +770,9 @@ export class ThreadAgent extends Agent<Env> {
         agentLogger().warn("approval.grant_failed", { approvalId: row.id, code: errorCode(error) });
         return "failed" as const;
       });
-    if (outcome === "saved" || outcome === "already_allowed") return outcome;
+    // The click also approved this call, so a grant revoked since then doesn't cancel it.
+    if (outcome === "saved" || outcome === "already_allowed" || outcome === "revoked")
+      return outcome;
     if (outcome === "expired") {
       await this.expire(row.id);
       return false;

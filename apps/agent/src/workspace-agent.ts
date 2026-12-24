@@ -733,17 +733,15 @@ export class WorkspaceAgent extends Agent<Env> {
       request.args,
     );
     if (!integration || !row) return "unavailable";
-    return this.ctx.storage.transactionSync(() =>
-      integration.saveAlwaysAllow(row, request.tool, request.actor, (org, actor, detail) => {
-        this.audit.record(org, {
-          id: `always:${request.id}`,
-          actor,
-          detail,
-          at: Date.now(),
-          link: null,
-        });
-      }),
-    );
+    const id = `always:${request.id}`;
+    return this.ctx.storage.transactionSync(() => {
+      // The queue can deliver one click twice. An admin may have cleared its grant in between.
+      if (this.audit.has(id))
+        return integration.isAlwaysAllowed(row, request.tool) ? "saved" : "revoked";
+      return integration.saveAlwaysAllow(row, request.tool, request.actor, (org, actor, detail) => {
+        this.audit.record(org, { id, actor, detail, at: Date.now(), link: null });
+      });
+    });
   }
 
   async dashboardAlwaysAllow(workspace: WorkspaceId, member: MemberId) {
