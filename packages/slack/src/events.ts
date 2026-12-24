@@ -1,3 +1,4 @@
+import { slackAttachments } from "./files.js";
 import { ValidationError, inboundMessage, memberId, workspaceId } from "@carl/core";
 import type { InboundMessage, MemberId, ThreadRef, WorkspaceId } from "@carl/core";
 import { z } from "zod";
@@ -25,7 +26,8 @@ const callback = z.object({
 const message = z.object({
   user: z.string().min(1),
   channel: z.string().min(1),
-  text: z.string(),
+  text: z.string().optional(),
+  files: slackAttachments,
   ts: z.string().min(1),
   thread_ts: z.string().min(1).optional(),
   channel_type: z.string().optional(),
@@ -211,7 +213,7 @@ export function parseSlackEvent(payload: unknown): SlackEvent {
     };
   }
   if (
-    event.subtype !== undefined ||
+    (event.subtype !== undefined && event.subtype !== "file_share") ||
     event.bot_id !== undefined ||
     event.bot_profile !== undefined ||
     authorizations?.some((auth) => auth.is_bot && auth.user_id === event.user)
@@ -220,8 +222,11 @@ export function parseSlackEvent(payload: unknown): SlackEvent {
   }
 
   const parsed = read(message, event);
-  const { channel, channel_type, ts, thread_ts, user, text, app_context } = parsed;
-  const observed = observePublicMessage(parsed);
+  const { channel, channel_type, ts, thread_ts, user, text = "", files, app_context } = parsed;
+  // source: https://docs.slack.dev/reference/events/message/file_share/
+  if (parsed.text === undefined && !files?.length) return { kind: "ignored" };
+  const observed =
+    event.subtype === "file_share" || files?.length ? undefined : observePublicMessage(parsed);
   const observation = observed && { workspaceId: team_id, eventId: event_id, event: observed };
   const isOneToOne = channel_type === "im" || (channel_type !== "mpim" && channel.startsWith("D"));
   const isDirect = isOneToOne || channel_type === "mpim";
@@ -269,6 +274,7 @@ export function parseSlackEvent(payload: unknown): SlackEvent {
       userId: user,
       eventId: event_id,
       text,
+      ...(files?.length && { files }),
       ...(is_ext_shared_channel !== undefined && { internalChannel: !is_ext_shared_channel }),
       trigger,
       ...(viewedChannelId && { viewedChannelId }),

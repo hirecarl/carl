@@ -72,6 +72,8 @@ Start your request with `fast:`, `deep:`, or `model=provider:id` to choose the m
 
 You can also [schedule a reminder or recurring task](apps/agent/README.md#scheduled-tasks).
 
+Attach a text file, CSV, TSV, PDF, Excel workbook or image when you message Carl. PDF and Excel need the analysis sandbox. Image input depends on the workspace model.
+
 With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report with tables and charts. Carl attaches the PDF in the thread.
 
 ## Try it

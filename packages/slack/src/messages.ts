@@ -1,3 +1,4 @@
+import { slackAttachments } from "./files.js";
 import { escapeSlack } from "./escape.js";
 import { UpstreamError } from "@carl/core";
 import type { ChatMessage, InboundMessage, ThreadRef } from "@carl/core";
@@ -16,6 +17,7 @@ export const messageTimestamp = z.object({ ts: z.string().min(1) });
 const slackMessage = z.object({
   ...messageTimestamp.shape,
   text: z.string().optional(),
+  files: slackAttachments,
   user: z.string().optional(),
   bot_id: z.string().optional(),
   app_id: z.string().optional(),
@@ -36,9 +38,13 @@ function compareMessages(a: SlackMessage, b: SlackMessage) {
 }
 
 function keepMessages(messages: readonly SlackMessage[], pinned: readonly string[], limit: number) {
-  const ordered = [...new Map(messages.map((message) => [message.ts, message])).values()].sort(
-    compareMessages,
-  );
+  const byTs = new Map<string, SlackMessage>();
+  for (const message of messages) {
+    // The event's copy of the trigger comes last and wins, but Slack's API may know more files.
+    const files = byTs.get(message.ts)?.files ?? message.files;
+    byTs.set(message.ts, { ...message, files });
+  }
+  const ordered = [...byTs.values()].sort(compareMessages);
   const required = ordered.filter(({ ts }) => pinned.includes(ts));
   return required
     .concat(ordered.filter(({ ts }) => !pinned.includes(ts)).slice(-(limit - required.length)))
@@ -67,20 +73,28 @@ function normalizeMessages(
   own?: OwnIdentity,
 ) {
   return messages.flatMap((message) => {
-    const { text, user, bot_id, subtype, ts } = message;
+    const { text, user, bot_id, subtype, ts, files } = message;
     const authorId = user ?? bot_id;
-    if (text === undefined || authorId === undefined) return [];
+    if ((text === undefined && (context || !files?.length)) || authorId === undefined) return [];
     const isBot = bot_id !== undefined || subtype === "bot_message";
     // Any other bot or integration is quoted data like a human message, never Carl's own turn.
     const role = !context && isOwn(message, own) ? "bot" : "user";
     return [
-      { role, text, authorId, isBot, messageTs: ts, ...(context && { context }) },
+      {
+        role,
+        text: text ?? "",
+        authorId,
+        isBot,
+        messageTs: ts,
+        ...(context && { context }),
+        ...(!context && !isBot && role === "user" && files?.length && { files }),
+      },
     ] satisfies (ChatMessage & { authorId: string; isBot: boolean; messageTs: string })[];
   });
 }
 
 function triggerMessage(trigger: InboundMessage) {
-  return { ts: trigger.messageTs, user: trigger.userId, text: trigger.text };
+  return { ts: trigger.messageTs, user: trigger.userId, text: trigger.text, files: trigger.files };
 }
 
 interface ThreadWindow {

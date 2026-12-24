@@ -2,11 +2,10 @@ import type { CommandResult } from "./code-workspace.js";
 import type { TaskId } from "./ids.js";
 import type { MicroUsd } from "./money.js";
 
-/** A UTF-8 text file written to the run's `in/` directory. */
-export interface AnalysisInput {
-  readonly name: string;
-  readonly content: string;
-}
+/** A file written to the run's `in/` directory. */
+export type AnalysisInput = { readonly name: string } & (
+  { readonly content: string } | { readonly base64: string; readonly content?: never }
+);
 
 export interface AnalysisFile {
   readonly name: string;

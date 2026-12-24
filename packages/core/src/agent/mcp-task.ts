@@ -1,3 +1,6 @@
+import { attachThreadImages } from "./thread-images.js";
+import type { ChatAttachment } from "../inbound.js";
+import { readFileEstimate, threadFileReader } from "./read-file.js";
 import { NoSuchToolError } from "ai";
 import type { ModelMessage } from "ai";
 import { withAbort } from "../abort.js";
@@ -250,11 +253,23 @@ export async function runMcpTask(
       offset = page.nextOffset;
     }
   };
+  const files: ChatAttachment[] = [];
+  const reader = threadFileReader(
+    deps.chat,
+    ref,
+    files,
+    () => {
+      gate.markUntrusted();
+      grantUntrusted = true;
+    },
+    task.resume?.state.fileReads,
+  );
   const analysis = taskAnalysis(deps, {
     attachments,
     task,
     deadline,
     signal,
+    readFile: reader.read,
     ...(results ? { readResult: fullResult } : {}),
   });
 
@@ -287,13 +302,16 @@ export async function runMcpTask(
     if (!catalog.length) throw new ValidationError("No connections are available for this task.");
     if (!privateReply) await chat.setStatus(ref, "checking connected tools");
     const messages: ModelMessage[] = await withAbort(signal, () =>
-      startingMessages(task, deps, gate).catch((error: unknown) => {
+      startingMessages(task, deps, gate, files, (messages, thread) =>
+        attachThreadImages(messages, thread, task.model, reader, signal),
+      ).catch((error: unknown) => {
         // The thread is context; the request itself is enough to answer.
         grantUntrusted = true;
         logger.warn("mcp.thread.unavailable", { taskId: id, ...upstreamFields(error) });
         return [];
       }),
     );
+    if (files.length) grantUntrusted = true;
     // Prior thread replies can quote outside content without provenance.
     if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
@@ -303,6 +321,7 @@ export async function runMcpTask(
         role: "user",
         content: `The member named these connections: ${task.hint.join(", ")}. Pass connection to search_tools.`,
       });
+    const readers = reader.tools(signal, analysis.parseFile, deps.analysisUnavailable);
     answer =
       (await runToolLoop(task, deps, messages, {
         instructions: [
@@ -312,8 +331,8 @@ export async function runMcpTask(
           ...(task.commands ? [commandInstruction] : []),
           connectionList(catalog),
         ].join(" "),
-        tools,
-        toolEstimate,
+        tools: { ...tools, ...readers },
+        toolEstimate: readers.read_file ? `${toolEstimate}\n${readFileEstimate}` : toolEstimate,
         maxSteps,
         progress,
         deadline,
@@ -358,6 +377,7 @@ export async function runMcpTask(
         messages,
         stepsUsed: progress.stepsUsed,
         calls,
+        ...(files.length && { fileReads: reader.reads }),
         mcp,
         ...outsideTrigger,
         grantUntrusted,

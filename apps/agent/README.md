@@ -241,6 +241,8 @@ Full workspace members can ask `@Carl what are my open Linear issues this week?`
 
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
 
+Attach a file to your message and Carl can read it: text, CSV, TSV, PDF, Excel (`.xlsx`) and images, up to 5 MiB each and 8 files per task. PDF and Excel files need the analysis sandbox, and images need a model with image input. Reading files needs the `files:read` bot scope, so workspaces that installed Carl before it was added must reinstall him. For a self-hosted app, add `files:read` under **OAuth & Permissions** first.
+
 ## Local development
 
 Create a Slack app in a development workspace using step 1. From the repository root, install dependencies and copy the local secrets template.

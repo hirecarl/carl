@@ -1,10 +1,11 @@
 import type { MemberId, ThreadRef, WorkspaceId } from "./ids.js";
-import type { InboundMessage } from "./inbound.js";
+import type { ChatAttachment, InboundMessage } from "./inbound.js";
 import { ValidationError } from "./errors.js";
 
 export interface ChatMessage {
   readonly role: "bot" | "user";
   readonly text: string;
+  readonly files?: readonly ChatAttachment[];
   /** Slack user or bot ID of the author, when the platform reports it. */
   readonly authorId?: string;
   /** True for a bot or integration message that is not Carl's own. */
@@ -33,7 +34,29 @@ export interface ChatFile {
   readonly bytes: Uint8Array;
 }
 
+export const inboundFileLimits = {
+  bytes: 5 * 1024 * 1024,
+  /** Distinct files per task; reading more of a file already open is free. */
+  reads: 8,
+  /** Characters per read, and the JSON-escaped bytes that fit in one labeled tool result. */
+  output: 14_000,
+  timeoutMs: 15_000,
+  images: 4,
+  /** Four images in base64 stay under the smallest provider request limit (Bedrock, 20 MB). */
+  imageBytes: 3_000_000,
+  imageSide: 4096,
+  imageTokens: 16_384,
+};
+
 export interface ChatPlatform {
+  downloadFile?(
+    ref: ThreadRef,
+    id: string,
+    signal: AbortSignal,
+  ): Promise<{
+    bytes: Uint8Array;
+    mimetype: string;
+  }>;
   fetchThread(ref: ThreadRef, trigger?: InboundMessage): Promise<readonly ChatMessage[]>;
   setStatus(ref: ThreadRef, status: string): Promise<void>;
   openReplyStream(ref: ThreadRef, recipient: MemberId): Promise<ReplyStream>;

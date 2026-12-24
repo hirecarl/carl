@@ -19,6 +19,7 @@ Each of these must work end to end in a fresh workspace, with a written demo pro
 3. **"Every Monday at 9, post …"** A scheduled report, created from chat.
 4. **"Turn these notes into action items."** No integrations needed. This is the 30-second first-run task.
 5. **"Research X and give me a table."** Web search and fetch through Tavily, with sources cited and a CSV attached.
+6. **"Summarize this attachment."** Carl reads text, CSV, TSV, PDF, Excel and supported images shared in the current Slack thread. PDF and Excel parsing need the analysis sandbox.
 
 ## Capabilities (v0.1)
 

@@ -81,7 +81,7 @@ it.each([
 
 it("refuses a request too large for the sandbox before calling it", async () => {
   const { exec, sandbox } = stub(ok({}));
-  const inputs = [{ name: "big.txt", content: "\u0001".repeat(1024 * 1024) }];
+  const inputs = [{ name: "big.txt", content: "\u0001".repeat(2 * 1024 * 1024) }];
   await expect(analysisSandbox(sandbox).run({ ...request, inputs })).rejects.toThrow(
     "The code and inputs are too large to run.",
   );

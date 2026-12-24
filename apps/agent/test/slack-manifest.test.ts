@@ -19,6 +19,7 @@ it("grants file uploads on both install paths", () => {
     expect(app.oauth_config.scopes.bot).toContain("files:write");
   }
   expect(BOT_SCOPES).toContain("files:write");
+  expect(BOT_SCOPES).toContain("files:read");
 });
 
 it("declares Carl as an agent app and subscribes to the agent surface events", () => {

@@ -1,12 +1,14 @@
-import { tool } from "ai";
+import { convertDataContentToBase64String, tool } from "ai";
 import { z } from "zod";
 import { withAbort } from "../abort.js";
 import type { AnalysisInput, AnalysisServices } from "../analysis.js";
 import type { BillingGate } from "../billing.js";
-import { CarlError, ValidationError } from "../errors.js";
+import { inboundFileLimits } from "../chat.js";
+import { CarlError, ChatPermissionError, ValidationError } from "../errors.js";
 import { safeName } from "../files/csv.js";
 import type { Logger } from "../log.js";
 import type { Attachments } from "./file-tools.js";
+import { filePermissionNotice } from "./read-file.js";
 import { untrusted, upstreamFields } from "./task-helpers.js";
 import type { TaskDependencies, TaskInput } from "./task.js";
 
@@ -33,15 +35,20 @@ const inputFile = z
   .object({
     name: z.string().min(1).max(120),
     content: z.string().optional(),
+    fileId: z.string().max(64).optional().describe("A Slack attachment ID from this thread."),
     result: z
       .string()
       .regex(/^r_[a-z2-7]{10}$/)
       .optional()
       .describe("A result handle from call_tool, written to the file in full."),
   })
-  .refine((input) => (input.content === undefined) !== (input.result === undefined), {
-    error: "Give exactly one of content or result.",
-  });
+  .refine(
+    ({ content, result, fileId }) =>
+      [content, result, fileId].filter((value) => value !== undefined).length === 1,
+    {
+      error: "Give exactly one of content, result or fileId.",
+    },
+  );
 const inputSchema = z.object({
   code: z.string().min(1).max(analysisLimits.code),
   inputs: z.array(inputFile).max(analysisLimits.inputs).default([]),
@@ -64,6 +71,7 @@ interface AnalysisToolOptions {
   readonly deadline: number;
   readonly signal: AbortSignal;
   /** The full text of a stored tool result, or undefined when the handle is unknown. */
+  readonly readFile?: (id: string, signal: AbortSignal) => Promise<{ bytes: Uint8Array }>;
   readonly readResult?: (handle: string) => Promise<string | undefined>;
 }
 
@@ -81,14 +89,34 @@ export function analysisTools(options: AnalysisToolOptions) {
 
   async function readInputs(
     inputs: z.output<typeof inputSchema>["inputs"],
+    signal: AbortSignal,
   ): Promise<AnalysisInput[] | string> {
     const files: AnalysisInput[] = [];
     const names = new Set<string>();
     let bytes = 0;
+    let fileBytes = 0;
     for (const input of inputs) {
       const name = safeName(input.name, `input-${String(files.length + 1)}.txt`);
       if (names.has(name)) return `Two inputs are named ${name}. Give each input its own name.`;
       names.add(name);
+      if (input.fileId !== undefined) {
+        if (!options.readFile) return "This reply has no Slack file inputs.";
+        let data;
+        try {
+          data = (await options.readFile(input.fileId, signal)).bytes;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof ChatPermissionError) return filePermissionNotice;
+          return error instanceof ValidationError
+            ? error.message
+            : "Carl could not open this Slack file.";
+        }
+        fileBytes += data.byteLength;
+        if (fileBytes > inboundFileLimits.bytes)
+          return "Slack files can be up to 5 MiB in total per run.";
+        files.push({ name, base64: convertDataContentToBase64String(data) });
+        continue;
+      }
       let content = input.content;
       if (input.result !== undefined) {
         if (!options.readResult) return "This reply has no stored results to pass by handle.";
@@ -103,12 +131,16 @@ export function analysisTools(options: AnalysisToolOptions) {
     return files;
   }
 
-  async function run(input: z.output<typeof inputSchema>, signal: AbortSignal) {
+  async function run(
+    input: z.output<typeof inputSchema>,
+    signal: AbortSignal,
+    prepared?: readonly AnalysisInput[],
+  ) {
     const remaining = Math.floor((deadline - clock()) / 1_000) - analysisLimits.marginSeconds;
     if (remaining < analysisLimits.minSeconds)
       return "Carl has too little time left in this reply to run code.";
     const seconds = Math.min(input.timeoutSec, remaining);
-    const inputs = await readInputs(input.inputs);
+    const inputs = prepared ?? (await readInputs(input.inputs, signal));
     if (typeof inputs === "string") return inputs;
     const cap = seconds + analysisLimits.overheadSeconds;
     let reservation;
@@ -171,6 +203,15 @@ export function analysisTools(options: AnalysisToolOptions) {
     ].join("\n");
   }
 
+  function enqueue<T>(execute: () => Promise<T>) {
+    const pending = previous.then(execute);
+    previous = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    return pending;
+  }
+
   const tools = {
     run_python: tool({
       description,
@@ -180,21 +221,48 @@ export function analysisTools(options: AnalysisToolOptions) {
           ? AbortSignal.any([options.signal, abortSignal])
           : options.signal;
         // Runs share the task's working directory, so they go one at a time.
-        const pending = previous.then(async () => {
+        return enqueue(async () => {
           signal.throwIfAborted();
           if (stopped !== undefined) return untrusted("Carl stopped running code in this reply.");
           return untrusted(await run(input, signal));
         });
-        previous = pending.then(
-          () => undefined,
-          () => undefined,
-        );
-        return pending;
       },
     }),
   };
 
+  function parseFile(
+    file: { bytes: Uint8Array; mimetype: string },
+    offset: number,
+    limit: number,
+    page: number,
+    sheet?: string,
+  ) {
+    return enqueue(async () =>
+      untrusted(
+        await run(
+          { code: "from carl_read_file import read; read()", inputs: [], timeoutSec: 20 },
+          options.signal,
+          [
+            { name: "document", base64: convertDataContentToBase64String(file.bytes) },
+            {
+              name: "options.json",
+              content: JSON.stringify({
+                pdf: file.mimetype === "application/pdf",
+                offset,
+                limit,
+                page,
+                sheet: sheet ?? null,
+              }),
+            },
+          ],
+        ),
+        "head",
+      ),
+    );
+  }
+
   return {
+    parseFile,
     tools,
     /** Rethrows a spend limit hit by a run, so the task stops with the limit message. */
     throwIfStopped() {
@@ -228,6 +296,7 @@ export function taskAnalysis(
   if (!analysis) {
     return {
       tools: {},
+      parseFile: undefined,
       estimate: "",
       instructions: analysisUnavailable ? [analysisUnavailable] : [],
       throwIfStopped: () => undefined,
