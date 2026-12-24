@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
 import { D1LedgerRepository } from "@carl/billing";
 import { parseWebEnv } from "@carl/config";
-import { memberId, microUsd, orgId, schedulePrompt, taskId, workspaceId } from "@carl/core";
+import {
+  memberId,
+  microUsd,
+  orgId,
+  reservationId,
+  schedulePrompt,
+  taskId,
+  workspaceId,
+} from "@carl/core";
 import type { AuditRow } from "@carl/core";
 import { createDb } from "@carl/db";
 import { providerKeySavedNotice } from "@carl/slack";
@@ -47,6 +55,7 @@ import {
 } from "../src/dashboard-settings.js";
 import { newTaskAction, newTaskPage, readyMadePage } from "../src/new-task.js";
 import { appPage, overviewPage, usagePage } from "../src/page-data.js";
+import { usageCsv } from "../src/usage-csv.js";
 import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
 import { webServices } from "../src/services.js";
 
@@ -733,6 +742,65 @@ it("keeps a Slack installation when its welcome fails and retries the DM on rein
   );
   expect(await claim.first("welcomed_at")).toEqual(expect.any(Number));
   expect(post).toHaveBeenCalledTimes(2);
+});
+
+it("downloads one month of the active organization's usage as CSV", async () => {
+  const own = await signIn("CsvOwn");
+  const other = await signIn("CsvOther");
+  const ledger = new D1LedgerRepository(env.DB);
+  const spend = {
+    reservationId: reservationId.parse("csv-hold"),
+    memberId: memberId.parse("UCSV"),
+    taskId: taskId.parse("=csv,task"),
+    spendKind: "model",
+    priceTableVersion: "test",
+  } as const;
+  const at = Date.UTC(2026, 11, 31, 23, 59, 59);
+  await ledger.append(own.org, {
+    kind: "topup",
+    amount: microUsd(10_000_000),
+    createdAt: Date.UTC(2026, 11, 1),
+    idempotencyKey: "csv-topup",
+  });
+  await ledger.append(own.org, {
+    ...spend,
+    kind: "reserve",
+    amount: microUsd(200_000),
+    createdAt: at,
+    idempotencyKey: "csv-reserve",
+  });
+  await ledger.append(own.org, {
+    ...spend,
+    kind: "settle",
+    amount: microUsd(110_000),
+    createdAt: at,
+    idempotencyKey: "csv-settle",
+  });
+
+  const services = webServices(env, Date.now);
+  const download = (query: string, cookie?: string) =>
+    usageCsv(
+      new Request(`${origin}/app/usage.csv${query}`, cookie ? { headers: { Cookie: cookie } } : {}),
+      services,
+    );
+  const header =
+    "Date (UTC),Type,Model (USD),Server time (USD),Paid tools (USD),Carl fee (USD),Balance change (USD)\r\n";
+
+  const file = await download(`?month=2026-12&org=${other.org}`, own.cookie);
+  expect(file.headers.get("Content-Type")).toBe("text/csv; charset=utf-8");
+  expect(file.headers.get("Content-Disposition")).toBe(
+    'attachment; filename="carl-usage-2026-12.csv"',
+  );
+  expect(await file.text()).toBe(
+    `${header}2026-12-01 00:00:00,Top-up,,,,,10.00\r\n2026-12-31 23:59:59,Task,0.10,0.00,0.00,0.01,-0.11\r\n`,
+  );
+  expect(await (await download("?month=2027-01", own.cookie)).text()).toBe(header);
+  expect(await (await download("?month=2026-12", other.cookie)).text()).toBe(header);
+
+  for (const query of ["", "?month=2026-13", "?month=2026-1"]) {
+    expect((await download(query, own.cookie)).status).toBe(400);
+  }
+  expect((await download("?month=2026-12")).status).toBe(302);
 });
 
 it("only returns balance and paginated ledger rows for the active organization", async () => {

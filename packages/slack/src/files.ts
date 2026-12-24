@@ -3,7 +3,7 @@ import type { ChatFile } from "@carl/core";
 import type { SlackAPIClient } from "slack-web-api-client";
 import { chatAttachment, inboundFileLimits, maxMessageFiles } from "@carl/core";
 import { z } from "zod";
-import { slackCall, slackErrorCode } from "./client.js";
+import { slackCall, slackErrorCode, slackTimeoutMs } from "./client.js";
 
 const uploadTicket = z.object({
   upload_url: z.url({ protocol: /^https$/, hostname: /^[^.]+(?:\.[^.]+)*\.slack\.com$/i }),
@@ -25,6 +25,7 @@ async function sendBytes(url: string, bytes: Uint8Array, contentType: string): P
       headers: { "Content-Type": contentType },
       body: new Uint8Array(bytes),
       redirect: "manual",
+      signal: AbortSignal.timeout(slackTimeoutMs),
     });
     await response.body?.cancel();
     if (response.status === 200) return;

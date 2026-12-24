@@ -16,6 +16,7 @@ export default [
   // Live guides and the public pages, for search engines.
   route("sitemap.xml", "routes/sitemap.tsx"),
   route("guides/:slug/img/:file", "routes/guide-figure.tsx"),
+  route("app/usage.csv", "routes/usage-csv.tsx"),
   // Signed-in app.
   layout("routes/app-layout.tsx", [
     route("app", "routes/dashboard.tsx"),
