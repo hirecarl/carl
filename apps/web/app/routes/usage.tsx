@@ -4,7 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { usagePage } from "../../src/page-data.js";
 import { nowContext, servicesContext } from "../context.js";
 import { Badge, Empty, PageTitle, Panel, WorkspaceLink } from "../dashboard-ui.js";
-import { dayAndTime, fullDay } from "../dates.js";
+import { dayAndTime, fullDay, monthAndYear, pastYear } from "../dates.js";
 import { ReceiptLines } from "../receipt-lines.js";
 import { UsageChart } from "../usage-chart.js";
 import { useRouteLoaderData } from "react-router";
@@ -24,6 +24,8 @@ export function loader({ request, context }: Route.LoaderArgs) {
 
 export default function Usage({ loaderData }: Route.ComponentProps) {
   const { items, older, newer, ...history } = loaderData;
+  // The chart ends today in UTC, so the server and the browser list the same months.
+  const today = history.daily.at(-1)?.date;
   const team = useRouteLoaderData<typeof layout>("routes/app-layout")?.team;
   return (
     <>
@@ -60,7 +62,26 @@ export default function Usage({ loaderData }: Route.ComponentProps) {
           </details>
         </div>
       </Panel>
-      <Panel id="history" title="History">
+      <Panel
+        id="history"
+        title="History"
+        aside={
+          today && (
+            <form className="export" action="/app/usage.csv">
+              <select className="field" name="month" aria-label="Month to download">
+                {pastYear(today).map((month) => (
+                  <option key={month} value={month}>
+                    {monthAndYear(month)}
+                  </option>
+                ))}
+              </select>
+              <button className="btn small" type="submit">
+                Download CSV
+              </button>
+            </form>
+          )
+        }
+      >
         {items.length ? (
           <ul className="list">
             {items.map((item) => {

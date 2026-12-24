@@ -25,6 +25,7 @@ import {
   orgLedger,
   orgSpendSinceTopUp,
   taskCharges,
+  usageExport,
 } from "../src/index.js";
 import type { StripeTopUp } from "../src/index.js";
 
@@ -786,4 +787,51 @@ it("totals only settled Carl charges for thirty UTC dates within the organizatio
   expect(daily.at(1)).toEqual({ date: "2026-11-16", amount: 0 });
   expect(daily.at(-1)).toEqual({ date: "2026-12-14", amount: 400 });
   expect(daily.filter(({ amount }) => amount > 0)).toHaveLength(2);
+});
+
+it("exports one row per task and credit for a period within the organization", async () => {
+  const account = await seed("export", 1_000_000);
+  const other = await seed("export-other", 1_000_000);
+  const from = Date.UTC(2026, 10, 1);
+  const to = Date.UTC(2026, 11, 1);
+  const credit = (kind: "topup" | "grant" | "refund", amount: number, at: number): LedgerEntry => ({
+    kind,
+    amount: microUsd(amount),
+    idempotencyKey: `${kind}-export-${String(at)}`,
+    createdAt: at,
+  });
+  const rows = [
+    usageRow(account, "a", "reserve", "model", 130_000, "task-a", from - 2),
+    usageRow(account, "a", "settle", "model", 120_000, "task-a", from - 1),
+    usageRow(account, "b", "reserve", "sandbox", 70_000, "task-a", from - 1),
+    credit("topup", 500_000, from),
+    usageRow(account, "b", "settle", "sandbox", 60_000, "task-a", from + 1),
+    usageRow(account, "c", "reserve", "model", 50_000, "task-b", from + 2),
+    usageRow(account, "c", "settle", "model", 12_000, "task-b", from + 3),
+    usageRow(account, "d", "reserve", "tool", 50_000, "task-b", from + 4),
+    usageRow(account, "d", "settle", "tool", 24_000, "task-b", from + 5, "someone"),
+    usageRow(account, "e", "reserve", "model", 50_000, "task-open", from + 6),
+    credit("refund", 100, to - 1),
+    credit("grant", 700, to),
+  ];
+  for (const row of rows) await ledger.append(account, row);
+  await ledger.append(other, credit("topup", 9_000, from));
+
+  const db = createDb(env.DB);
+  // Task a's model charge settled the month before, so only its server time is in this one.
+  expect(await usageExport(db, account, { from, to, feeBps: 2_000 })).toEqual([
+    { type: "topup", at: from, total: 500_000 },
+    { type: "task", at: from + 1, total: 60_000, model: 0, sandbox: 50_000, tools: 0, fee: 10_000 },
+    {
+      type: "task",
+      at: from + 5,
+      total: 36_000,
+      model: 10_000,
+      sandbox: 0,
+      tools: 20_000,
+      fee: 6_000,
+    },
+    { type: "refund", at: to - 1, total: 100 },
+  ]);
+  expect(await usageExport(db, account, { from: to + 1, to: to + 2, feeBps: 2_000 })).toEqual([]);
 });
