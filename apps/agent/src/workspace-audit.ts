@@ -92,6 +92,12 @@ export class WorkspaceAudit {
     });
   }
 
+  has(id: string) {
+    return (
+      this.storage.sql.exec("SELECT 1 FROM audit_events WHERE id = ?", id).toArray().length > 0
+    );
+  }
+
   list(org: OrgId | undefined, filter: Exclude<AuditFilter, "spend">) {
     return eventRow.array().parse(
       this.storage.sql

@@ -261,6 +261,15 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
   );
 }
 
+/** Names the tools that ask again because a new sign-in dropped an admin's override. */
+function resetNotice(tools: readonly PolicyRow[], reset: readonly string[]) {
+  const asking = tools.filter(({ name, policy }) => policy === "ask" && reset.includes(name));
+  if (!asking.length) return "";
+  const names = asking.slice(0, 20).map(({ name }) => slackToolName(name));
+  const more = asking.length > names.length ? ", …" : "";
+  return `\nAfter this new sign-in, these tools ask again: ${names.join(", ")}${more}`;
+}
+
 /** A tool whose annotations don't parse is treated as destructive: it can ask, never run alone. */
 function toolHints(annotations: string) {
   try {
@@ -1077,6 +1086,10 @@ export class WorkspaceMcp {
       return row;
   }
 
+  isAlwaysAllowed(row: McpConnection, tool: string) {
+    return this.store.toolAccess(row.id).get(tool) === "always";
+  }
+
   saveAlwaysAllow(row: McpConnection, tool: string, actor: McpActor, audit: RecordSetting) {
     if (this.store.toolAccess(row.id).get(tool) === "allow") return "already_allowed";
     this.store.setToolAccess(row.id, tool, actor.memberId, "always");
@@ -1246,16 +1259,17 @@ export class WorkspaceMcp {
       if (claims.expires <= Date.now() || !this.store.checkLink(row.id, claims.nonce, true))
         return connectLinkExpired();
       let reason = "authorization";
+      let reset: readonly string[] = [];
       try {
         await this.services.client.close(row);
-        if (secret)
-          this.store.saveCredential(
-            row.id,
-            "bearer",
-            await cipher.seal(workspace, row.id, "bearer", secret),
-          );
+        if (secret) {
+          const sealed = await cipher.seal(workspace, row.id, "bearer", secret);
+          // The new key may belong to another account at the vendor.
+          reset = this.store.clearGrants(row.id);
+          this.store.saveCredential(row.id, "bearer", sealed);
+        }
         const result = await this.services.client.connect(row);
-        if (result.state === "ready") return await this.connected(row);
+        if (result.state === "ready") return await this.connected(row, { reset });
         if (result.state === "failed")
           reason = phaseReason(result, this.services.client.httpFailure(row));
         if (result.state === "authenticating" && result.authUrl && row.auth !== "bearer") {
@@ -1318,10 +1332,12 @@ export class WorkspaceMcp {
       if (state.kind !== "accepted") return reject(state.kind);
       let reason = "authorization";
       try {
+        // An approved sign-in may be for another account at the vendor. A cancelled one has no code.
+        const reset = url.searchParams.has("code") ? this.store.clearGrants(row.id) : [];
         const signIn = await this.services.client.callback(row, request);
         if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
         const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
-        if (ready?.state === "ready") return await this.connected(row, true);
+        if (ready?.state === "ready") return await this.connected(row, { authorized: true, reset });
         if (ready && "phase" in ready)
           reason = phaseReason(ready, this.services.client.httpFailure(row));
       } catch (error) {
@@ -1372,12 +1388,15 @@ export class WorkspaceMcp {
     };
   }
 
-  private async connected(row: McpConnection, authorized = false) {
+  private async connected(
+    row: McpConnection,
+    { authorized = false, reset }: { authorized?: boolean; reset: readonly string[] },
+  ) {
     if (!authorized && !row.preset && !(await this.services.client.hasOAuthGrant(row)))
       this.store.setAuth(row, "none");
     this.store.state(row, "active");
     const tools = this.toolsFor(row);
-    const summary = connectedSummary(row, tools);
+    const summary = connectedSummary(row, tools) + resetNotice(tools, reset);
     const ref = this.threadFor(row);
     try {
       // Form submissions have no thread, so the person who connected gets a DM.

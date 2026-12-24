@@ -17,7 +17,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs everything CI runs: format check, typecheck, lint, tests, duplicate-code detection (jscpd), unused-code detection (knip) and package boundary checks (dependency-cruiser). It must pass before you open a pull request.
+`pnpm check` runs everything CI runs: format check, typecheck, lint, tests, duplicate-code detection (jscpd), unused-code detection (knip), package boundary checks (dependency-cruiser) and a check that every ADR is listed in `docs/adr/README.md`. It must pass before you open a pull request.
 
 ## Rules
 
