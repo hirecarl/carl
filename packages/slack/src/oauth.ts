@@ -1,6 +1,7 @@
-import { UpstreamError, memberId, workspaceId } from "@carl/core";
+import { UpstreamError, memberId, withAbort, workspaceId } from "@carl/core";
 import { SlackAPIClient } from "slack-web-api-client";
 import { z } from "zod";
+import { slackTimeoutMs } from "./client.js";
 
 /** Bot scopes shared by hosted installs and the self-host Slack manifest. */
 export const BOT_SCOPES = Object.freeze([
@@ -70,12 +71,14 @@ export async function exchangeInstallCode({
   const client = new SlackAPIClient(undefined, { retryHandlers: [], throwSlackAPIError: false });
   let response: Awaited<ReturnType<typeof client.oauth.v2.access>>;
   try {
-    response = await client.oauth.v2.access({
-      client_id: clientId,
-      client_secret: clientSecret,
-      code,
-      redirect_uri: redirectUri,
-    });
+    response = await withAbort(AbortSignal.timeout(slackTimeoutMs), () =>
+      client.oauth.v2.access({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: redirectUri,
+      }),
+    );
   } catch {
     // Transport errors can include Slack's raw response and credentials.
     throw new UpstreamError("Slack OAuth code exchange failed");
