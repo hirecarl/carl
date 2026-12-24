@@ -475,6 +475,15 @@ export class McpStore {
     );
   }
 
+  /** Drops every Auto and Always allow override, keeps Off, and returns the tools it reset. */
+  clearGrants(id: string) {
+    const reset = [...this.toolAccess(id)].flatMap(([tool, access]) =>
+      access === "deny" ? [] : [tool],
+    );
+    for (const tool of reset) this.clearToolAccess(id, tool);
+    return reset;
+  }
+
   clearToolAccess(id: string, tool: string) {
     this.sql.exec(
       "DELETE FROM mcp_tool_policy WHERE connection_id = ? AND tool_name = ?",

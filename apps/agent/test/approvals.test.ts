@@ -724,6 +724,37 @@ it("approves an old card and preserves explicit allow", async () => {
   expect(sent("chat.update").at(-1)?.fields.blocks).not.toContain("now always allowed");
 });
 
+it("does not restore a revoked grant when the same Always allow click is delivered again", async () => {
+  const team = workspaceId.parse("T_ALWAYS_REPLAY");
+  const { stub, connectionId, row } = await askForGrant(team);
+  const grant = {
+    workspaceId: team,
+    actor: { memberId: memberId.parse(admin) },
+    connectionId: connectionId,
+    tool: "create_issue",
+    args: {},
+    expiresAt: Date.now() + 60_000,
+    id: row.id,
+  };
+  expect(await stub.grantAlwaysAllow(grant)).toBe("saved");
+  expect(await stub.grantAlwaysAllow(grant)).toBe("saved");
+  await stub.mcpCommand({
+    actor: { memberId: admin },
+    channelId: channel,
+    threadTs,
+    action: { kind: "ask", id: connectionId, tool: "create_issue" },
+  });
+  expect(await stub.grantAlwaysAllow(grant)).toBe("revoked");
+  const access = await runInDurableObject(stub, (_agent, { storage }) =>
+    storage.sql
+      .exec("SELECT tool_name FROM mcp_tool_policy WHERE tool_name = 'create_issue'")
+      .toArray(),
+  );
+  expect(access).toEqual([]);
+  // A later click on another card grants it again.
+  expect(await stub.grantAlwaysAllow({ ...grant, id: "c".repeat(32) })).toBe("saved");
+});
+
 it.each([
   ["update_issue", "linear"],
   ["send_email", "gmail"],
