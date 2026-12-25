@@ -17,7 +17,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs everything CI runs: format check, typecheck, lint, tests, duplicate-code detection (jscpd), unused-code detection (knip) and package boundary checks (dependency-cruiser). It must pass before you open a pull request.
+`pnpm check` runs everything CI runs: format check, typecheck, lint, tests, duplicate-code detection (jscpd), unused-code detection (knip), package boundary checks (dependency-cruiser) and a check that every ADR is listed in `docs/adr/README.md`. It must pass before you open a pull request.
 
 ## Rules
 
@@ -51,3 +51,12 @@ All packages are private: nothing is published to npm, and this step creates no 
 ## Security
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## Preset connector checks
+
+Run `pnpm check:presets` to check the live MCP endpoints and OAuth metadata.
+Pass preset names to narrow the run, for example `pnpm check:presets apollo-io linear`.
+If a preset reports `broken`, rerun it and compare the vendor's current OAuth
+metadata with the preset's sign-in settings. Retry `unreachable` warnings once
+the vendor or network recovers. The check fails if any preset is broken or
+every preset is unreachable.

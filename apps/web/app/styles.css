@@ -395,6 +395,17 @@ main > * {
   font-size: 14px;
 }
 
+.export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.export .field {
+  width: auto;
+}
+
 .panel-body {
   display: grid;
   gap: 16px;
