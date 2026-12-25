@@ -3,6 +3,7 @@ import {
   decodeBase64,
   decodeBase64Url,
   encodeBase64Url,
+  memberId,
   openEnvelope,
   sealEnvelope,
   workspaceId,
@@ -17,6 +18,8 @@ const claims = z.object({
   connectionId,
   nonce: z.uuid(),
   expires: z.int(),
+  /** The member who asked for the link. Links signed before this was added have none. */
+  requestedBy: memberId.optional(),
 });
 type LinkClaims = z.output<typeof claims>;
 const signed = z.tuple([z.base64url().max(512), z.base64url().length(43)]);

@@ -261,9 +261,13 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
   );
 }
 
-/** Names the tools that ask again because a new sign-in dropped an admin's override. */
+/** The tools that ask again because a new sign-in dropped an admin's override. */
+function askingAgain(tools: readonly PolicyRow[], reset: readonly string[]) {
+  return tools.filter(({ name, policy }) => policy === "ask" && reset.includes(name));
+}
+
 function resetNotice(tools: readonly PolicyRow[], reset: readonly string[]) {
-  const asking = tools.filter(({ name, policy }) => policy === "ask" && reset.includes(name));
+  const asking = askingAgain(tools, reset);
   if (!asking.length) return "";
   const names = asking.slice(0, 20).map(({ name }) => slackToolName(name));
   const more = asking.length > names.length ? ", …" : "";
@@ -570,7 +574,7 @@ export class WorkspaceMcp {
                 ? "Only the connection owner can reconnect it."
                 : adminRequired,
           };
-        return this.reissue(row, ref);
+        return this.reissue(row, actor.memberId, ref);
       }
       if (action.kind === "disconnect" && (admin || owner)) {
         this.store.state(row, "disabled");
@@ -727,7 +731,7 @@ export class WorkspaceMcp {
       if (app && ["pending", "needs_auth", "failed"].includes(existing.status)) {
         return this.replaceOwnApp(existing, actor, ref, app);
       }
-      return this.reissue(existing, ref);
+      return this.reissue(existing, actor.memberId, ref);
     }
 
     for (const stale of clashing) {
@@ -754,7 +758,7 @@ export class WorkspaceMcp {
     if (app && !(await this.orgMatches(actor.orgId))) return { text: missing };
     this.store.create(row, sealed);
     this.auditConnection(row, actor.memberId, "added");
-    return this.issueLink(row);
+    return this.issueLink(row, actor.memberId);
   }
 
   private async replaceOwnApp(
@@ -777,7 +781,7 @@ export class WorkspaceMcp {
       sealed,
     );
     this.auditConnection(row, actor.memberId, "changed");
-    return this.issueLink(row);
+    return this.issueLink(row, actor.memberId);
   }
 
   private sealApp(row: McpConnection, app: McpOwnApp) {
@@ -873,23 +877,44 @@ export class WorkspaceMcp {
     });
   }
 
-  private reissue(row: McpConnection, ref: ConnectionOrigin) {
+  /**
+   * Audits new credentials on a connection that had signed in before, which its cached tools show.
+   * The member is the one who asked for the link: anyone it was forwarded to could have used it.
+   */
+  private auditReconnect(
+    row: McpConnection,
+    requestedBy: MemberId | null | undefined,
+    reset: readonly string[],
+  ) {
+    const tools = this.toolsFor(row);
+    if (!requestedBy || !tools.length) return;
+    const names = askingAgain(tools, reset).flatMap(({ name }) => auditToolName(name) ?? []);
+    this.services.audit(row.org_id ?? undefined, requestedBy, {
+      kind: "connection",
+      action: "reconnected",
+      connection: this.auditConnectionRef(row),
+      ...(names.length && { reset: { tools: names.slice(0, 20), count: names.length } }),
+    });
+  }
+
+  private reissue(row: McpConnection, member: MemberId, ref: ConnectionOrigin) {
     if (row.status === "active" || row.status === "disabled") {
       return {
         text: `${escapeSlack(row.name)} is ${row.status}. Use \`connections\` to check its status.`,
         acknowledgment: "I sent you a direct message.",
       };
     }
-    return this.issueLink(row, ref);
+    return this.issueLink(row, member, ref);
   }
 
-  private async issueLink(row: McpConnection, ref?: ConnectionOrigin) {
+  private async issueLink(row: McpConnection, member: MemberId, ref?: ConnectionOrigin) {
     const nonce = crypto.randomUUID();
     const token = await this.services.crypto.sign({
       workspaceId: row.workspace_id,
       connectionId: row.id,
       nonce,
       expires: Date.now() + linkTtlMs,
+      requestedBy: member,
     });
     if (ref) this.store.updateOrigin(row, ref.channelId, ref.threadTs);
     this.store.issueLink(row.id, nonce);
@@ -1267,6 +1292,7 @@ export class WorkspaceMcp {
           // The new key may belong to another account at the vendor.
           reset = this.store.clearGrants(row.id);
           this.store.saveCredential(row.id, "bearer", sealed);
+          this.auditReconnect(row, claims.requestedBy, reset);
         }
         const result = await this.services.client.connect(row);
         if (result.state === "ready") return await this.connected(row, { reset });
@@ -1279,7 +1305,8 @@ export class WorkspaceMcp {
           const state = authUrl.searchParams.get("state");
           if (state) {
             this.store.setAuth(row, "oauth");
-            this.store.setOAuthState(row.id, state, Date.now() + oauthWindowMs);
+            const expires = Date.now() + oauthWindowMs;
+            this.store.setOAuthState(row.id, state, expires, claims.requestedBy);
             return new Response(null, {
               status: 302,
               headers: {
@@ -1334,7 +1361,15 @@ export class WorkspaceMcp {
       try {
         // An approved sign-in may be for another account at the vendor. A cancelled one has no code.
         const reset = url.searchParams.has("code") ? this.store.clearGrants(row.id) : [];
-        const signIn = await this.services.client.callback(row, request);
+        let authorized = false;
+        let signIn;
+        try {
+          signIn = await this.services.client.callback(row, request);
+          authorized = signIn.authorized;
+        } finally {
+          // A reset is recorded even when the code exchange then fails.
+          if (authorized || reset.length) this.auditReconnect(row, state.requestedBy, reset);
+        }
         if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
         const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
         if (ready?.state === "ready") return await this.connected(row, { authorized: true, reset });

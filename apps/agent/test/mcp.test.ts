@@ -22,6 +22,7 @@ import worker from "../src/index.js";
 import { threadAgentName } from "../src/job.js";
 import { customConnectionName, parseMcpCommand } from "../src/mcp/commands.js";
 import { McpCrypto } from "../src/mcp/crypto.js";
+import { WorkspaceAudit } from "../src/workspace-audit.js";
 import { McpStore } from "../src/mcp/store.js";
 import { wireThread } from "../src/wiring/thread.js";
 import type { WorkspaceAgent } from "../src/workspace-agent.js";
@@ -2248,6 +2249,18 @@ function setPermissions(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
   });
 }
 
+function reconnects(stub: DurableObjectStub<WorkspaceAgent>) {
+  return runInDurableObject(stub, (_agent, { storage }) =>
+    new WorkspaceAudit(storage, { warn: vi.fn() })
+      .list(undefined, "settings")
+      .flatMap(({ actor, detail }) =>
+        detail.kind === "connection" && detail.action === "reconnected"
+          ? [{ actor, reset: detail.reset }]
+          : [],
+      ),
+  );
+}
+
 function permissions(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
   return runInDurableObject(stub, (_agent, { storage }) =>
     Object.fromEntries(new McpStore(storage).toolAccess(id)),
@@ -2269,6 +2282,8 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
   const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
   await setPermissions(first, id);
 
+  expect(await reconnects(first)).toEqual([]);
+
   const same = await reconnectLink(team, id, false);
   expect((await browser(same.url)).status).toBe(200);
   expect(pkce.exchanges).toBe(1);
@@ -2278,6 +2293,7 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
     drop_table: "deny",
   });
   expect(messages.some(({ text }) => text.includes("ask again"))).toBe(false);
+  expect(await reconnects(same.stub)).toEqual([]);
 
   const other = await reconnectLink(team, id, true);
   const approved = approve(await browser(other.url), pkce);
@@ -2285,6 +2301,9 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
   expect(pkce.exchanges).toBe(2);
   expect(await permissions(other.stub, id)).toEqual({ drop_table: "deny" });
   expect(messages.at(-1)?.text).toContain("these tools ask again: `add_note`, `add_row`");
+  expect(await reconnects(other.stub)).toEqual([
+    { actor: admin.memberId, reset: { tools: ["add_note", "add_row"], count: 2 } },
+  ]);
   await other.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
 
@@ -2311,6 +2330,24 @@ it("keeps granted tools when the member cancels the new sign-in", async () => {
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
 
+it("accepts a link without a requesting member and leaves it out of the audit", async () => {
+  fakeTavily();
+  const team = "T_MCP_OLD_LINK";
+  const { url, id } = await startTavily(team);
+  expect((await submit(url)).status).toBe(200);
+  const again = await reconnectLink(team, id, false);
+  const cipher = new McpCrypto(env.MCP_TOKEN_ENCRYPTION_KEY);
+  const claims = await cipher.verify(tokenOf(again.url));
+  if (!claims) throw new Error("Expected signed link");
+  expect(claims.requestedBy).toBe(admin.memberId);
+  const old = { ...claims };
+  delete old.requestedBy;
+  const token = await cipher.sign(old);
+  expect((await submit(new URL(token, again.url).href)).status).toBe(200);
+  expect(await reconnects(again.stub)).toEqual([]);
+  await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+});
+
 it("resets granted tools when a new API key is entered", async () => {
   fakeTavily();
   const { stub, url, id } = await startTavily("T_MCP_NEW_KEY");
@@ -2319,5 +2356,7 @@ it("resets granted tools when a new API key is entered", async () => {
   const again = await reconnectLink("T_MCP_NEW_KEY", id, false);
   expect((await submit(again.url)).status).toBe(200);
   expect(await permissions(again.stub, id)).toEqual({ drop_table: "deny" });
+  // The fixture server doesn't offer the granted tools, so none of them is named.
+  expect(await reconnects(again.stub)).toEqual([{ actor: admin.memberId }]);
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });

@@ -2867,6 +2867,18 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
         },
       },
       {
+        id: "connection-reconnect",
+        at: 2,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: {
+          kind: "connection",
+          action: "reconnected",
+          connection: { id: "mcp-123", preset: null },
+          reset: { tools: ["add_note", "add_row"], count: 3 },
+        },
+      },
+      {
         id: "settled",
         at: 3,
         actor: memberId.parse("UAUDITOR"),
@@ -2900,6 +2912,11 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
       { link: null, summary: "Ada rotated the webhook secret for scheduled task abc234." },
       { link: null, summary: "Ada removed the webhook for scheduled task abc234." },
       { link: null, summary: "Ada changed the sign-in app for the mcp-123 connection." },
+      {
+        link: null,
+        summary:
+          "A sign-in link Ada requested was used to reconnect the mcp-123 connection. Reset to Ask: add_note, add_row and 1 more.",
+      },
       { link: null, summary: "Ada spent $0.24 on a task." },
     ],
   });

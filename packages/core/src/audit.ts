@@ -57,8 +57,10 @@ export const auditSetting = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("member_limit"), memberId, limit: amount.nullable() }),
   z.object({
     kind: z.literal("connection"),
-    action: z.enum(["added", "removed", "enabled", "disabled", "changed"]),
+    action: z.enum(["added", "removed", "enabled", "disabled", "changed", "reconnected"]),
     connection,
+    /** The tools a reconnect set back to Ask: the first names, and how many there were. */
+    reset: z.object({ tools: z.array(identifier).max(20), count: z.int().positive() }).optional(),
   }),
   z.object({
     kind: z.literal("tool_policy"),

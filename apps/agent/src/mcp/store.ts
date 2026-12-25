@@ -7,6 +7,7 @@ import {
   toolSearchText,
   workspaceId,
 } from "@carl/core";
+import type { MemberId } from "@carl/core";
 import { z } from "zod";
 
 const status = z.enum(["pending", "active", "needs_auth", "disabled", "failed"]);
@@ -60,9 +61,10 @@ const oauthStateRow = z.object({
   oauth_state: z.string().nullable(),
   oauth_expires: z.int().nullable(),
   oauth_used_state: z.string().nullable(),
+  oauth_requested_by: memberId.nullable(),
 });
 type OAuthStateResult =
-  | { kind: "accepted" }
+  | { kind: "accepted"; requestedBy: MemberId | null }
   | { kind: "repeat"; status: McpStatus; lastErrorCode: string | null }
   | {
       kind:
@@ -80,7 +82,8 @@ const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
   visibility TEXT NOT NULL, owner_member_id TEXT NOT NULL, status TEXT NOT NULL,
   sdk_server_id TEXT NOT NULL UNIQUE, origin_channel TEXT NOT NULL, origin_thread_ts TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_error_code TEXT,
-  link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER, oauth_used_state TEXT
+  link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER, oauth_used_state TEXT,
+  oauth_requested_by TEXT
 )`;
 /** Tables whose rows reference a connection. */
 const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy"] as const;
@@ -114,8 +117,9 @@ export class McpStore {
     const connectionColumns = columnRow
       .array()
       .parse(sql.exec("PRAGMA table_info(mcp_connections)").toArray());
-    if (!connectionColumns.some(({ name }) => name === "oauth_used_state"))
-      sql.exec("ALTER TABLE mcp_connections ADD COLUMN oauth_used_state TEXT");
+    for (const added of ["oauth_used_state", "oauth_requested_by"])
+      if (!connectionColumns.some(({ name }) => name === added))
+        sql.exec(`ALTER TABLE mcp_connections ADD COLUMN ${added} TEXT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS mcp_credentials (
       connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
       kind TEXT NOT NULL, sealed TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -318,11 +322,13 @@ export class McpStore {
     return this.sql.exec(statement, id, nonce).toArray().length === 1;
   }
 
-  setOAuthState(id: string, state: string, expires: number) {
+  setOAuthState(id: string, state: string, expires: number, requestedBy?: MemberId) {
     this.sql.exec(
-      "UPDATE mcp_connections SET oauth_state = ?, oauth_expires = ?, oauth_used_state = NULL WHERE id = ?",
+      `UPDATE mcp_connections SET oauth_state = ?, oauth_expires = ?, oauth_used_state = NULL,
+        oauth_requested_by = ? WHERE id = ?`,
       state,
       expires,
+      requestedBy ?? null,
       id,
     );
   }
@@ -331,7 +337,8 @@ export class McpStore {
     return this.storage.transactionSync(() => {
       const raw = this.sql
         .exec(
-          `SELECT status, last_error_code, oauth_state, oauth_expires, oauth_used_state
+          `SELECT status, last_error_code, oauth_state, oauth_expires, oauth_used_state,
+            oauth_requested_by
           FROM mcp_connections WHERE id = ?`,
           id,
         )
@@ -350,7 +357,7 @@ export class McpStore {
           oauth_expires = NULL WHERE id = ?`,
         id,
       );
-      return { kind: "accepted" };
+      return { kind: "accepted", requestedBy: row.oauth_requested_by };
     });
   }
 
