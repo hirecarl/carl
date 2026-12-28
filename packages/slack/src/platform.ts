@@ -39,7 +39,7 @@ import {
   updateMessage,
 } from "./messages.js";
 import type { OwnIdentity } from "./messages.js";
-import { takeMarkdown } from "./stream-plan.js";
+import { markdownParts } from "./stream-plan.js";
 import { openReplyStream } from "./reply-stream.js";
 import { outsider, slackUser } from "./slack-user.js";
 import { setSuggestedPrompts } from "./suggested-prompts.js";
@@ -467,13 +467,15 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
         slack_code: slackErrorCode(error),
       });
       if (acknowledgment === undefined) throw error;
-      await slackCall("chat.postEphemeral", () =>
-        client.call("chat.postEphemeral", {
-          channel: ref.channelId,
-          user: member,
-          ...(format === "markdown" ? { markdown_text: takeMarkdown(text).part } : { text }),
-        }),
-      );
+      for (const part of format === "markdown" && text ? markdownParts(text) : [text]) {
+        await slackCall("chat.postEphemeral", () =>
+          client.call("chat.postEphemeral", {
+            channel: ref.channelId,
+            user: member,
+            ...(format === "markdown" ? { markdown_text: part } : { text: part }),
+          }),
+        );
+      }
       return;
     }
     await post(client, { channelId }, text);
