@@ -222,24 +222,26 @@ async function runChatTask(
     ...analysis.tools,
   };
   const progress = { stepsUsed: resume?.state.stepsUsed ?? 0 };
+  let publicReply = "";
+  let finalStepText: string | undefined;
 
   const append = async (text: string) => {
     out.buffer += text;
     const { reply, buffer, lastAppend } = out;
     if (!reply || (buffer.length < 2_000 && clock() - lastAppend < 1_000)) return;
     await reply.append(buffer);
+    if (task.capturePublicReply) publicReply += buffer;
     out.written = true;
     out.buffer = "";
     out.lastAppend = clock();
   };
 
-  let deliveredText: string | undefined;
   try {
     await chat.setStatus(ref, "thinking");
     const messages = await startingMessages(task, deps, gate);
     stop?.throwIfAborted();
     const startedAt = clock();
-    const finalText = await runToolLoop(task, deps, messages, {
+    finalStepText = await runToolLoop(task, deps, messages, {
       instructions: [
         instructions,
         csvInstruction,
@@ -291,7 +293,6 @@ async function runChatTask(
       await chat.setStatus(ref, "");
       return { outcome: "waiting" };
     }
-    deliveredText = finalText;
     const ms = clock() - startedAt;
     logger.info("model.stream.finished", { taskId: task.id, ms });
     telemetry.record({
@@ -301,7 +302,9 @@ async function runChatTask(
       measurements: { ms },
     });
     // A tool may have already posted its result privately, leaving the model nothing to add.
-    await out.reply?.finish(out.buffer || (out.written ? undefined : emptyReply));
+    const tail = out.buffer || (out.written ? undefined : emptyReply);
+    await out.reply?.finish(tail);
+    if (task.capturePublicReply && out.reply && tail) publicReply += tail;
     await deliverFiles(chat, ref, memberId, pending, false, logger);
     logger.info("slack.reply.finished", { taskId: task.id });
   } catch (error) {
@@ -343,8 +346,6 @@ async function runChatTask(
   await chat.setStatus(ref, "");
   return {
     outcome: "done",
-    ...(task.capturePublicReply &&
-      deliveredText &&
-      !stop?.aborted && { publicReply: deliveredText }),
+    ...(publicReply && !stop?.aborted && { publicReply, finalStepText: finalStepText ?? "" }),
   };
 }

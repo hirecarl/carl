@@ -29,7 +29,12 @@ import type {
 import { parseGitHubReference } from "@carl/github";
 import { sameModel } from "./model-choices.js";
 import type { RouteResult } from "./mcp/workspace.js";
-import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
+import type {
+  ScheduleChange,
+  ScheduleFollowChange,
+  ScheduleHistoryRow,
+  ScheduleRecord,
+} from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
 import { channelLink, slackScheduleDescription } from "./schedule-handover-card.js";
 import { shortSlackPrompt } from "./slack-text.js";
@@ -43,6 +48,8 @@ type ScheduleCommandsStore = Pick<
   | "confirmScheduleDraft"
   | "cancelScheduleDraft"
   | "listWorkspaceSchedules"
+  | "listFollowedSchedules"
+  | "changeScheduleFollow"
   | "changeSchedule"
   | "changeScheduleEndDate"
   | "listScheduleRuns"
@@ -81,7 +88,8 @@ export const scheduleHelp =
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
   `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.` +
-  " Use `schedule <id> handover @member` to offer a handover.";
+  " Use `schedule <id> handover @member` to offer a handover. " +
+  "Use `schedule follow <id>` for result DMs or `schedule unfollow <id>` to stop. DM Carl `schedules` to see what you follow.";
 const noDraft =
   "You don't have an open schedule draft in this thread. Drafts expire after 30 minutes.";
 const webhookSetup =
@@ -96,7 +104,7 @@ function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
 }
 
-function listLine(schedule: ScheduleRecord) {
+function listLine(schedule: ScheduleRecord & { followerCount: number }) {
   const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook, model } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
   const trigger = webhook && rule.kind !== "webhook" ? " · webhook" : "";
@@ -109,6 +117,7 @@ function listLine(schedule: ScheduleRecord) {
     ...endLine(endAt, tz),
     channelLink(channelId),
     shortSlackPrompt(prompt),
+    `${String(schedule.followerCount)} ${schedule.followerCount === 1 ? "follower" : "followers"}`,
   ].join(" · ");
 }
 
@@ -217,7 +226,7 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
       : missingDraft;
   }
   if (!explicit) return;
-  if (/^schedules$/i.test(command)) return listSchedules(message, deps);
+  if (/^(schedules|schedule\s+list)$/i.test(command)) return listSchedules(message, deps);
   if (/^schedule\b/i.test(command)) {
     const [, handoverId, recipient] =
       /^schedule\s+([a-z2-7]{6})\s+handover\s+(cancel|<@[A-Z0-9_]+>)$/i.exec(command) ?? [];
@@ -242,6 +251,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const clearId = /^schedule\s+([a-z2-7]{6})\s+no\s+end\s+date$/.exec(lower)?.[1];
     if (clearId) return changeScheduleEndDate(message, deps, clearId, null);
     const [, verb, id] = /^schedule\s+(\w+)\s+([a-z2-7]{6})$/.exec(lower) ?? [];
+    if (id && (verb === "follow" || verb === "unfollow"))
+      return changeFollow(message, deps, id, verb);
     const action = scheduleAction.safeParse(verb).data;
     return id && action ? changeSchedule(message, deps, id, action) : scheduleHelp;
   }
@@ -258,8 +269,29 @@ async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
 
 export async function listSchedules(message: InboundMessage, deps: ScheduleCommands) {
   const scope = await visibleTo(message, deps);
-  const schedules = await (await deps.store()).listWorkspaceSchedules(scope);
-  return schedules.length ? schedules.map(listLine).join("\n") : "There are no saved schedules.";
+  const store = await deps.store();
+  const schedules = await store.listWorkspaceSchedules(scope);
+  const lines = schedules.map(listLine);
+  if (message.trigger === "direct" && message.channelId.startsWith("D")) {
+    const followed = await store.listFollowedSchedules(scope);
+    if (followed.length) lines.push(`Following: ${followed.map((id) => `\`${id}\``).join(", ")}`);
+  }
+  return lines.length ? lines.join("\n") : "There are no saved schedules.";
+}
+
+export async function changeFollow(
+  { workspaceId, userId: memberId }: InboundMessage,
+  deps: ScheduleCommands,
+  scheduleId: string,
+  action: ScheduleFollowChange["action"],
+) {
+  return (await deps.store()).changeScheduleFollow({
+    workspaceId,
+    orgId: deps.orgId,
+    memberId,
+    scheduleId,
+    action,
+  });
 }
 
 /** A schedule's latest runs, for members who can see it in `schedules`. */

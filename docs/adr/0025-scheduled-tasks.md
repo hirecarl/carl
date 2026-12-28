@@ -108,3 +108,25 @@ timer when it pauses the schedule and DMs up to five workspace admins, excluding
 the deactivated owner. The DM suggests recreating or deleting the schedule if
 it finished or cannot be handed over. If Slack cannot confirm deactivation, the
 run proceeds as usual.
+
+## 2026-12-28: Schedule followers
+
+Full Slack workspace members can follow a schedule if Carl can verify access to
+its destination channel. Carl refuses schedules that post to DMs or use private
+connections. A workspace member can read a public channel in that workspace.
+For private channels, Carl would need to confirm channel membership. Its current
+Slack scopes cannot do that.
+
+A schedule stores up to 20 followers in its workspace and org. Deletion removes
+the subscriptions. Carl rechecks followers one at a time before delivery and
+after notifying the new owner of a handover. A check that denies access removes
+the follower. If the check fails with an error, Carl skips delivery for that
+follower for the run and keeps the subscription. Following grants no management
+rights and leaves billing with the run's owner.
+
+Carl sends the public reply after it posts to the destination channel, including
+all streamed text from a successful run. A run waiting on approval sends its
+reply to followers after it resumes and posts the answer. Carl claims delivery
+in SQLite before calling Slack. A lost response or a crash after the claim can
+leave a follower without a DM for that run. Delivery never retries the run or
+charges the owner again. Carl stores no copy of the answer for follower delivery.
