@@ -47,13 +47,21 @@ export async function threadLink(
 
 export async function sendScheduleNotice(
   chat: Pick<SlackChatPlatform, "permalink" | "postDirectMessage">,
-  report: ScheduleFinish,
+  report: Omit<ScheduleFinish, "attempt">,
   schedule: ScheduleRecord,
   paused: boolean,
   anchorTs: string | null,
 ) {
-  const { workspaceId, scheduleId, occurrence, limitMessage, pause, reason } = report;
-  const { creator, channelId, model, connectionId } = schedule;
+  const {
+    workspaceId,
+    scheduleId,
+    occurrence,
+    limitMessage,
+    pause,
+    reason,
+    unavailableConnectionId,
+  } = report;
+  const { creator, channelId, model, connectionIds } = schedule;
   const resume = `\`@carl schedule resume ${scheduleId}\``;
   let message = `Scheduled task ${scheduleId} failed: an internal error.`;
   if (report.outcome === "limited") {
@@ -63,10 +71,14 @@ export async function sendScheduleNotice(
     message = `${title}: ${limitMessage ?? "A spend limit was reached."}`;
     if (paused) message += `\nOnce the limit is resolved, run ${resume}.`;
   } else if (pause === "model_unavailable" || pause === "connection_unavailable") {
+    const connection =
+      unavailableConnectionId ?? (connectionIds.length === 1 ? connectionIds[0] : undefined);
     const unavailable =
       pause === "model_unavailable" && model
         ? `model \`${modelOptionValue(model)}\``
-        : `connection \`${connectionId ?? ""}\``;
+        : connection
+          ? `connection \`${connection}\``
+          : "connection";
     const title = paused
       ? `Paused schedule ${scheduleId}`
       : `Carl skipped a run of schedule ${scheduleId}`;

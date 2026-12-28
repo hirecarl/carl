@@ -24,6 +24,7 @@ export * from "./telemetry.js";
 export * from "./tool-policy.js";
 export * from "./abort.js";
 export { scheduleModelCostsNoMore } from "./schedule/model-price.js";
+export { scheduleConnectionIds, scheduleConnectionLimit } from "./schedule/connections.js";
 export {
   chatCommand,
   isScheduleRequest,

@@ -1,4 +1,4 @@
-import { connectionId, mcpPresets, workspaceId } from "@carl/core";
+import { mcpPresets, scheduleConnectionIds, workspaceId } from "@carl/core";
 import type { McpPreset } from "@carl/core";
 import { redirect } from "react-router";
 import { z } from "zod";
@@ -92,7 +92,6 @@ const form = z
     prompt: z.string().trim().min(1).max(2_000),
     repeat: days,
     time: z.string().regex(/^\d{2}:\d{2}$/),
-    connection: z.union([connectionId, z.literal("").transform(() => null)]),
     model: z.string().max(250).optional(),
   })
   .and(
@@ -104,11 +103,15 @@ const form = z
 
 export async function newTaskAction(request: Request, web: Services) {
   if (!dashboardPost(request, web)) return new Response("Invalid request origin", { status: 403 });
-  const input = await agentData(async () => Object.fromEntries(await request.formData()));
-  const fields = form.safeParse(input);
+  const input = await agentData(() => request.formData());
+  const fields = form.safeParse(input && Object.fromEntries(input));
   if (!fields.success)
     return { notice: "Fill in what Carl should do, when, and where to post it." };
-  const { team, prompt, repeat, time, connection, model } = fields.data;
+  const ids = scheduleConnectionIds.safeParse(
+    input?.getAll("connection").filter((id) => id !== "") ?? [],
+  );
+  if (!ids.success) return { notice: ids.error.issues[0]?.message ?? "Choose valid connections." };
+  const { team, prompt, repeat, time, model } = fields.data;
   const scope = await dashboardCaller(request, web, team);
   if (scope instanceof Response) return scope;
   const { caller } = scope;
@@ -121,7 +124,7 @@ export async function newTaskAction(request: Request, web: Services) {
     days: repeat,
     time,
     channelId,
-    connectionId: connection,
+    connectionIds: ids.data,
     ...(model && { model }),
   };
   const result = await agentData(() => binding.createSchedule({ ...caller, task }));

@@ -116,6 +116,7 @@ describe("parseSchedule", () => {
     ["every day at 9 post a summary", [0, 1, 2, 3, 4, 5, 6], "09:00"],
     ["every weekday at 9:30 post a summary", [1, 2, 3, 4, 5], "09:30"],
     ["every Monday at 9 to post a summary", [1], "09:00"],
+    ["every Monday 9am: post a summary", [1], "09:00"],
     ["every Monday and Thursday at 17:00, post a summary", [1, 4], "17:00"],
     ["every week on Monday at 9, to post a summary", [1], "09:00"],
     ["EVERY Thursday AND Monday at 12AM post a summary", [1, 4], "00:00"],
@@ -325,6 +326,13 @@ describe("parseSchedule", () => {
   ])("refuses %s", (command) => {
     expect(parse(command)).toHaveProperty("error");
   });
+
+  it.each(["every day 10:30 standup is too long, thoughts?", "every Monday 9am standup runs over"])(
+    "leaves chat without `at` alone: %s",
+    (text) => {
+      expect(parse(text)).toBeUndefined();
+    },
+  );
 });
 
 it("parses Slack message rules and leaves ordinary sentences alone", () => {

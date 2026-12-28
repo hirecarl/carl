@@ -16,6 +16,7 @@ import {
   scheduleAction,
   scheduleWebhookBodyLimit,
   scheduleZone,
+  findMcpPreset,
 } from "@carl/core";
 import type {
   InboundMessage,
@@ -28,6 +29,7 @@ import type {
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { sameModel } from "./model-choices.js";
+import { mcpSetupRequired, scheduleClauseNames } from "./mcp/workspace.js";
 import type { RouteResult } from "./mcp/workspace.js";
 import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
@@ -96,8 +98,25 @@ function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
 }
 
-function listLine(schedule: ScheduleRecord) {
-  const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook, model } = schedule;
+function connectionLine(ids: readonly string[]) {
+  return ids.length ? [`Connections: ${ids.map((id) => `\`${id}\``).join(", ")}`] : [];
+}
+
+function listLine(schedule: ScheduleRecord, viewer: string) {
+  const {
+    id,
+    status,
+    rule,
+    nextFireAt,
+    endAt,
+    tz,
+    channelId,
+    prompt,
+    webhook,
+    model,
+    creator,
+    connectionIds,
+  } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
   const trigger = webhook && rule.kind !== "webhook" ? " · webhook" : "";
   return [
@@ -105,6 +124,7 @@ function listLine(schedule: ScheduleRecord) {
     status,
     (rule.kind === "slack" ? slackScheduleDescription(rule) : describeSchedule(rule)) + trigger,
     model ? `\`${modelOptionValue(model)}\`` : "Workspace default model",
+    ...connectionLine(channelId.startsWith("D") && creator !== viewer ? [] : connectionIds),
     next,
     ...endLine(endAt, tz),
     channelLink(channelId),
@@ -208,7 +228,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const result = await (await deps.store()).confirmScheduleDraft(owner);
     if (result.kind === "missing") return missingDraft;
     if (result.kind === "elapsed") return "That time has passed. Send a new scheduling request.";
-    if (result.kind === "model_refused") return result.error;
+    if (result.kind === "model_refused" || result.kind === "connection_refused")
+      return result.error;
     return savedReply(message, deps, result);
   }
   if (/^cancel$/i.test(command)) {
@@ -259,7 +280,9 @@ async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
 export async function listSchedules(message: InboundMessage, deps: ScheduleCommands) {
   const scope = await visibleTo(message, deps);
   const schedules = await (await deps.store()).listWorkspaceSchedules(scope);
-  return schedules.length ? schedules.map(listLine).join("\n") : "There are no saved schedules.";
+  return schedules.length
+    ? schedules.map((schedule) => listLine(schedule, scope.memberId)).join("\n")
+    : "There are no saved schedules.";
 }
 
 /** A schedule's latest runs, for members who can see it in `schedules`. */
@@ -267,11 +290,11 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
   const scope = await visibleTo(message, deps);
   const history = await (await deps.store()).listScheduleRuns({ ...scope, scheduleId: id });
   if (!history) return missingSchedule(id);
-  const { endAt, tz, runs } = history;
+  const { endAt, tz, runs, connectionIds } = history;
   const lines = runs.length
     ? runs.map((run) => runLine(run, tz))
     : [`Schedule ${id} has no runs yet.`];
-  return [...endLine(endAt, tz), ...lines].join("\n");
+  return [...endLine(endAt, tz), ...connectionLine(connectionIds), ...lines].join("\n");
 }
 
 type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
@@ -411,11 +434,14 @@ export async function draftSchedule(
   if (next === undefined && !webhook && !event)
     return "That time has passed. Choose a future time.";
 
+  if (!deps.route && scheduleClauseNames(prompt).some((name) => findMcpPreset(name)))
+    return mcpSetupRequired;
   const route = await deps.route?.(prompt);
   if (route?.kind === "refused") return route.message;
-  const connection = route?.kind === "connection" ? route : undefined;
-  if (connection?.private && (trigger !== "direct" || !channelId.startsWith("D"))) {
-    return `${escapeSlack(connection.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
+  const connections = route?.kind === "connections" ? route.connections : [];
+  const personal = connections.find((connection) => connection.private);
+  if (personal && (trigger !== "direct" || !channelId.startsWith("D"))) {
+    return `${escapeSlack(personal.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
   }
 
   let cost: string | undefined;
@@ -434,7 +460,7 @@ export async function draftSchedule(
     rule,
     tz,
     threadTs: destination,
-    connectionId: connection?.id ?? null,
+    connectionIds: connections.map(({ id }) => id),
     endAt,
     model: model ?? null,
   });
@@ -448,12 +474,8 @@ export async function draftSchedule(
   return [
     `*Prompt*\n${previewPrompt}`,
     `Posts in ${destination ? `this thread in ${location}` : location}.`,
-    ...(connection
-      ? [`Uses the ${escapeSlack(connection.name)} connection (\`${connection.id}\`).`]
-      : []),
-    ...(connection?.private
-      ? ["Its results post only in this DM because the connection is private."]
-      : []),
+    ...connections.map(({ name, id }) => `Uses the ${escapeSlack(name)} connection (\`${id}\`).`),
+    ...(personal ? ["Its results post only in this DM because it uses a private connection."] : []),
     next === undefined
       ? webhook
         ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."

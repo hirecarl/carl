@@ -2634,6 +2634,7 @@ it.each([
         status: "active",
         nextFireAt: null,
         model: { provider: "anthropic", id: "claude-opus-5-5" },
+        connections: ["Linear", "GitHub"],
         runs: [{ occurrence: 1, trigger, outcome: "done", cost: 0, permalink: null }],
       },
     ],
@@ -2651,7 +2652,9 @@ it.each([
     createElement(StaticRouterProvider, { router, context }),
   );
 
-  expect(await new Response(stream).text()).toContain(`<td>${label}</td>`);
+  const html = await new Response(stream).text();
+  expect(html).toContain(`<td>${label}</td>`);
+  expect(html).toContain("Linear, GitHub");
 });
 
 it("sets up a ready-made task with a connected tool, then shows it on the schedules page", async () => {
@@ -2762,38 +2765,42 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
     task: { id: "standup" },
   });
 
-  const send = (fields: Record<string, string>, from = origin) =>
-    newTaskAction(
+  const send = (fields: Record<string, string>, from = origin, connections = ["c_aaaaaaaa"]) => {
+    const body = new URLSearchParams({
+      team: "TREADY",
+      prompt: " Summarize ",
+      repeat: "weekdays",
+      time: "09:00",
+      to: "channel",
+      channel: "CIN",
+      ...fields,
+    });
+    for (const id of connections) body.append("connection", id);
+    return newTaskAction(
       new Request(`${origin}/app/schedules/new/project-update`, {
         method: "POST",
         headers: { Cookie: owner.cookie, Origin: from },
-        body: new URLSearchParams({
-          team: "TREADY",
-          prompt: " Summarize ",
-          repeat: "weekdays",
-          time: "09:00",
-          connection: "c_aaaaaaaa",
-          to: "channel",
-          channel: "CIN",
-          ...fields,
-        }),
+        body,
       }),
       services,
     );
-  const saved = await send({});
+  };
+  const saved = await send({}, origin, ["c_aaaaaaaa", "c_cccccccc"]);
   if (!(saved instanceof Response)) throw new Error("Expected a redirect");
   expect(saved.headers.get("Location")).toBe("/app/schedules?team=TREADY&added=abcdef");
   const task = { prompt: "Summarize", days: [1, 2, 3, 4, 5], time: "09:00" };
   expect(createSchedule).toHaveBeenLastCalledWith(
-    expect.objectContaining({ task: { ...task, channelId: "CIN", connectionId: "c_aaaaaaaa" } }),
+    expect.objectContaining({
+      task: { ...task, channelId: "CIN", connectionIds: ["c_aaaaaaaa", "c_cccccccc"] },
+    }),
   );
-  await send({ to: "me", connection: "", model: "anthropic:claude-opus-5-5" });
+  await send({ to: "me", model: "anthropic:claude-opus-5-5" }, origin, []);
   expect(createSchedule).toHaveBeenLastCalledWith(
     expect.objectContaining({
       task: {
         ...task,
         channelId: undefined,
-        connectionId: null,
+        connectionIds: [],
         model: "anthropic:claude-opus-5-5",
       },
     }),
