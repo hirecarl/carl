@@ -16,6 +16,7 @@ import {
   presetMention,
   presetNotSetUp,
   replyPrivately,
+  scheduleConnectionLimit,
   searchDescription,
   selectConnections,
   taskId,
@@ -159,21 +160,40 @@ export type Selection = z.input<typeof selection>;
 
 const scheduleRouteRequest = z.object({
   actor: mcpActor,
-  text: z.string().max(100_000),
-  /** The connection picked on the web. Without it, the text names one. */
-  connectionId: connectionId.optional(),
+  text: z.string().max(100_000).default(""),
+  /** An explicit list takes precedence over any connections named in the text. */
+  connectionIds: connectionId.array().optional(),
 });
 export type ScheduleRouteRequest = z.input<typeof scheduleRouteRequest>;
 export type RouteResult =
   | { kind: "none" }
   | { kind: "refused"; message: string }
-  | { kind: "connection"; id: string; name: string; private: boolean };
+  | { kind: "connections"; connections: readonly ScheduleConnection[] };
+
+/** The items of a leading `use ...:` clause. Prose such as `use bullets:` has them too. */
+export function scheduleClauseNames(text: string) {
+  const clause = /^use\s+([^:\n]+):/i.exec(text)?.[1];
+  const separator = /\s*,\s*(?:(?:and\s+|&)\s*)?|\s*&\s*|\s+and\s+/;
+  return (
+    clause
+      ?.toLowerCase()
+      .split(separator)
+      .map((name) => name.trim()) ?? []
+  );
+}
+
+interface ScheduleConnection {
+  readonly id: string;
+  readonly name: string;
+  readonly private: boolean;
+}
 
 export interface McpSelection {
   readonly selected: boolean;
   readonly tools: readonly McpToolSpec[];
   readonly private: boolean;
   readonly notices: readonly string[];
+  readonly unavailable?: { readonly id: string; readonly message: string } | undefined;
   /** Every connection the actor may use, for the MCP task's connection list. */
   readonly catalog: readonly McpCatalogEntry[];
 }
@@ -261,9 +281,13 @@ function connectedSummary(row: McpConnection, tools: readonly PolicyRow[]) {
   );
 }
 
-/** Names the tools that ask again because a new sign-in dropped an admin's override. */
+/** The tools that ask again because a new sign-in dropped an admin's override. */
+function askingAgain(tools: readonly PolicyRow[], reset: readonly string[]) {
+  return tools.filter(({ name, policy }) => policy === "ask" && reset.includes(name));
+}
+
 function resetNotice(tools: readonly PolicyRow[], reset: readonly string[]) {
-  const asking = tools.filter(({ name, policy }) => policy === "ask" && reset.includes(name));
+  const asking = askingAgain(tools, reset);
   if (!asking.length) return "";
   const names = asking.slice(0, 20).map(({ name }) => slackToolName(name));
   const more = asking.length > names.length ? ", …" : "";
@@ -427,8 +451,8 @@ export class WorkspaceMcp {
     return row && this.belongs(row, org) ? row.name : undefined;
   }
 
-  isPrivateConnection(id: string | null, org?: OrgId) {
-    const row = id ? this.store.get(id) : undefined;
+  isPrivateConnection(id: string, org?: OrgId) {
+    const row = this.store.get(id);
     return row !== undefined && this.belongs(row, org) && row.visibility === "private";
   }
 
@@ -503,30 +527,52 @@ export class WorkspaceMcp {
   }
 
   async scheduleRoute(raw: ScheduleRouteRequest): Promise<RouteResult> {
-    const { actor, text, connectionId: picked } = scheduleRouteRequest.parse(raw);
-    if (!(await this.orgMatches(actor.orgId))) return { kind: "none" };
-    const choices: readonly { readonly id: string }[] = picked
-      ? [{ id: picked }]
-      : selectConnections(text, this.visible(actor));
-    const [named, other] = choices;
-    if (!named) return { kind: "none" };
-    if (other)
+    const { actor, text, connectionIds } = scheduleRouteRequest.parse(raw);
+    if (!(await this.orgMatches(actor.orgId)))
+      return connectionIds?.length ? { kind: "refused", message: missing } : { kind: "none" };
+    const route = connectionIds ?? this.namedScheduleConnectionIds(text, actor);
+    if (typeof route === "string") return { kind: "refused", message: route };
+    const ids = new Set(route);
+    if (!ids.size) return { kind: "none" };
+    if (ids.size > scheduleConnectionLimit)
       return {
         kind: "refused",
-        message: "A schedule can use one connection. Name only one, for example `use linear`.",
+        message: `A schedule can use up to ${String(scheduleConnectionLimit)} connections.`,
       };
     const role = await this.role(actor);
     if (role === "ineligible") return { kind: "refused", message: accessDenied };
-    const resolved = this.resolveConnectionForUse(named.id, actor, role);
-    const { row, code } = resolved;
-    if (!row || code !== "active")
-      return { kind: "refused", message: this.useNotice(resolved, actor, role) };
-    return {
-      kind: "connection",
-      id: row.id,
-      name: row.name,
-      private: row.visibility === "private",
-    };
+    const connections: ScheduleConnection[] = [];
+    for (const id of ids) {
+      const resolved = this.resolveConnectionForUse(id, actor, role);
+      const { row, code } = resolved;
+      if (!row || code !== "active") {
+        const label = row ? escapeSlack(row.name) : `\`${id}\``;
+        return {
+          kind: "refused",
+          message: `Can't use ${label}. ${this.useNotice(resolved, actor, role)}`,
+        };
+      }
+      connections.push({ id, name: row.name, private: row.visibility === "private" });
+    }
+    return { kind: "connections", connections };
+  }
+
+  private namedScheduleConnectionIds(text: string, actor: McpActor) {
+    const visible = this.visible(actor);
+    const mentioned = selectConnections(text, visible).map(({ id }) => id);
+    const named = scheduleClauseNames(text).map((name) => {
+      const preset = findMcpPreset(name);
+      const rows = visible.filter((row) =>
+        preset ? row.preset === preset : row.name.toLowerCase() === name,
+      );
+      return { name, preset, rows };
+    });
+    // A clause that names nothing Carl knows is part of the prompt.
+    if (!named.some(({ preset, rows }) => preset ?? rows.length)) return mentioned;
+    const unknown = named.find(({ rows }) => !rows.length);
+    if (unknown)
+      return `I couldn't find the ${escapeSlack(unknown.name)} connection. Use \`connections\` to see what's available.`;
+    return [...named.flatMap(({ rows }) => rows.map(({ id }) => id)), ...mentioned];
   }
 
   command(raw: Command) {
@@ -570,7 +616,7 @@ export class WorkspaceMcp {
                 ? "Only the connection owner can reconnect it."
                 : adminRequired,
           };
-        return this.reissue(row, ref);
+        return this.reissue(row, actor.memberId, ref);
       }
       if (action.kind === "disconnect" && (admin || owner)) {
         this.store.state(row, "disabled");
@@ -727,7 +773,7 @@ export class WorkspaceMcp {
       if (app && ["pending", "needs_auth", "failed"].includes(existing.status)) {
         return this.replaceOwnApp(existing, actor, ref, app);
       }
-      return this.reissue(existing, ref);
+      return this.reissue(existing, actor.memberId, ref);
     }
 
     for (const stale of clashing) {
@@ -754,7 +800,7 @@ export class WorkspaceMcp {
     if (app && !(await this.orgMatches(actor.orgId))) return { text: missing };
     this.store.create(row, sealed);
     this.auditConnection(row, actor.memberId, "added");
-    return this.issueLink(row);
+    return this.issueLink(row, actor.memberId);
   }
 
   private async replaceOwnApp(
@@ -777,7 +823,7 @@ export class WorkspaceMcp {
       sealed,
     );
     this.auditConnection(row, actor.memberId, "changed");
-    return this.issueLink(row);
+    return this.issueLink(row, actor.memberId);
   }
 
   private sealApp(row: McpConnection, app: McpOwnApp) {
@@ -873,23 +919,44 @@ export class WorkspaceMcp {
     });
   }
 
-  private reissue(row: McpConnection, ref: ConnectionOrigin) {
+  /**
+   * Audits new credentials on a connection that had signed in before, which its cached tools show.
+   * The member is the one who asked for the link: anyone it was forwarded to could have used it.
+   */
+  private auditReconnect(
+    row: McpConnection,
+    requestedBy: MemberId | null | undefined,
+    reset: readonly string[],
+  ) {
+    const tools = this.toolsFor(row);
+    if (!requestedBy || !tools.length) return;
+    const names = askingAgain(tools, reset).flatMap(({ name }) => auditToolName(name) ?? []);
+    this.services.audit(row.org_id ?? undefined, requestedBy, {
+      kind: "connection",
+      action: "reconnected",
+      connection: this.auditConnectionRef(row),
+      ...(names.length && { reset: { tools: names.slice(0, 20), count: names.length } }),
+    });
+  }
+
+  private reissue(row: McpConnection, member: MemberId, ref: ConnectionOrigin) {
     if (row.status === "active" || row.status === "disabled") {
       return {
         text: `${escapeSlack(row.name)} is ${row.status}. Use \`connections\` to check its status.`,
         acknowledgment: "I sent you a direct message.",
       };
     }
-    return this.issueLink(row, ref);
+    return this.issueLink(row, member, ref);
   }
 
-  private async issueLink(row: McpConnection, ref?: ConnectionOrigin) {
+  private async issueLink(row: McpConnection, member: MemberId, ref?: ConnectionOrigin) {
     const nonce = crypto.randomUUID();
     const token = await this.services.crypto.sign({
       workspaceId: row.workspace_id,
       connectionId: row.id,
       nonce,
       expires: Date.now() + linkTtlMs,
+      requestedBy: member,
     });
     if (ref) this.store.updateOrigin(row, ref.channelId, ref.threadTs);
     this.store.issueLink(row.id, nonce);
@@ -922,12 +989,18 @@ export class WorkspaceMcp {
       result.notices.push(accessDenied);
       return result;
     }
+    let unavailableConnection: McpSelection["unavailable"];
     for (const id of new Set(ids)) {
       const resolved = this.resolveConnectionForUse(id, actor, role);
       const { row, code } = resolved;
       if (row?.visibility === "private") result.private = true;
       if (!row || code !== "active") {
-        result.notices.push(this.useNotice(resolved, actor, role));
+        const message = this.useNotice(resolved, actor, role);
+        result.notices.push(message);
+        unavailableConnection ??= {
+          id,
+          message: row ? `${row.name} is unavailable. ${message}` : message,
+        };
       } else {
         // The preset's curated order first, then Auto tools, then Ask tools. Off tools never.
         const curated = row.preset ? [...mcpPresets[row.preset].readOnly] : [];
@@ -949,7 +1022,7 @@ export class WorkspaceMcp {
       }
     }
     if (!result.tools.length && !result.notices.length) result.notices.push(empty);
-    return result;
+    return { ...result, unavailable: unavailableConnection };
   }
 
   /** This org's workspace connections and the actor's own private ones, in any state. */
@@ -1267,6 +1340,7 @@ export class WorkspaceMcp {
           // The new key may belong to another account at the vendor.
           reset = this.store.clearGrants(row.id);
           this.store.saveCredential(row.id, "bearer", sealed);
+          this.auditReconnect(row, claims.requestedBy, reset);
         }
         const result = await this.services.client.connect(row);
         if (result.state === "ready") return await this.connected(row, { reset });
@@ -1279,7 +1353,8 @@ export class WorkspaceMcp {
           const state = authUrl.searchParams.get("state");
           if (state) {
             this.store.setAuth(row, "oauth");
-            this.store.setOAuthState(row.id, state, Date.now() + oauthWindowMs);
+            const expires = Date.now() + oauthWindowMs;
+            this.store.setOAuthState(row.id, state, expires, claims.requestedBy);
             return new Response(null, {
               status: 302,
               headers: {
@@ -1334,7 +1409,15 @@ export class WorkspaceMcp {
       try {
         // An approved sign-in may be for another account at the vendor. A cancelled one has no code.
         const reset = url.searchParams.has("code") ? this.store.clearGrants(row.id) : [];
-        const signIn = await this.services.client.callback(row, request);
+        let authorized = false;
+        let signIn;
+        try {
+          signIn = await this.services.client.callback(row, request);
+          authorized = signIn.authorized;
+        } finally {
+          // A reset is recorded even when the code exchange then fails.
+          if (authorized || reset.length) this.auditReconnect(row, state.requestedBy, reset);
+        }
         if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
         const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
         if (ready?.state === "ready") return await this.connected(row, { authorized: true, reset });

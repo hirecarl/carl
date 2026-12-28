@@ -16,6 +16,7 @@ import {
   scheduleAction,
   scheduleWebhookBodyLimit,
   scheduleZone,
+  findMcpPreset,
 } from "@carl/core";
 import type {
   InboundMessage,
@@ -28,8 +29,14 @@ import type {
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { sameModel } from "./model-choices.js";
+import { mcpSetupRequired, scheduleClauseNames } from "./mcp/workspace.js";
 import type { RouteResult } from "./mcp/workspace.js";
-import type { ScheduleChange, ScheduleHistoryRow, ScheduleRecord } from "./schedule-records.js";
+import type {
+  ScheduleChange,
+  ScheduleFollowChange,
+  ScheduleHistoryRow,
+  ScheduleRecord,
+} from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
 import { channelLink, slackScheduleDescription } from "./schedule-handover-card.js";
 import { shortSlackPrompt } from "./slack-text.js";
@@ -43,6 +50,8 @@ type ScheduleCommandsStore = Pick<
   | "confirmScheduleDraft"
   | "cancelScheduleDraft"
   | "listWorkspaceSchedules"
+  | "listFollowedSchedules"
+  | "changeScheduleFollow"
   | "changeSchedule"
   | "changeScheduleEndDate"
   | "listScheduleRuns"
@@ -81,7 +90,8 @@ export const scheduleHelp =
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
   `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.` +
-  " Use `schedule <id> handover @member` to offer a handover.";
+  " Use `schedule <id> handover @member` to offer a handover. " +
+  "Use `schedule follow <id>` for result DMs or `schedule unfollow <id>` to stop. DM Carl `schedules` to see what you follow.";
 const noDraft =
   "You don't have an open schedule draft in this thread. Drafts expire after 30 minutes.";
 const webhookSetup =
@@ -96,8 +106,26 @@ function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
 }
 
-function listLine(schedule: ScheduleRecord) {
-  const { id, status, rule, nextFireAt, endAt, tz, channelId, prompt, webhook, model } = schedule;
+function connectionLine(ids: readonly string[]) {
+  return ids.length ? [`Connections: ${ids.map((id) => `\`${id}\``).join(", ")}`] : [];
+}
+
+function listLine(schedule: ScheduleRecord & { followerCount: number }, viewer: string) {
+  const {
+    id,
+    status,
+    rule,
+    nextFireAt,
+    endAt,
+    tz,
+    channelId,
+    prompt,
+    webhook,
+    model,
+    creator,
+    connectionIds,
+    followerCount,
+  } = schedule;
   const next = nextFireAt === null ? "No next run" : formatLocal(nextFireAt, tz);
   const trigger = webhook && rule.kind !== "webhook" ? " · webhook" : "";
   return [
@@ -105,10 +133,12 @@ function listLine(schedule: ScheduleRecord) {
     status,
     (rule.kind === "slack" ? slackScheduleDescription(rule) : describeSchedule(rule)) + trigger,
     model ? `\`${modelOptionValue(model)}\`` : "Workspace default model",
+    ...connectionLine(channelId.startsWith("D") && creator !== viewer ? [] : connectionIds),
     next,
     ...endLine(endAt, tz),
     channelLink(channelId),
     shortSlackPrompt(prompt),
+    `${String(followerCount)} ${followerCount === 1 ? "follower" : "followers"}`,
   ].join(" · ");
 }
 
@@ -208,7 +238,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const result = await (await deps.store()).confirmScheduleDraft(owner);
     if (result.kind === "missing") return missingDraft;
     if (result.kind === "elapsed") return "That time has passed. Send a new scheduling request.";
-    if (result.kind === "model_refused") return result.error;
+    if (result.kind === "model_refused" || result.kind === "connection_refused")
+      return result.error;
     return savedReply(message, deps, result);
   }
   if (/^cancel$/i.test(command)) {
@@ -217,7 +248,7 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
       : missingDraft;
   }
   if (!explicit) return;
-  if (/^schedules$/i.test(command)) return listSchedules(message, deps);
+  if (/^(schedules|schedule\s+list)$/i.test(command)) return listSchedules(message, deps);
   if (/^schedule\b/i.test(command)) {
     const [, handoverId, recipient] =
       /^schedule\s+([a-z2-7]{6})\s+handover\s+(cancel|<@[A-Z0-9_]+>)$/i.exec(command) ?? [];
@@ -242,6 +273,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const clearId = /^schedule\s+([a-z2-7]{6})\s+no\s+end\s+date$/.exec(lower)?.[1];
     if (clearId) return changeScheduleEndDate(message, deps, clearId, null);
     const [, verb, id] = /^schedule\s+(\w+)\s+([a-z2-7]{6})$/.exec(lower) ?? [];
+    if (id && (verb === "follow" || verb === "unfollow"))
+      return changeFollow(message, deps, id, verb);
     const action = scheduleAction.safeParse(verb).data;
     return id && action ? changeSchedule(message, deps, id, action) : scheduleHelp;
   }
@@ -258,8 +291,29 @@ async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
 
 export async function listSchedules(message: InboundMessage, deps: ScheduleCommands) {
   const scope = await visibleTo(message, deps);
-  const schedules = await (await deps.store()).listWorkspaceSchedules(scope);
-  return schedules.length ? schedules.map(listLine).join("\n") : "There are no saved schedules.";
+  const store = await deps.store();
+  const schedules = await store.listWorkspaceSchedules(scope);
+  const lines = schedules.map((schedule) => listLine(schedule, scope.memberId));
+  if (message.trigger === "direct" && message.channelId.startsWith("D")) {
+    const followed = await store.listFollowedSchedules(scope);
+    if (followed.length) lines.push(`Following: ${followed.map((id) => `\`${id}\``).join(", ")}`);
+  }
+  return lines.length ? lines.join("\n") : "There are no saved schedules.";
+}
+
+export async function changeFollow(
+  { workspaceId, userId: memberId }: InboundMessage,
+  deps: ScheduleCommands,
+  scheduleId: string,
+  action: ScheduleFollowChange["action"],
+) {
+  return (await deps.store()).changeScheduleFollow({
+    workspaceId,
+    orgId: deps.orgId,
+    memberId,
+    scheduleId,
+    action,
+  });
 }
 
 /** A schedule's latest runs, for members who can see it in `schedules`. */
@@ -267,11 +321,11 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
   const scope = await visibleTo(message, deps);
   const history = await (await deps.store()).listScheduleRuns({ ...scope, scheduleId: id });
   if (!history) return missingSchedule(id);
-  const { endAt, tz, runs } = history;
+  const { endAt, tz, runs, connectionIds } = history;
   const lines = runs.length
     ? runs.map((run) => runLine(run, tz))
     : [`Schedule ${id} has no runs yet.`];
-  return [...endLine(endAt, tz), ...lines].join("\n");
+  return [...endLine(endAt, tz), ...connectionLine(connectionIds), ...lines].join("\n");
 }
 
 type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
@@ -411,11 +465,14 @@ export async function draftSchedule(
   if (next === undefined && !webhook && !event)
     return "That time has passed. Choose a future time.";
 
+  if (!deps.route && scheduleClauseNames(prompt).some((name) => findMcpPreset(name)))
+    return mcpSetupRequired;
   const route = await deps.route?.(prompt);
   if (route?.kind === "refused") return route.message;
-  const connection = route?.kind === "connection" ? route : undefined;
-  if (connection?.private && (trigger !== "direct" || !channelId.startsWith("D"))) {
-    return `${escapeSlack(connection.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
+  const connections = route?.kind === "connections" ? route.connections : [];
+  const personal = connections.find((connection) => connection.private);
+  if (personal && (trigger !== "direct" || !channelId.startsWith("D"))) {
+    return `${escapeSlack(personal.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
   }
 
   let cost: string | undefined;
@@ -434,7 +491,7 @@ export async function draftSchedule(
     rule,
     tz,
     threadTs: destination,
-    connectionId: connection?.id ?? null,
+    connectionIds: connections.map(({ id }) => id),
     endAt,
     model: model ?? null,
   });
@@ -448,12 +505,8 @@ export async function draftSchedule(
   return [
     `*Prompt*\n${previewPrompt}`,
     `Posts in ${destination ? `this thread in ${location}` : location}.`,
-    ...(connection
-      ? [`Uses the ${escapeSlack(connection.name)} connection (\`${connection.id}\`).`]
-      : []),
-    ...(connection?.private
-      ? ["Its results post only in this DM because the connection is private."]
-      : []),
+    ...connections.map(({ name, id }) => `Uses the ${escapeSlack(name)} connection (\`${id}\`).`),
+    ...(personal ? ["Its results post only in this DM because it uses a private connection."] : []),
     next === undefined
       ? webhook
         ? "Runs each time its webhook URL receives a POST. Carl sends you the URL privately after you confirm."

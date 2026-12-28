@@ -87,6 +87,7 @@ interface ScheduleRun {
   readonly outcome: "done" | "waiting" | "failed" | "limited";
   readonly cost: number;
   readonly permalink: string | null;
+  readonly reason?: string | null | undefined;
 }
 
 export interface DashboardSchedule {
@@ -97,6 +98,7 @@ export interface DashboardSchedule {
   readonly status: "active" | "paused" | "done" | "deleted";
   readonly nextFireAt: number | null;
   readonly model: ModelSpec | null;
+  readonly connections?: readonly string[];
   readonly runs: readonly ScheduleRun[];
 }
 
@@ -106,8 +108,8 @@ interface NewTask {
   readonly days: number[];
   readonly time: string;
   readonly channelId?: string | undefined;
-  /** Null for no connection, even if the prompt names one. */
-  readonly connectionId: string | null;
+  /** An empty list uses no connections, even if the prompt names them. */
+  readonly connectionIds: string[];
   readonly model?: string;
 }
 

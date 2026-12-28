@@ -4,6 +4,7 @@ import {
   modelSpec,
   orgId,
   scheduleAction,
+  scheduleConnectionIds,
   schedulePrompt,
   scheduleNotesLimit,
   scheduleRule,
@@ -18,6 +19,13 @@ const channel = z.string().min(1);
 const timestamp = z.string().min(1);
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
 const scheduleScope = z.object({ workspaceId, orgId: orgId.optional() });
+export const scheduleFollower = scheduleScope.extend({ memberId });
+export type ScheduleFollower = z.infer<typeof scheduleFollower>;
+export const scheduleFollowChange = scheduleFollower.extend({
+  scheduleId,
+  action: z.enum(["follow", "unfollow"]),
+});
+export type ScheduleFollowChange = z.infer<typeof scheduleFollowChange>;
 export const scheduleList = scheduleScope.extend({
   channelId: channel.optional(),
   memberId,
@@ -31,31 +39,51 @@ export const draftOwner = scheduleScope.extend({
 });
 export type DraftOwner = z.infer<typeof draftOwner>;
 
-export const draftSchedule = z.object({
+const draftFields = z.object({
   prompt: schedulePrompt,
   rule: scheduleRule,
   tz: scheduleZone,
   threadTs: timestamp.nullable(),
-  connectionId: connectionId.nullable().default(null),
   endAt: z.int().nonnegative().nullable().default(null),
   model: modelSpec.nullable().default(null),
 });
+export const scheduleConnectionFields = {
+  connectionIds: scheduleConnectionIds.optional(),
+  connectionId: connectionId.nullish(),
+};
+
+// Pending Slack drafts and older web clients can still send the singular field.
+export function readScheduleConnections<
+  T extends z.infer<z.ZodObject<typeof scheduleConnectionFields>>,
+>({ connectionIds, connectionId, ...fields }: T) {
+  return { ...fields, connectionIds: connectionIds ?? (connectionId ? [connectionId] : []) };
+}
+
+export const draftSchedule = draftFields
+  .extend(scheduleConnectionFields)
+  .transform(readScheduleConnections);
 export type DraftSchedule = z.infer<typeof draftSchedule>;
 
-export const storedDraft = draftSchedule.extend({ orgId: orgId.nullable() });
+const storedFields = draftFields.extend({ orgId: orgId.nullable() });
+export const storedDraft = storedFields
+  .extend(scheduleConnectionFields)
+  .transform(readScheduleConnections);
 export type StoredDraft = z.infer<typeof storedDraft>;
 /** A schedule set up on the web. It repeats weekly and starts its own thread for each run. */
-export const newSchedule = scheduleScope.extend({
-  channelId: channel,
-  memberId,
-  prompt: schedulePrompt,
-  rule: scheduleRule,
-  tz: scheduleZone,
-  connectionId: connectionId.nullable(),
-  model: draftSchedule.shape.model,
-});
+export const newSchedule = scheduleScope
+  .extend({
+    channelId: channel,
+    memberId,
+    prompt: schedulePrompt,
+    rule: scheduleRule,
+    tz: scheduleZone,
+    ...scheduleConnectionFields,
+    model: draftFields.shape.model,
+  })
+  .transform(readScheduleConnections);
 export type NewSchedule = z.input<typeof newSchedule>;
-export const scheduleRecord = storedDraft.extend({
+export const scheduleRecord = storedFields.extend({
+  connectionIds: scheduleConnectionIds,
   id: scheduleId,
   creator: memberId,
   channelId: channel,
@@ -90,9 +118,24 @@ export const scheduleLookup = z.object({ workspaceId, scheduleId });
 export type ScheduleLookup = z.infer<typeof scheduleLookup>;
 export const scheduleRunKey = scheduleOccurrence.extend({ workspaceId });
 export type ScheduleRunKey = z.infer<typeof scheduleRunKey>;
+export const scheduleFollowerDelivery = scheduleRunKey.extend({
+  orgId: scheduleScope.shape.orgId,
+  channelId: channel,
+  attempt: z.int().positive().optional(),
+  text: z.string().min(1),
+  format: z.literal("slack").optional(),
+});
+export type ScheduleFollowerDelivery = z.infer<typeof scheduleFollowerDelivery>;
 const scheduleAttempt = scheduleRunKey.extend({ attempt: z.int().positive() });
 export const scheduleAnchor = scheduleAttempt.extend({ anchorTs: timestamp });
 export type ScheduleAnchor = z.infer<typeof scheduleAnchor>;
+const failureDetails = {
+  unavailableConnectionId: connectionId.optional(),
+  reason: z
+    .string()
+    .transform((reason) => reason.slice(0, 300))
+    .optional(),
+};
 export const scheduleFinish = scheduleAttempt.extend({
   outcome: z.enum(["queued", "done", "failed", "limited"]),
   // Remove the legacy boolean once all ThreadAgents have been deployed.
@@ -102,10 +145,7 @@ export const scheduleFinish = scheduleAttempt.extend({
       z.literal(true).transform(() => "connection_unavailable" as const),
     ])
     .optional(),
-  reason: z
-    .string()
-    .transform((reason) => reason.slice(0, 300))
-    .optional(),
+  ...failureDetails,
   /** The task runner's spend-limit message, built from a typed billing error. */
   limitMessage: z.string().optional(),
   /** A done run that waits for its creator's approval. */
@@ -113,6 +153,14 @@ export const scheduleFinish = scheduleAttempt.extend({
   ...runReport,
 });
 export type ScheduleFinish = z.infer<typeof scheduleFinish>;
+
+export const scheduleApprovalFailure = scheduleRunKey.extend({
+  memberId,
+  outcome: z.literal("failed"),
+  pause: z.literal("connection_unavailable"),
+  ...failureDetails,
+});
+export type ScheduleApprovalFailure = z.infer<typeof scheduleApprovalFailure>;
 
 /** A test run's outcome, for its schedule's history. */
 export const scheduleTestReport = scheduleRunKey.extend({ outcome: historyOutcome, ...runReport });

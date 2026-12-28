@@ -1215,11 +1215,43 @@ hosted(
     const other = { ...caller, workspaceId: b.team };
     await startTavily(caller);
     const connectionId = z.string().parse((await dashboard.list(caller)).connections[0]?.id);
-    const task = { prompt: "Search for open issues.", days: [1], time: "09:00", connectionId };
+    const reportsId = "c_reportss";
+    const workspace = await getAgentByName(env.WORKSPACE_AGENT, a.team);
+    await runInDurableObject(workspace, (_agent, state) => {
+      new McpStore(state.storage).create({
+        id: reportsId,
+        workspace_id: a.team,
+        org_id: a.org,
+        name: "Reports",
+        preset: null,
+        url: "https://reports.example.test/mcp",
+        auth: "none",
+        visibility: "workspace",
+        owner_member_id: installer,
+        status: "active",
+        sdk_server_id: reportsId,
+        origin_channel: "C_TEST",
+        origin_thread_ts: "1700000000.000001",
+      });
+    });
+    const task = {
+      prompt: "Search for open issues.",
+      days: [1],
+      time: "09:00",
+      connectionIds: [connectionId, reportsId],
+    };
+    await expect(
+      dashboard.createSchedule({
+        ...caller,
+        task: {
+          ...task,
+          connectionIds: [connectionId, reportsId, "c_aaaaaaaa", "c_bbbbbbbb", "c_cccccccc"],
+        },
+      }),
+    ).resolves.toEqual({ notice: "A schedule can use up to 4 connections." });
     const created = await dashboard.createSchedule({ ...caller, task });
     if (!("created" in created)) throw new Error(created.notice);
     const scheduleId = created.created;
-    const workspace = await getAgentByName(env.WORKSPACE_AGENT, a.team);
     await workspace.recordScheduleTest({
       workspaceId: a.team,
       scheduleId,
@@ -1235,9 +1267,18 @@ hosted(
         dashboard.changeSchedule({ ...other, action: { scheduleId, action } }),
       ).resolves.toEqual({ notice: "Schedule not found." });
     }
-    await expect(dashboard.schedules(caller)).resolves.toMatchObject({
-      schedules: [{ id: scheduleId, status: "active", runs: [{ trigger: "test", cost: 1_000 }] }],
+    const listed = await dashboard.schedules(caller);
+    expect(listed).toMatchObject({
+      schedules: [
+        {
+          id: scheduleId,
+          status: "active",
+          runs: [{ trigger: "test", cost: 1_000 }],
+        },
+      ],
     });
+    if (!("schedules" in listed)) throw new Error("Expected workspace schedules");
+    expect(listed.schedules[0]?.connections.toSorted()).toEqual(["Reports", "Tavily"]);
   },
 );
 
@@ -1266,7 +1307,7 @@ hosted("keeps a task on a private connection to its owner's direct messages", as
     memberId: installer,
     isAdmin: false,
   });
-  expect(schedule).toMatchObject({ connectionId: id, channelId: "D_INSTALLER" });
+  expect(schedule).toMatchObject({ connectionIds: [id], channelId: "D_INSTALLER" });
 });
 
 hosted(
@@ -1306,7 +1347,7 @@ hosted("uses no connection when the member picked none, whatever the prompt name
   // The same words asked in Slack do pick the connection.
   await expect(
     workspace.mcpScheduleRoute({ actor: { memberId: installer, orgId: org }, text: prompt }),
-  ).resolves.toMatchObject({ kind: "connection", name: "Tavily" });
+  ).resolves.toMatchObject({ kind: "connections", connections: [{ name: "Tavily" }] });
   const task = { prompt, days: [1], time: "09:00", connectionId: null };
   await expect(api().createSchedule({ ...caller, task })).resolves.toHaveProperty("created");
   const schedules = await workspace.listWorkspaceSchedules({
@@ -1315,7 +1356,7 @@ hosted("uses no connection when the member picked none, whatever the prompt name
     memberId: installer,
     isAdmin: false,
   });
-  expect(schedules).toMatchObject([{ prompt, connectionId: null }]);
+  expect(schedules).toMatchObject([{ prompt, connectionIds: [] }]);
 });
 
 hosted("limits the audit log to admins and the selected workspace", async () => {

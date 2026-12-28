@@ -6,6 +6,7 @@ import {
   MessageSquareText,
   Pause,
   Play,
+  Plug,
   Plus,
   Repeat,
 } from "lucide-react";
@@ -83,6 +84,7 @@ function Runs({ runs, tz }: { readonly runs: DashboardSchedule["runs"]; readonly
                 <td>{triggers[run.trigger]}</td>
                 <td>
                   <Badge tone={tones[run.outcome]}>{outcome[run.outcome]}</Badge>
+                  {run.reason && <div className="fine">{run.reason}</div>}
                 </td>
                 <td className="num">{formatUsd(microUsd(run.cost))}</td>
                 <td>
@@ -106,7 +108,7 @@ function ScheduleCard({
   readonly task: DashboardSchedule;
   readonly team: string | undefined;
 }) {
-  const { id, tz, runs, nextFireAt } = task;
+  const { id, tz, runs, nextFireAt, connections = [] } = task;
   return (
     <Panel
       id={`schedule-${id}`}
@@ -127,6 +129,12 @@ function ScheduleCard({
             <Cpu size={15} aria-hidden="true" />
             {task.model ? modelOptionValue(task.model) : "Workspace default model"}
           </li>
+          {connections.length > 0 && (
+            <li>
+              <Plug size={15} aria-hidden="true" />
+              {connections.join(", ")}
+            </li>
+          )}
         </ul>
         <SettingsForm team={team} className="row">
           <input type="hidden" name="scheduleId" value={id} />

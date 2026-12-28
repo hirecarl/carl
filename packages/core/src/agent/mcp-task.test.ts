@@ -905,6 +905,38 @@ it("marks a test run's tool calls read-only and offers the notes tool", async ()
   );
 });
 
+const saveNote = () => toolCall("update_schedule_notes", '{"notes":"x"}');
+const refusedNotes = "Notes can't be changed in a run started by outside content.";
+
+it.each([
+  { name: "a timer run", payload: undefined, saves: 1 },
+  { name: "a run started by outside content", payload: "{}", saves: 0 },
+])("saves notes $saves times in $name", async ({ payload, saves }) => {
+  const { deps, model } = fixture(scripted([saveNote]));
+  const saveNotes = vi.fn(() => Promise.resolve());
+  const schedule = { notes: "", testRun: false, payload, saveNotes };
+  await runMcpTask({ ...task, schedule }, deps);
+  expect(saveNotes).toHaveBeenCalledTimes(saves);
+  expect(prompt(model, 1)).toContain(saves ? "Saved the notes for the next run." : refusedNotes);
+});
+
+it("doesn't save notes when an outside run resumes after an approval", async () => {
+  const { deps, model } = fixture(scripted([() => callTool(`${linear}/create_issue`), saveNote]));
+  deps.callTool.mockResolvedValueOnce(approvalRequired);
+  const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
+  const saveNotes = vi.fn(() => Promise.resolve());
+  const run = { notes: "", testRun: false, saveNotes };
+  await runMcpTask(
+    { ...task, schedule: { ...run, payload: "{}" } },
+    { ...deps, approvals: { request } },
+  );
+  const state = suspendedTask.parse(JSON.parse(JSON.stringify(request.mock.calls[0]?.[0].state)));
+  // A resumed run gets its schedule without the payload.
+  await runMcpTask({ ...task, schedule: run, resume: { state, result: "Created." } }, deps);
+  expect(saveNotes).not.toHaveBeenCalled();
+  expect(prompt(model, 2)).toContain(refusedNotes);
+});
+
 it("leaves real runs' tool calls without the read-only flag", async () => {
   const { deps } = fixture(scripted([() => callTool(`${linear}/list_issues`)]));
   await runMcpTask(task, deps);

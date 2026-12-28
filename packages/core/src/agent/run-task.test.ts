@@ -777,6 +777,44 @@ it.each([{}, { githubPayload: true }, { slackPayload: true }])(
   },
 );
 
+const refusedNotes = "Notes can't be changed in a run started by outside content.";
+const saveNote = ["update_schedule_notes", '{"notes":"x"}'] as const;
+
+it.each([{}, { githubPayload: true }, { slackPayload: true }])(
+  "doesn't save notes in a run started by event data %j",
+  async (source) => {
+    const { deps } = setup();
+    const schedule = scheduledRun({ notes: "Seen ENG-4", payload: "{}", ...source });
+    const model = modelWithCommand(saveNote);
+    deps.models.resolve.mockResolvedValue({ model, spec: task.model });
+    const outcome = await runTask({ ...task, prompt: "check", schedule }, deps);
+    expect(outcome).toEqual({ outcome: "done" });
+    expect(schedule.saveNotes).not.toHaveBeenCalled();
+    expect(toolResult(model, 1)).toBe(refusedNotes);
+    expect(model.doStreamCalls[0]?.tools?.map((tool) => tool.name)).toContain(saveNote[0]);
+    expect(userTexts(model).join()).toContain("Seen ENG-4");
+  },
+);
+
+it("doesn't save notes when an outside run resumes after an approval", async () => {
+  const { deps } = setup();
+  const commands = mockCommands();
+  commands.remember.mockResolvedValue("Saved.");
+  const model = modelWithCommand(["remember", '{"fact":"x"}'], saveNote);
+  deps.models.resolve.mockResolvedValue({ model, spec: task.model });
+  const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
+  await runTask(
+    { ...task, prompt: "check", commands, schedule: scheduledRun({ payload: "{}" }) },
+    { ...deps, approvals: { request } },
+  );
+  const state = suspendedTask.parse(JSON.parse(JSON.stringify(request.mock.calls[0]?.[0].state)));
+  // A resumed run gets its schedule without the payload.
+  const schedule = scheduledRun();
+  await runTask({ ...task, commands, schedule, resume: { state, result: "Saved." } }, deps);
+  expect(schedule.saveNotes).not.toHaveBeenCalled();
+  expect(toolResult(model, 2)).toBe(refusedNotes);
+});
+
 it("estimates a webhook schedule's input with room for a full payload", () => {
   const member = memberId.parse("member");
   const timer = estimateScheduledInput("check", member);

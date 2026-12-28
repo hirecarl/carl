@@ -1,6 +1,5 @@
 import {
   ModelPriceUnavailableError,
-  connectionId,
   estimateScheduledInput,
   resolveScheduleModel,
   schedulePrompt,
@@ -9,26 +8,28 @@ import {
 } from "@carl/core";
 import type { McpActor, MemberId, ModelSpec, OrgId, WorkspaceId } from "@carl/core";
 import { quoteModelCost } from "@carl/metering";
-import { SlackChannels, memberChannels } from "@carl/slack";
+import { SlackChannels, escapeSlack, memberChannels } from "@carl/slack";
 import type { SlackChatPlatform } from "@carl/slack";
 import { z } from "zod";
 import { canChooseModel } from "./model-policy.js";
+import { readScheduleConnections, scheduleConnectionFields } from "./schedule-records.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import type { agentConfig } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 
 const promptLimit = 2_000;
 
-export const newTask = z.object({
-  prompt: z.string().trim().pipe(schedulePrompt),
-  days: z.array(z.int().min(0).max(6)).min(1).max(7),
-  time: z.string(),
-  /** Without one, Carl sends the results to the member directly. */
-  channelId: z.string().max(32).optional(),
-  /** Null uses no connection, whatever the prompt names. */
-  connectionId: connectionId.nullable(),
-  model: z.string().min(1).max(250).optional(),
-});
+export const newTask = z
+  .object({
+    prompt: z.string().trim().pipe(schedulePrompt),
+    days: z.array(z.int().min(0).max(6)).min(1).max(7),
+    time: z.string(),
+    /** Without one, Carl sends the results to the member directly. */
+    channelId: z.string().max(32).optional(),
+    ...scheduleConnectionFields,
+    model: z.string().min(1).max(250).optional(),
+  })
+  .transform(readScheduleConnections);
 
 interface TaskServices {
   readonly workspace: WorkspaceId;
@@ -85,7 +86,7 @@ export async function taskDefaults(services: TaskServices, isAdmin: boolean) {
 /** Saves a task from the web under the rules a schedule drafted in Slack follows. */
 export async function createTask(services: TaskServices, task: z.output<typeof newTask>) {
   const { stub, actor, workspace, installed } = services;
-  const { prompt, days, time, channelId, connectionId: picked } = task;
+  const { prompt, days, time, channelId, connectionIds } = task;
   const rule = scheduleRule.safeParse({ kind: "weekly", days: days.toSorted(), time });
   if (!rule.success) return { notice: "Choose a day and time." };
   let model: ModelSpec | null = null;
@@ -95,17 +96,16 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
     if ("error" in selection) return { notice: selection.error };
     model = selection.model;
   }
-  const connection =
-    picked === null
-      ? undefined
-      : await stub.mcpScheduleRoute({ actor, text: prompt, connectionId: picked });
-  if (connection?.kind === "refused") return { notice: connection.message };
-  if (connection?.kind === "none") return { notice: "Choose a connection that still works." };
+  const route =
+    connectionIds.length === 0 ? undefined : await stub.mcpScheduleRoute({ actor, connectionIds });
+  if (route?.kind === "refused") return { notice: route.message };
+  if (route?.kind === "none") return { notice: "Choose connections that still work." };
   const slack = new SlackChannels(installed.token);
   if (channelId !== undefined) {
-    if (connection?.private)
+    const personal = route?.connections.find((connection) => connection.private);
+    if (personal)
       return {
-        notice: `${connection.name} is connected only for you, so this task can only message you directly.`,
+        notice: `${escapeSlack(personal.name)} is connected only for you, so this task can only message you directly.`,
       };
     const [channel, theirs] = await Promise.all([
       slack.info(channelId),
@@ -127,10 +127,11 @@ export async function createTask(services: TaskServices, task: z.output<typeof n
     prompt,
     rule: rule.data,
     tz: await memberZone(services),
-    connectionId: connection?.id ?? null,
+    connectionIds,
     model,
   });
-  if (result.kind === "model_refused") return { notice: result.error };
+  if (result.kind === "model_refused" || result.kind === "connection_refused")
+    return { notice: result.error };
   return result.kind === "saved"
     ? { created: result.schedule.id }
     : { notice: "Choose a day and time." };

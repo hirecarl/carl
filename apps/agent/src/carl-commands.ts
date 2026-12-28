@@ -5,6 +5,7 @@ import { commandHelp, connectionCommand } from "./mcp/commands.js";
 import { mcpSetupRequired } from "./mcp/workspace.js";
 import { changeMemory, listMemory } from "./memory-commands.js";
 import {
+  changeFollow,
   changeSchedule,
   changeScheduleEndDate,
   changeWebhook,
@@ -124,6 +125,8 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
     listSchedules: () => run("list_schedules", () => listSchedules(message, schedules)),
     manageSchedule: ({ id, action, endDate, member }) =>
       run("manage_schedule", () => {
+        if (action === "follow" || action === "unfollow")
+          return changeFollow(message, schedules, id, action);
         if (action === "handover") {
           if (!member) return Promise.resolve("Give the recipient's Slack member ID.");
           return workspace().then((store) =>

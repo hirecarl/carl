@@ -116,6 +116,8 @@ Carl adds them after its own rules, so they cannot turn off its safety rules. Co
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
 
+Use `every Monday at 9am use linear and github: write a weekly pulse` to include both connections. A schedule can use up to four connections. If any is private, send the Slack request in your DM with Carl and the results will post there. In the dashboard, select the connections when you set up the task. If access to any saved connection is lost, Carl pauses the schedule and DMs its owner.
+
 Use `every Monday at 9 with claude-opus-5-5 post a summary` to pick a model for one schedule. Put the model after the time and before any `until` date. Choose an available ID from the workspace's model settings. You can use `anthropic:claude-opus-5-5` to specify the provider. If you want Carl to flag an unavailable ID, write `with model=claude-opus-5-5`. An unmatched `with <id>` stays in the task text. Omit the model to use the workspace default at run time.
 
 Long chat and connection replies open with a short answer. Workspace instructions can set a different format. When a scheduled run starts a new thread and finishes with a public summary, Carl adds it to the channel post. One-off reminders and runs that resume after approval keep their original posts.
@@ -124,9 +126,13 @@ To stop a recurring task on a date, use `every weekday at 9am until Jan 31, post
 
 Use `@carl schedules` to see schedules you created and schedules that post to the current channel. Workspace admins and owners can see all schedules. The creator or a workspace admin or owner can use `@carl schedule run|pause|resume|delete <id>`. Charges count toward the creator's limits. If Carl pauses a schedule for a spending limit, address the limit before resuming. Mention `@carl` when starting a follow-up under a scheduled post in a new thread.
 
+Use `@carl schedule follow <id>` to get each final result by DM after it posts to the destination channel. A schedule can have up to 20 followers. You need to be a full workspace member with access to the channel. Schedules that post to DMs or use private connections can't be followed. Carl's current Slack permissions can't verify private channel access.
+
+DM Carl `schedules` to see which IDs you follow. Use `schedule unfollow <id>` to stop the DMs. Carl checks access before each delivery and removes followers whose access it can't confirm. The schedule owner still pays for runs, and following gives you no permission to manage the schedule.
+
 The creator or a workspace admin or owner can also use `@carl schedule <id> until <date>` or `@carl schedule <id> no end date`. A paused schedule still needs `schedule resume <id>`. If the end date leaves no future runs, change or clear it to continue the schedule.
 
-Use `@carl schedule <id> handover @member` to offer a schedule to another member. Carl sends them a DM with the schedule details and an Accept button. The offer expires after seven days. Use `@carl schedule <id> handover cancel` to cancel it. When the recipient accepts, Carl charges new runs to them and revokes any existing webhook URL. They can get a new URL with `@carl schedule webhook <id>`. Paused schedules still need to be resumed.
+Use `@carl schedule <id> handover @member` to offer a schedule to another member. The recipient needs access to every connection the schedule uses. Carl sends them a DM with the schedule details and an Accept button. The offer expires after seven days. Use `@carl schedule <id> handover cancel` to cancel it. When the recipient accepts, Carl charges new runs to them and revokes any existing webhook URL. They can get a new URL with `@carl schedule webhook <id>`. Paused schedules still need to be resumed.
 
 Carl cannot verify access to private Slack channels with its current permissions. Schedules that post there cannot be handed over.
 

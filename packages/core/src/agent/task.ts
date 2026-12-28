@@ -24,7 +24,7 @@ export interface TaskInput {
   readonly resume?: TaskResume;
   /** Set for a run of a saved schedule (ADR 0034). */
   readonly schedule?: ScheduledRun;
-  /** Returns the final text of a successful public reply for a schedule’s channel post. */
+  /** Returns the text of a successful public reply for schedule delivery. */
   readonly capturePublicReply?: boolean;
 }
 
@@ -46,7 +46,13 @@ export interface ScheduledRun {
 
 /** `waiting`: the task stopped on an Ask call and resumes when a member decides it. */
 export type TaskOutcome =
-  | { outcome: "done"; publicReply?: string }
+  | {
+      outcome: "done";
+      publicReply?: string;
+      publicReplyFormat?: "slack";
+      /** Text used for the channel summary when the reply streamed across steps. */
+      finalStepText?: string;
+    }
   | { outcome: "failed" }
   | { outcome: "limit"; message: string }
   | { outcome: "waiting" };

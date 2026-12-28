@@ -51,6 +51,13 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
     }
     case "connection": {
       const name = connectionName(detail.connection);
+      if (detail.action === "reconnected") {
+        const used = `A sign-in link ${who} requested was used to reconnect the ${name} connection.`;
+        if (!detail.reset) return used;
+        const { tools, count } = detail.reset;
+        const more = count > tools.length ? ` and ${String(count - tools.length)} more` : "";
+        return `${used} Reset to Ask: ${tools.join(", ")}${more}.`;
+      }
       return detail.action === "changed"
         ? `${who} changed the sign-in app for the ${name} connection.`
         : `${who} ${detail.action} the ${name} connection.`;
