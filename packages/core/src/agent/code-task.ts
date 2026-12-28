@@ -100,12 +100,16 @@ export async function runCodeTask(
   const done: TaskOutcome | undefined = task.prompt === undefined ? undefined : { outcome: "done" };
   let progressTs: string | undefined;
   let result: string | undefined;
+  let shareResult = false;
+  let posted = false;
   const update = async (message: string) => {
     try {
       if (progressTs === undefined) progressTs = await chat.postMessage(ref, message);
       else await chat.updateMessage(ref, progressTs, message);
+      return true;
     } catch (error) {
       deps.logger.warn("coding.progress.failed", { taskId: task.id, ...upstreamFields(error) });
+      return false;
     }
   };
 
@@ -169,30 +173,30 @@ export async function runCodeTask(
         workspace.run(proposal.testCommand, ".", budget.seconds(300), budget.signal),
       );
       const files = await workspace.changedFiles(baseSha, budget.seconds(30));
-      if (!files.length) {
+      if (files.length) {
+        await update("Opening the pull request…");
+        await deps.verifyWorkspace();
+        budget.seconds(1);
+        const pull = await host.openPullRequest(
+          {
+            owner,
+            repo,
+            orgId,
+            installationId,
+            defaultBranch,
+            baseSha,
+            title: proposal.title,
+            branch: proposal.branch,
+            body: pullRequestBody(proposal, exitCode, issue),
+          },
+          files,
+          budget.signal,
+        );
+        result = pullRequestMessage(pull, proposal, exitCode);
+      } else {
         result = "Carl found no changes to propose.";
-        return done;
       }
-
-      await update("Opening the pull request…");
-      await deps.verifyWorkspace();
-      budget.seconds(1);
-      const pull = await host.openPullRequest(
-        {
-          owner,
-          repo,
-          orgId,
-          installationId,
-          defaultBranch,
-          baseSha,
-          title: proposal.title,
-          branch: proposal.branch,
-          body: pullRequestBody(proposal, exitCode, issue),
-        },
-        files,
-        budget.signal,
-      );
-      result = pullRequestMessage(pull, proposal, exitCode);
+      shareResult = true;
     } finally {
       try {
         await workspace.destroy();
@@ -231,8 +235,10 @@ export async function runCodeTask(
     if (spendLimit) return { outcome: "limit", message: spendLimit };
     if (!task.signal?.aborted) return { outcome: "failed" };
   } finally {
-    if (result) await update(result);
+    if (result) posted = await update(result);
     await chat.setStatus(ref, "");
   }
+  if (done && shareResult && posted && result && task.capturePublicReply)
+    return { outcome: "done", publicReply: result, publicReplyFormat: "slack" };
   return done;
 }

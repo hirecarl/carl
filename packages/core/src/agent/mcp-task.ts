@@ -409,7 +409,7 @@ export async function runMcpTask(
     !privateReply &&
     !stop?.aborted
   ) {
-    outcome = { outcome: "done", publicReply: finalText };
+    outcome = { outcome: "done", publicReply: answer };
   }
   return { outcome, reconnect: [...reconnect] };
 }

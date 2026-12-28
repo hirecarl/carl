@@ -158,7 +158,12 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     }
   }
 
-  async canAccessChannel(workspace: WorkspaceId, channel: string, member: MemberId) {
+  async canAccessChannel(
+    workspace: WorkspaceId,
+    channel: string,
+    member: MemberId,
+    options?: { channelOnly: boolean },
+  ) {
     const client = await this.client(workspace);
     // For public channels, a full member of the same workspace can read without joining.
     // Require explicit confirmation that the channel is public and local to this workspace.
@@ -176,6 +181,16 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       () => client.conversations.info({ channel }),
       z.object({ channel: z.looseObject({}) }),
     );
+    if (options?.channelOnly) {
+      const destination = info.channel;
+      if (
+        destination.id !== channel ||
+        destination.is_im === true ||
+        destination.is_mpim === true ||
+        (destination.is_channel !== true && destination.is_group !== true)
+      )
+        return false;
+    }
     if (publicChannel.safeParse(info).success) return true;
     return this.channelHasMember(client, channel, member);
   }
@@ -241,9 +256,15 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     );
   }
 
-  async postDirectMessage(workspaceId: WorkspaceId, userId: MemberId, markdown: string) {
+  async postDirectMessage(
+    workspaceId: WorkspaceId,
+    userId: MemberId,
+    text: string,
+    format?: "markdown",
+  ) {
     const client = await this.client(workspaceId);
-    await postMessage(client, { channelId: await openDm(client, userId) }, markdown);
+    const post = format === "markdown" ? postMarkdown : postMessage;
+    await post(client, { channelId: await openDm(client, userId) }, text);
   }
 
   /** Builds the member's App Home from plain state and publishes it. Failures are logged. */

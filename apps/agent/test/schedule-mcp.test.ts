@@ -735,6 +735,27 @@ it("refuses private Linear in a channel and accepts it in the creator's DM", asy
   expect(await f.list()).toMatchObject([{ connectionId, creator, channelId: dm }]);
   const [saved] = await f.list();
   if (!saved) throw new Error("Missing private schedule");
+  network.use(
+    http.post("https://slack.com/api/users.info", async ({ request }) => {
+      const user = (await request.formData()).get("user");
+      return HttpResponse.json({
+        ok: true,
+        user: { id: user, team_id: f.team, deleted: false, is_bot: false },
+      });
+    }),
+  );
+  const follow = (memberId: typeof creator) =>
+    f.workspace.changeScheduleFollow({
+      workspaceId: f.team,
+      orgId: f.org,
+      scheduleId: saved.id,
+      memberId,
+      action: "follow",
+    });
+  await expect(follow(memberId.parse("U_FOLLOWER"))).resolves.toBe(
+    "I couldn't find that schedule.",
+  );
+  await expect(follow(creator)).resolves.toContain("uses a private connection");
   await expect(
     f.workspace.offerScheduleHandover({
       workspaceId: f.team,
@@ -746,11 +767,41 @@ it("refuses private Linear in a channel and accepts it in the creator's DM", asy
   ).resolves.toContain("private connection");
 });
 
-it("keeps a pending approval and its resumed charges with the original owner after handover", async () => {
+it("DMs followers only after the final answer and keeps resumed charges with the original owner", async () => {
   const f = await fixture("handover-approval");
   const recipient = memberId.parse("U_RECIPIENT");
+  const follower = memberId.parse("U_FOLLOWER");
+  const followerDm = "D_FOLLOWER";
   const call = mockLinear();
   const job = await approve(f);
+  const scope = { workspaceId: f.team, scheduleId: job.scheduleId };
+  network.use(
+    http.post("https://slack.com/api/users.info", async ({ request }) => {
+      const user = (await request.formData()).get("user");
+      return HttpResponse.json({
+        ok: true,
+        user: { id: user, team_id: f.team, deleted: false, is_bot: false },
+      });
+    }),
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({ ok: true, channel: { id: channel, is_channel: true, is_private: true } }),
+    ),
+    http.post("https://slack.com/api/conversations.members", () =>
+      HttpResponse.json({ ok: true, members: [recipient, follower] }),
+    ),
+    http.post("https://slack.com/api/conversations.open", async ({ request }) => {
+      const user = (await request.formData()).get("users");
+      return HttpResponse.json({ ok: true, channel: { id: user === follower ? followerDm : dm } });
+    }),
+  );
+  await expect(
+    f.workspace.changeScheduleFollow({
+      ...scope,
+      orgId: f.org,
+      memberId: follower,
+      action: "follow",
+    }),
+  ).resolves.toContain("Following schedule");
   const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
   let first = true;
   const model = new FakeLanguageModel({
@@ -764,6 +815,11 @@ it("keeps a pending approval and its resumed charges with the original owner aft
   });
   await wireModel(name, model);
   await deliver(job);
+  const followerPosts = () =>
+    slackCalls.filter(
+      ({ method, body }) => method === "chat.postMessage" && body.get("channel") === followerDm,
+    );
+  expect(followerPosts()).toEqual([]);
   const thread = await getAgentByName(env.THREAD_AGENT, name);
   const approval = await runInDurableObject(thread, (_agent, state) =>
     state.storage.sql
@@ -774,22 +830,6 @@ it("keeps a pending approval and its resumed charges with the original owner aft
   );
   expect(approval.requester).toBe(creator);
 
-  network.use(
-    http.post("https://slack.com/api/users.info", async ({ request }) => {
-      const user = (await request.formData()).get("user");
-      return HttpResponse.json({
-        ok: true,
-        user: { id: user, team_id: f.team, deleted: false, is_bot: false },
-      });
-    }),
-    http.post("https://slack.com/api/conversations.info", () =>
-      HttpResponse.json({ ok: true, channel: { id: channel } }),
-    ),
-    http.post("https://slack.com/api/conversations.members", () =>
-      HttpResponse.json({ ok: true, members: [recipient] }),
-    ),
-  );
-  const scope = { workspaceId: f.team, scheduleId: job.scheduleId };
   await expect(
     f.workspace.offerScheduleHandover({
       ...scope,
@@ -817,20 +857,34 @@ it("keeps a pending approval and its resumed charges with the original owner aft
     offerId,
     decision: "accept",
   });
-  expect((await f.list())[0]?.creator).toBe(recipient);
+  expect((await f.list())[0]).toMatchObject({ creator: recipient, followerCount: 1 });
+  expect(followerPosts()).toEqual([]);
 
   const before = (await f.ledger()).length;
-  await thread.decideApproval({
-    kind: "approval",
+  const decision = {
+    kind: "approval" as const,
     approvalId: approval.id,
     workspaceId: f.team,
     thread: name,
     memberId: creator,
-    decision: "approve",
+    decision: "approve" as const,
     cardChannel: dm,
     cardTs: anchor,
-  });
+  };
+  await thread.decideApproval(decision);
+  await thread.decideApproval(decision);
   expect(call).toHaveBeenCalledExactlyOnceWith(writeTool);
+  expect(followerPosts()).toHaveLength(1);
+  expect(followerPosts()[0]?.body.get("markdown_text")).toContain(`\n\n${answer}`);
+  const posted = slackCalls.findIndex(
+    ({ method, body }) => method === "chat.stopStream" && body.get("markdown_text") === answer,
+  );
+  expect(posted).toBeGreaterThanOrEqual(0);
+  expect(
+    slackCalls.findIndex(
+      ({ method, body }) => method === "chat.postMessage" && body.get("channel") === followerDm,
+    ),
+  ).toBeGreaterThan(posted);
   const task = `schedule:${job.scheduleId}:${String(job.occurrence)}`;
   const charges = (await f.ledger())
     .slice(before)
