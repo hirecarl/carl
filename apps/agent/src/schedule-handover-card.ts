@@ -27,7 +27,7 @@ export function handoverDetails(
   member: MemberId,
   model: ModelSpec,
   maxOutputTokens: number,
-  connectionName?: string,
+  connections: readonly string[] = [],
 ) {
   let estimate = "A cost estimate is unavailable for this model.";
   try {
@@ -63,9 +63,9 @@ export function handoverDetails(
       : [`Next run is ${formatLocal(schedule.nextFireAt, schedule.tz)}.`]),
     ...(schedule.endAt === null ? [] : [`Ends ${formatScheduleEnd(schedule.endAt, schedule.tz)}.`]),
     `Model is ${schedule.model ? "" : "the workspace default, currently "}${escapeSlack(modelOptionValue(model))}.`,
-    schedule.connectionId
-      ? `Connection is ${escapeSlack(connectionName ?? "unavailable")}.`
-      : "No pinned connection.",
+    connections.length
+      ? `Connections: ${connections.map(escapeSlack).join(", ")}.`
+      : "No pinned connections.",
     estimate,
     ...(schedule.rule.kind !== "github" &&
     schedule.rule.kind !== "slack" &&

@@ -48,7 +48,8 @@ export class ScheduleFollowers {
   private current(schedule: ScheduleRecord) {
     const current = this.available({ scheduleId: schedule.id, orgId: schedule.orgId ?? undefined });
     return (
-      current?.channelId === schedule.channelId && current.connectionId === schedule.connectionId
+      current?.channelId === schedule.channelId &&
+      JSON.stringify(current.connectionIds) === JSON.stringify(schedule.connectionIds)
     );
   }
 

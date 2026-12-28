@@ -21,7 +21,7 @@ A schedule created in a reply posts into that thread. A top-level request create
 
 ### Storage and timers
 
-The WorkspaceAgent stores schedules, drafts, and run state in SQLite. Hosted records carry the org ID from approval. The runner verifies that the workspace still belongs to that org before posting or charging. A schedule holds an approved prompt, destination, creator, time zone, rule, and an optional MCP connection ID.
+The WorkspaceAgent stores schedules, drafts, and run state in SQLite. Hosted records carry the org ID from approval. The runner verifies that the workspace still belongs to that org before posting or charging. A schedule holds an approved prompt, destination, creator, time zone, rule, and a list of MCP connection IDs.
 
 Each occurrence uses one Agents SDK timer at a computed UTC instant. Carl converts from local wall time with `Intl.DateTimeFormat`. When clocks skip an hour, the occurrence moves forward by the size of the gap. For example, New York's 02:30 becomes 03:30 during the spring transition. When clocks repeat an hour, Carl uses its first occurrence. Resume computes the next instant from now.
 
@@ -35,11 +35,7 @@ SQLite stores the end as an exclusive UTC instant at the start of the following 
 
 ### MCP connections
 
-When the request names a connection the same way a live mention does (a preset such as `linear`, or `use <name>`), Carl resolves it with the live routing rules and saves only its ID with the draft and the schedule. Requests that name no connection save none; a scheduled run never gets the connection catalog. A schedule uses at most one connection. Carl refuses the draft if the request names more than one, or if the creator cannot use the connection right now (not active, needs authorization, or the creator is not eligible). The preview names the connection.
-
-A private connection's results go only to its owner. Carl accepts a schedule with a private connection only when the request is sent in the creator's DM with Carl, so the destination is that DM. Elsewhere Carl refuses the request and asks for it in a DM.
-
-At fire time Carl checks the saved connection again as the creator, after claiming the run and before posting anything: the connection still exists in the workspace's org, is active, and the creator can still use it (owner for a private connection, eligible member). The run then passes the ID as its route to the MCP task path that live mentions use. If the check fails, Carl does not call the model or reserve credit. It DMs the creator a short notice, marks the run failed, pauses the schedule and cancels its timer, and logs the schedule and connection IDs without message text. The creator resumes the schedule after reconnecting.
+Carl uses the same connection names as live mentions. Name a preset such as `linear` or say `use <name>` for a custom connection. The preview lists the connections. Any private connection requires creating the schedule in the creator's DM with Carl, where the results also post. See [multiple MCP connections](#2026-12-28-multiple-mcp-connections) for access checks and storage.
 
 ### Model choice
 
@@ -88,7 +84,7 @@ admin can cancel it or replace it with a new offer.
 
 Carl checks access before sending the prompt and again when the recipient
 accepts. The recipient must be an active full workspace member with access to
-the destination and connection. Carl applies the existing model price rule as
+the destination and each connection. Carl applies the existing model price rule as
 the recipient. It refuses handover for private connections, personal DMs, and
 channels where the existing Slack token cannot verify access.
 Carl cannot verify access to private Slack channels with its current scopes.
@@ -108,6 +104,16 @@ timer when it pauses the schedule and DMs up to five workspace admins, excluding
 the deactivated owner. The DM suggests recreating or deleting the schedule if
 it finished or cannot be handed over. If Slack cannot confirm deactivation, the
 run proceeds as usual.
+
+## 2026-12-28: Multiple MCP connections
+
+A schedule can use up to four connections. Slack resolves names from the task text, and the dashboard uses the selected connections. Carl checks that each connection belongs to the workspace's org, is active, and is usable by the creator before saving. A run can use only the saved connections.
+
+Carl repeats the check before running a test, before a queued run posts or reserves credits, and before continuing a run after approval. If a queued run or approval continuation loses access to any connection, Carl skips the model call and credit reservation, fails the run, and DMs its creator. Carl pauses the schedule and cancels its timer if the run's creator still owns it. A schedule that reached its end date stays done. A test with an unavailable connection is skipped and recorded as failed. GitHub, Slack message, and webhook runs still require approval for writes.
+
+SQLite stores the list in a nullable `connection_ids` column. Rows with a null list read their old `connection_id` as a list of zero or one item. Pending drafts with the old JSON field use the same fallback. A new schedule with exactly one connection also writes `connection_id`, so a rollback keeps it.
+
+A leading `use ...:` clause lists connections only when at least one item names a preset or a connection the creator can see; otherwise it is part of the prompt. Carl then refuses a list with an item it can't find, and adds connections mentioned elsewhere in the prompt. The `at` before a time can be left out only when a colon or `use` follows the time.
 
 ## 2026-12-28: Schedule followers
 

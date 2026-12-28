@@ -35,6 +35,7 @@ import type {
   StoredDraft,
   DraftSchedule,
   ScheduleAnchor,
+  ScheduleApprovalFailure,
   ScheduleChange,
   ScheduleEndDateChange,
   ScheduleFinish,
@@ -92,6 +93,7 @@ const scheduleRow = z.object({
   channel_id: z.string(),
   thread_ts: z.string().nullable(),
   connection_id: z.string().nullable(),
+  connection_ids: z.string().nullable(),
   prompt: z.string(),
   tz: z.string(),
   rule: z.string(),
@@ -110,6 +112,7 @@ function decode(row: Record<string, string | number | boolean | null>) {
     channel_id,
     thread_ts,
     connection_id,
+    connection_ids,
     next_fire_at,
     end_at,
     timer_id,
@@ -121,12 +124,18 @@ function decode(row: Record<string, string | number | boolean | null>) {
   } = scheduleRow.parse(row);
   const decodedRule: unknown = JSON.parse(rule);
   const decodedModel: unknown = model === null ? null : JSON.parse(model);
+  const ids: unknown =
+    connection_ids === null
+      ? connection_id === null
+        ? []
+        : [connection_id]
+      : JSON.parse(connection_ids);
   return scheduleRecord.parse({
     ...values,
     orgId: org_id,
     channelId: channel_id,
     threadTs: thread_ts,
-    connectionId: connection_id,
+    connectionIds: ids,
     nextFireAt: next_fire_at,
     endAt: end_at,
     timerId: timer_id,
@@ -178,13 +187,21 @@ interface ModelRefusal {
   kind: "model_refused";
   error: string;
 }
+interface ConnectionRefusal {
+  kind: "connection_refused";
+  error: string;
+}
 type ConfirmResult =
   | { kind: "missing" }
   | { kind: "elapsed" }
   | ModelRefusal
+  | ConnectionRefusal
   | { kind: "saved"; schedule: ScheduleRecord; secret: string | undefined };
 type CreateResult =
-  { kind: "elapsed" } | ModelRefusal | { kind: "saved"; schedule: ScheduleRecord };
+  | { kind: "elapsed" }
+  | ModelRefusal
+  | ConnectionRefusal
+  | { kind: "saved"; schedule: ScheduleRecord };
 type ScheduleOwner = Pick<DraftOwner, "channelId" | "memberId">;
 type WebhookChangeResult =
   | {
@@ -206,6 +223,11 @@ interface ScheduleServices {
   logger: Logger;
   audit: RecordSetting;
   slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
+  connectionError(
+    owner: ScheduleOwner,
+    orgId: OrgId | undefined,
+    ids: string[],
+  ): Promise<string | undefined>;
   modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
   arm(payload: ScheduleOccurrence): Promise<string>;
   cancel(timerId: string): Promise<boolean>;
@@ -217,7 +239,7 @@ interface ScheduleServices {
   sendOffer(schedule: ScheduleRecord, member: MemberId, id: string): Promise<void>;
   sendDm(member: MemberId, text: string): Promise<void>;
   notify(
-    report: ScheduleFinish,
+    report: ScheduleFinish | ScheduleApprovalFailure,
     schedule: ScheduleRecord,
     paused: boolean,
     anchorTs: string | null,
@@ -273,6 +295,7 @@ export class WorkspaceSchedules {
       channel_id TEXT NOT NULL,
       thread_ts TEXT,
       connection_id TEXT,
+      connection_ids TEXT,
       prompt TEXT NOT NULL,
       tz TEXT NOT NULL,
       rule TEXT NOT NULL,
@@ -292,6 +315,7 @@ export class WorkspaceSchedules {
       WHERE status = 'active' AND json_extract(rule, '$.kind') = 'slack'`;
     const columns = columnNames(sql`PRAGMA table_info(schedules)`);
     if (!columns.has("connection_id")) sql`ALTER TABLE schedules ADD COLUMN connection_id TEXT`;
+    if (!columns.has("connection_ids")) sql`ALTER TABLE schedules ADD COLUMN connection_ids TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
@@ -307,6 +331,10 @@ export class WorkspaceSchedules {
         OR OLD.rule IS NOT NEW.rule OR OLD.tz IS NOT NEW.tz OR OLD.model IS NOT NEW.model
         OR OLD.channel_id IS NOT NEW.channel_id OR OLD.thread_ts IS NOT NEW.thread_ts
         OR OLD.connection_id IS NOT NEW.connection_id OR OLD.org_id IS NOT NEW.org_id
+      BEGIN UPDATE schedules SET revision = revision + 1 WHERE id = NEW.id; END`;
+    sql`CREATE TRIGGER IF NOT EXISTS schedule_connections_revision
+      AFTER UPDATE OF connection_ids ON schedules
+      WHEN OLD.connection_ids IS NOT NEW.connection_ids
       BEGIN UPDATE schedules SET revision = revision + 1 WHERE id = NEW.id; END`;
     // Keep past offer IDs tied to their recipients so old Slack buttons can still get a reply.
     sql`CREATE TABLE IF NOT EXISTS schedule_offers (
@@ -403,8 +431,11 @@ export class WorkspaceSchedules {
     return this.inDraftOrder(owner, async () => {
       const channelRefusal = await this.slackChannelRefusal(owner, draft);
       const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
-      return this.serialize(() => {
-        const refusal = channelRefusal ?? checkModel?.();
+      return this.serialize(async () => {
+        const refusal =
+          channelRefusal ??
+          checkModel?.() ??
+          (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
         if (refusal) {
           this.dropDraft(owner);
           return refusal;
@@ -422,6 +453,12 @@ export class WorkspaceSchedules {
       ? await this.services.slackChannelError(owner, draft.rule.channelId)
       : "Carl couldn't verify that Slack channel.";
     if (error) return { kind: "model_refused", error } satisfies ModelRefusal;
+  }
+
+  private async connectionRefusal(owner: ScheduleOwner, orgId: OrgId | undefined, ids: string[]) {
+    if (!ids.length) return;
+    const error = await this.services.connectionError(owner, orgId, ids);
+    if (error) return { kind: "connection_refused", error } satisfies ConnectionRefusal;
   }
 
   private async prepareModelCheck(memberId: MemberId, model: ModelSpec | null) {
@@ -469,7 +506,8 @@ export class WorkspaceSchedules {
       return this.serialize(async () => {
         const draft = this.readDraft(owner);
         if (!draft) return { kind: "missing" };
-        const refusal = checkModel?.();
+        const refusal =
+          checkModel?.() ?? (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
         if (refusal) return refusal;
         const now = Date.now();
         const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
@@ -497,13 +535,17 @@ export class WorkspaceSchedules {
   async create(owner: ScheduleOwner, draft: StoredDraft): Promise<CreateResult> {
     const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
     return this.serialize(async () => {
-      const refusal = checkModel?.();
+      const refusal =
+        checkModel?.() ??
+        (await this.connectionRefusal(owner, draft.orgId ?? undefined, draft.connectionIds));
       if (refusal) return refusal;
       const next = nextFire(draft.rule, draft.tz, Date.now(), draft.endAt);
       if (next === undefined) return { kind: "elapsed" };
       const [same] = this.sql`SELECT * FROM schedules WHERE status = 'active'
         AND creator = ${owner.memberId} AND org_id IS ${draft.orgId}
-        AND channel_id = ${owner.channelId} AND connection_id IS ${draft.connectionId}
+        AND channel_id = ${owner.channelId}
+        AND COALESCE(connection_ids, CASE WHEN connection_id IS NULL THEN '[]' ELSE json_array(connection_id) END)
+          = ${JSON.stringify(draft.connectionIds)}
         AND thread_ts IS ${draft.threadTs} AND tz = ${draft.tz}
         AND prompt = ${draft.prompt} AND rule = ${JSON.stringify(draft.rule)} AND end_at IS ${draft.endAt}
         AND model IS ${draft.model === null ? null : JSON.stringify(draft.model)}`.map(decode);
@@ -523,11 +565,14 @@ export class WorkspaceSchedules {
     while (this.get(id)) id = newId();
     const timer =
       next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
+    // The old single column too, so a rolled-back deployment keeps a lone connection.
+    const [first = null, second] = draft.connectionIds;
+    const legacyId = second === undefined ? first : null;
     this.sql`INSERT INTO schedules (
-        id, creator, org_id, channel_id, thread_ts, connection_id, prompt, tz, rule, status,
+        id, creator, org_id, channel_id, thread_ts, connection_id, connection_ids, prompt, tz, rule, status,
         next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model
       ) VALUES (
-        ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${draft.connectionId},
+        ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${legacyId}, ${JSON.stringify(draft.connectionIds)},
         ${draft.prompt}, ${draft.tz}, ${JSON.stringify(draft.rule)}, 'active', ${next}, ${timer}, ${now}, ${now},
         ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)}
       )`;
@@ -1161,24 +1206,38 @@ export class WorkspaceSchedules {
    * Records a run's outcome. A terminal outcome adds a history row and drops the webhook payload
    * (ADR 0009); a retry records nothing.
    */
-  async finish(request: ScheduleFinish) {
-    const { scheduleId, occurrence, attempt, outcome, pause } = request;
-    const state = outcome === "queued" && attempt >= maxRunAttempts ? "failed" : outcome;
+  async finish(request: ScheduleFinish | ScheduleApprovalFailure) {
+    const { scheduleId, occurrence, outcome, pause } = request;
+    const attempt = "attempt" in request ? request.attempt : null;
+    const approvalOwner = "memberId" in request ? request.memberId : null;
+    const state = outcome === "queued" && (attempt ?? 0) >= maxRunAttempts ? "failed" : outcome;
+    const reason = request.unavailableConnectionId
+      ? `Connection ${request.unavailableConnectionId} is unavailable. ${request.reason ?? ""}`.trimEnd()
+      : (request.reason ?? null);
     const finished = await this.serialize(async () => {
       const finished = this.storage.transactionSync(() => {
         const [row] = this
           .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
-            payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END
+            payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END,
+            failure_reason = ${reason}
           WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
-            AND state = 'running' AND attempts = ${attempt}
+            AND ((state = 'running' AND attempts = ${attempt}) OR
+              (state = 'done' AND ${approvalOwner} IS NOT NULL AND (owner IS NULL OR owner = ${approvalOwner})))
           RETURNING trigger, anchor_ts AS anchorTs, owner`;
         if (!row || state === "queued") return;
         const { trigger, anchorTs, owner } = finishedRow.parse(row);
-        const result = request.waiting && state === "done" ? "waiting" : state;
-        this.recordHistory({ ...request, outcome: result }, trigger);
+        const runOwner = owner ?? approvalOwner;
+        const result =
+          "waiting" in request && request.waiting && state === "done" ? "waiting" : state;
+        if (approvalOwner) {
+          this.sql`UPDATE schedule_history SET outcome = 'failed'
+            WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
+              AND trigger = ${trigger} AND outcome = 'waiting'`;
+        } else this.recordHistory({ ...request, outcome: result }, trigger);
         const schedule = this.get(scheduleId);
         // After a handover, an old run's outcome belongs to its owner, not to the schedule.
-        const current = schedule === undefined || (owner ?? schedule.creator) === schedule.creator;
+        const current =
+          schedule === undefined || (runOwner ?? schedule.creator) === schedule.creator;
         if (state === "done" && current) {
           this.sql`UPDATE schedules SET failure_notified = 0 WHERE id = ${scheduleId}`;
           this.pendingFailureNotices.delete(scheduleId);
@@ -1205,7 +1264,7 @@ export class WorkspaceSchedules {
               WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
               RETURNING id`.length > 0);
         return {
-          schedule: { ...schedule, creator: owner ?? schedule.creator },
+          schedule: { ...schedule, creator: runOwner ?? schedule.creator },
           paused,
           anchorTs,
           notify,
@@ -1259,7 +1318,15 @@ export class WorkspaceSchedules {
   history({ scheduleId, ...scope }: ScheduleRunsRequest) {
     const schedule = this.list(scope).find(({ id }) => id === scheduleId);
     if (!schedule) return;
-    return { tz: schedule.tz, endAt: schedule.endAt, runs: this.recentRuns(scheduleId) };
+    const { tz, endAt, channelId, creator, connectionIds } = schedule;
+    const privateDetails = channelId.startsWith("D") && creator !== scope.memberId;
+    const runs = this.recentRuns(scheduleId);
+    return {
+      tz,
+      endAt,
+      connectionIds: privateDetails ? [] : connectionIds,
+      runs: privateDetails ? runs.map((run) => ({ ...run, reason: undefined })) : runs,
+    };
   }
 
   recentRuns(scheduleId: string) {

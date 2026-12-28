@@ -260,7 +260,12 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
 
   async createSchedule(raw: z.input<typeof create>) {
     const input = create.safeParse(raw);
-    if (!input.success) return { notice: "Check the task and try again." };
+    if (!input.success) {
+      const limit = input.error.issues.find(
+        ({ code, path }) => code === "too_big" && path[1] === "connectionIds",
+      );
+      return { notice: limit?.message ?? "Check the task and try again." };
+    }
     const found = await this.#workspace(input.data);
     if (!found) return { notice: membersOnly };
     const role = await found.slack.memberRole(found.workspace, found.actor.memberId);

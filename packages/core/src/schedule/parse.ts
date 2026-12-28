@@ -21,8 +21,10 @@ const webhook = /^on\s+webhook\b/i;
 const slackMessage =
   /^on\s+message\s+(?=(?:"[^"\r\n]*"|[^"\r\n]+?)\s+in\s+(?:<#[^>\r\n]+>|#[^\s:]+)\s*(?::|with\s))/i;
 const github = /^on\s+github\s+(?=(?:issue|pr)\b)/i;
-const recurring = /^every\s+(.+?)(?:\s+at\b\s*|$)/i;
-const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|\.(?:\s|$)|$)/i;
+// Without "at", only a colon or `use` after the time marks a request; other such lines are chat.
+const recurring =
+  /^every\s+(.+?)(?:\s+at\b\s*|\s+(?=\d{1,2}(?::\d{2}(?:\s*[ap]m)?|\s*[ap]m)(?::\s|,?\s+use\s))|$)/i;
+const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|:(?:\s|$)|\.(?:\s|$)|$)/i;
 const extraTime = /^(?:and|or)\s+(?:at\s+)?(?:\d|noon\b|midnight\b)/i;
 const timeHelp =
   "I couldn't read the time. Try `remind me at 3pm to send the invoice` or `every Monday at 9 post a summary`.";
@@ -136,7 +138,7 @@ function readTime(value: string) {
   const token = clock.exec(value)?.[0];
   if (!token) return;
   const tail = value.slice(token.length);
-  const separator = /^(?:\s*,|\.)/.exec(tail)?.[0];
+  const separator = /^(?:\s*[,:]|\.)/.exec(tail)?.[0];
   const rest = tail.slice(separator?.length ?? 0).trimStart();
   switch (token.toLowerCase()) {
     case "noon":

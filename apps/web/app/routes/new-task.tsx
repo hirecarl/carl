@@ -1,4 +1,4 @@
-import { formatUsd, microUsd, modelOptionValue } from "@carl/core";
+import { formatUsd, microUsd, modelOptionValue, scheduleConnectionLimit } from "@carl/core";
 import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
 import { Form, useNavigation } from "react-router";
@@ -57,30 +57,28 @@ function ConnectFirst({
 
 function ToolChoice({
   connections,
-  optional,
   chosen,
   onChoose,
 }: {
   readonly connections: readonly Connection[];
-  readonly optional: boolean;
-  readonly chosen: string;
+  readonly chosen: readonly string[];
   readonly onChoose: (id: string) => void;
 }) {
-  const options = [
-    ...(optional ? [{ id: "", name: "No connection", preset: undefined, personal: false }] : []),
-    ...connections,
-  ];
   return (
     <fieldset className="names">
-      <legend>Connection to use</legend>
+      <legend>Connections to use</legend>
+      {connections.length > scheduleConnectionLimit && (
+        <p className="fine">Choose up to {scheduleConnectionLimit} connections.</p>
+      )}
       <div className="choices">
-        {options.map(({ id, name, personal }) => (
+        {connections.map(({ id, name, personal }) => (
           <label key={id} className="choice">
             <input
-              type="radio"
+              type="checkbox"
               name="connection"
               value={id}
-              checked={chosen === id}
+              checked={chosen.includes(id)}
+              disabled={!chosen.includes(id) && chosen.length >= scheduleConnectionLimit}
               onChange={() => {
                 onChoose(id);
               }}
@@ -162,13 +160,14 @@ function Destination({
 
 function Setup({ data }: { readonly data: Ready }) {
   const { task, team, tools, connections, channels, tz, models } = data;
-  const [chosen, setChosen] = useState(tools.length ? (connections[0]?.id ?? "") : "");
+  const first = tools.length ? connections[0]?.id : undefined;
+  const [chosen, setChosen] = useState(first ? [first] : []);
   const [model, setModel] = useState("");
   const cost = model
     ? models.find(({ spec }) => modelOptionValue(spec) === model)?.cost
     : data.cost;
   const sending = useNavigation().state !== "idle";
-  const picked = connections.find(({ id }) => id === chosen);
+  const personal = connections.find(({ id, personal }) => personal && chosen.includes(id));
   return (
     <Form method="post" className="panel">
       <div className="panel-body form task-form">
@@ -208,18 +207,16 @@ function Setup({ data }: { readonly data: Ready }) {
             </select>
           </label>
         )}
-        {connections.length > (tools.length ? 1 : 0) ? (
+        {connections.length > 0 && (
           <ToolChoice
             connections={connections}
-            optional={!tools.length}
             chosen={chosen}
-            onChoose={setChosen}
+            onChoose={(id) => {
+              setChosen((current) =>
+                current.includes(id) ? current.filter((picked) => picked !== id) : [...current, id],
+              );
+            }}
           />
-        ) : (
-          <>
-            <input type="hidden" name="connection" value={chosen} />
-            {picked && <p className="fine">Uses your {picked.name} connection.</p>}
-          </>
         )}
         <div className="task-when">
           <label className="labelled">
@@ -240,13 +237,13 @@ function Setup({ data }: { readonly data: Ready }) {
         <p className="fine">
           Uses the time zone from your Slack profile: {tz.replaceAll("_", " ")}.
         </p>
-        <Destination
-          channels={channels}
-          personal={picked?.personal ? picked : undefined}
-          team={task.team ?? false}
-        />
+        <Destination channels={channels} personal={personal} team={task.team ?? false} />
         <div className="task-submit">
-          <button type="submit" className="btn accent" disabled={sending}>
+          <button
+            type="submit"
+            className="btn accent"
+            disabled={sending || (tools.length > 0 && chosen.length === 0)}
+          >
             {sending ? "Turning on…" : "Turn on"}
           </button>
           <p className="fine">

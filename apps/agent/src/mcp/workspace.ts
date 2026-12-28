@@ -16,6 +16,7 @@ import {
   presetMention,
   presetNotSetUp,
   replyPrivately,
+  scheduleConnectionLimit,
   searchDescription,
   selectConnections,
   taskId,
@@ -159,21 +160,40 @@ export type Selection = z.input<typeof selection>;
 
 const scheduleRouteRequest = z.object({
   actor: mcpActor,
-  text: z.string().max(100_000),
-  /** The connection picked on the web. Without it, the text names one. */
-  connectionId: connectionId.optional(),
+  text: z.string().max(100_000).default(""),
+  /** An explicit list takes precedence over any connections named in the text. */
+  connectionIds: connectionId.array().optional(),
 });
 export type ScheduleRouteRequest = z.input<typeof scheduleRouteRequest>;
 export type RouteResult =
   | { kind: "none" }
   | { kind: "refused"; message: string }
-  | { kind: "connection"; id: string; name: string; private: boolean };
+  | { kind: "connections"; connections: readonly ScheduleConnection[] };
+
+/** The items of a leading `use ...:` clause. Prose such as `use bullets:` has them too. */
+export function scheduleClauseNames(text: string) {
+  const clause = /^use\s+([^:\n]+):/i.exec(text)?.[1];
+  const separator = /\s*,\s*(?:(?:and\s+|&)\s*)?|\s*&\s*|\s+and\s+/;
+  return (
+    clause
+      ?.toLowerCase()
+      .split(separator)
+      .map((name) => name.trim()) ?? []
+  );
+}
+
+interface ScheduleConnection {
+  readonly id: string;
+  readonly name: string;
+  readonly private: boolean;
+}
 
 export interface McpSelection {
   readonly selected: boolean;
   readonly tools: readonly McpToolSpec[];
   readonly private: boolean;
   readonly notices: readonly string[];
+  readonly unavailable?: { readonly id: string; readonly message: string } | undefined;
   /** Every connection the actor may use, for the MCP task's connection list. */
   readonly catalog: readonly McpCatalogEntry[];
 }
@@ -431,8 +451,8 @@ export class WorkspaceMcp {
     return row && this.belongs(row, org) ? row.name : undefined;
   }
 
-  isPrivateConnection(id: string | null, org?: OrgId) {
-    const row = id ? this.store.get(id) : undefined;
+  isPrivateConnection(id: string, org?: OrgId) {
+    const row = this.store.get(id);
     return row !== undefined && this.belongs(row, org) && row.visibility === "private";
   }
 
@@ -507,30 +527,52 @@ export class WorkspaceMcp {
   }
 
   async scheduleRoute(raw: ScheduleRouteRequest): Promise<RouteResult> {
-    const { actor, text, connectionId: picked } = scheduleRouteRequest.parse(raw);
-    if (!(await this.orgMatches(actor.orgId))) return { kind: "none" };
-    const choices: readonly { readonly id: string }[] = picked
-      ? [{ id: picked }]
-      : selectConnections(text, this.visible(actor));
-    const [named, other] = choices;
-    if (!named) return { kind: "none" };
-    if (other)
+    const { actor, text, connectionIds } = scheduleRouteRequest.parse(raw);
+    if (!(await this.orgMatches(actor.orgId)))
+      return connectionIds?.length ? { kind: "refused", message: missing } : { kind: "none" };
+    const route = connectionIds ?? this.namedScheduleConnectionIds(text, actor);
+    if (typeof route === "string") return { kind: "refused", message: route };
+    const ids = new Set(route);
+    if (!ids.size) return { kind: "none" };
+    if (ids.size > scheduleConnectionLimit)
       return {
         kind: "refused",
-        message: "A schedule can use one connection. Name only one, for example `use linear`.",
+        message: `A schedule can use up to ${String(scheduleConnectionLimit)} connections.`,
       };
     const role = await this.role(actor);
     if (role === "ineligible") return { kind: "refused", message: accessDenied };
-    const resolved = this.resolveConnectionForUse(named.id, actor, role);
-    const { row, code } = resolved;
-    if (!row || code !== "active")
-      return { kind: "refused", message: this.useNotice(resolved, actor, role) };
-    return {
-      kind: "connection",
-      id: row.id,
-      name: row.name,
-      private: row.visibility === "private",
-    };
+    const connections: ScheduleConnection[] = [];
+    for (const id of ids) {
+      const resolved = this.resolveConnectionForUse(id, actor, role);
+      const { row, code } = resolved;
+      if (!row || code !== "active") {
+        const label = row ? escapeSlack(row.name) : `\`${id}\``;
+        return {
+          kind: "refused",
+          message: `Can't use ${label}. ${this.useNotice(resolved, actor, role)}`,
+        };
+      }
+      connections.push({ id, name: row.name, private: row.visibility === "private" });
+    }
+    return { kind: "connections", connections };
+  }
+
+  private namedScheduleConnectionIds(text: string, actor: McpActor) {
+    const visible = this.visible(actor);
+    const mentioned = selectConnections(text, visible).map(({ id }) => id);
+    const named = scheduleClauseNames(text).map((name) => {
+      const preset = findMcpPreset(name);
+      const rows = visible.filter((row) =>
+        preset ? row.preset === preset : row.name.toLowerCase() === name,
+      );
+      return { name, preset, rows };
+    });
+    // A clause that names nothing Carl knows is part of the prompt.
+    if (!named.some(({ preset, rows }) => preset ?? rows.length)) return mentioned;
+    const unknown = named.find(({ rows }) => !rows.length);
+    if (unknown)
+      return `I couldn't find the ${escapeSlack(unknown.name)} connection. Use \`connections\` to see what's available.`;
+    return [...named.flatMap(({ rows }) => rows.map(({ id }) => id)), ...mentioned];
   }
 
   command(raw: Command) {
@@ -947,12 +989,18 @@ export class WorkspaceMcp {
       result.notices.push(accessDenied);
       return result;
     }
+    let unavailableConnection: McpSelection["unavailable"];
     for (const id of new Set(ids)) {
       const resolved = this.resolveConnectionForUse(id, actor, role);
       const { row, code } = resolved;
       if (row?.visibility === "private") result.private = true;
       if (!row || code !== "active") {
-        result.notices.push(this.useNotice(resolved, actor, role));
+        const message = this.useNotice(resolved, actor, role);
+        result.notices.push(message);
+        unavailableConnection ??= {
+          id,
+          message: row ? `${row.name} is unavailable. ${message}` : message,
+        };
       } else {
         // The preset's curated order first, then Auto tools, then Ask tools. Off tools never.
         const curated = row.preset ? [...mcpPresets[row.preset].readOnly] : [];
@@ -974,7 +1022,7 @@ export class WorkspaceMcp {
       }
     }
     if (!result.tools.length && !result.notices.length) result.notices.push(empty);
-    return result;
+    return { ...result, unavailable: unavailableConnection };
   }
 
   /** This org's workspace connections and the actor's own private ones, in any state. */

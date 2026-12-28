@@ -55,6 +55,7 @@ import {
   MAX_HOME_RECEIPTS,
   SlackChannels,
   SlackChatPlatform,
+  escapeSlack,
   channelObservation,
   slackScheduleMessage,
   slackErrorCode,
@@ -100,6 +101,7 @@ import {
   handoverDecision,
   handoverRequest,
   scheduleAnchor,
+  scheduleApprovalFailure,
   scheduleChange,
   scheduleEndDateChange,
   scheduleFinish,
@@ -122,6 +124,7 @@ import type {
   DraftOwner,
   NewSchedule,
   ScheduleAnchor,
+  ScheduleApprovalFailure,
   ScheduleChange,
   ScheduleEndDateChange,
   ScheduleGitHubCall,
@@ -285,12 +288,13 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
       audit: this.audit.setting,
       followers: {
-        connectionError: ({ channelId, connectionId, orgId }) => {
-          if (this.integrations?.isPrivateConnection(connectionId, orgId ?? undefined))
+        connectionError: ({ channelId, connectionIds, orgId: org }) => {
+          const orgId = org ?? undefined;
+          if (connectionIds.some((id) => this.integrations?.isPrivateConnection(id, orgId)))
             return "You can't follow a schedule that uses a private connection.";
           if (channelId.startsWith("D")) return "You can't follow a schedule that posts to a DM.";
-          if (connectionId && !this.integrations?.connectionName(connectionId, orgId ?? undefined))
-            return "Carl couldn't verify this schedule's connection.";
+          if (connectionIds.some((id) => !this.integrations?.connectionName(id, orgId)))
+            return "Carl couldn't verify this schedule's connections.";
         },
         check: async (schedule, member) => {
           const { token, orgId } = await mode.credentials(account);
@@ -335,6 +339,17 @@ export class WorkspaceAgent extends Agent<Env> {
         }
       },
       deactivated: (member) => chat.isDeactivated(account, member),
+      connectionError: async ({ channelId, memberId }, orgId, ids) => {
+        const route = await this.mcpScheduleRoute({
+          actor: { memberId, orgId },
+          connectionIds: ids,
+        });
+        if (route.kind === "refused") return route.message;
+        if (route.kind === "none") return "The schedule's connections are unavailable.";
+        const personal = route.connections.find((connection) => connection.private);
+        if (personal && !channelId.startsWith("D"))
+          return `${escapeSlack(personal.name)} is a private connection. Schedule results must go to your DM with Carl.`;
+      },
       notifyAdmins: async (schedule) => {
         const { id, creator, status } = schedule;
         try {
@@ -345,9 +360,8 @@ export class WorkspaceAgent extends Agent<Env> {
           if (
             status !== "done" &&
             !schedule.channelId.startsWith("D") &&
-            !this.integrations?.isPrivateConnection(
-              schedule.connectionId,
-              schedule.orgId ?? undefined,
+            !schedule.connectionIds.some((id) =>
+              this.integrations?.isPrivateConnection(id, schedule.orgId ?? undefined),
             )
           ) {
             const access = await Promise.allSettled(
@@ -380,9 +394,8 @@ export class WorkspaceAgent extends Agent<Env> {
           if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
             return "This schedule belongs to a different organization.";
           if (
-            this.integrations?.isPrivateConnection(
-              schedule.connectionId,
-              schedule.orgId ?? undefined,
+            schedule.connectionIds.some((id) =>
+              this.integrations?.isPrivateConnection(id, schedule.orgId ?? undefined),
             )
           )
             return "Schedules that use a private connection cannot be handed over.";
@@ -392,13 +405,17 @@ export class WorkspaceAgent extends Agent<Env> {
             return "The recipient must be an active full member of this Slack workspace.";
           if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
             return "I couldn't verify that the recipient can access the destination channel.";
-          if (schedule.connectionId) {
+          if (schedule.connectionIds.length) {
             const selected = await this.mcpTools({
               actor: { memberId: member, orgId: schedule.orgId ?? undefined },
-              connectionIds: [schedule.connectionId],
+              connectionIds: schedule.connectionIds,
             });
-            if (selected.private || !selected.tools.length)
-              return "The recipient cannot use this schedule's workspace connection.";
+            const missing = schedule.connectionIds.find(
+              (id) => !selected.tools.some((tool) => tool.connectionId === id),
+            );
+            if (missing) return `The recipient cannot use connection \`${missing}\`.`;
+            if (selected.private)
+              return "Schedules that use a private connection cannot be handed over.";
           }
           if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
             return "This schedule belongs to a different organization.";
@@ -421,12 +438,7 @@ export class WorkspaceAgent extends Agent<Env> {
             member,
             model,
             config.MAX_OUTPUT_TOKENS,
-            schedule.connectionId
-              ? this.integrations?.connectionName(
-                  schedule.connectionId,
-                  schedule.orgId ?? undefined,
-                )
-              : undefined,
+            this.scheduleConnectionNames(schedule.connectionIds, schedule.orgId),
           ),
           schedule.prompt,
           `${schedule.id}:${offerId}`,
@@ -731,7 +743,12 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   async mcpScheduleRoute(request: ScheduleRouteRequest): Promise<RouteResult> {
-    return (await this.integrations?.scheduleRoute(request)) ?? { kind: "none" };
+    return (
+      (await this.integrations?.scheduleRoute(request)) ??
+      (request.connectionIds?.length
+        ? { kind: "refused", message: mcpSetupRequired }
+        : { kind: "none" })
+    );
   }
 
   async offerAlwaysAllow(raw: z.input<typeof alwaysAllowRequest>) {
@@ -932,22 +949,45 @@ export class WorkspaceAgent extends Agent<Env> {
     const store = this.schedulesFor(parsed.workspaceId);
     return store
       .list(parsed)
-      .map(({ id, creator, prompt, rule, tz, status, nextFireAt, model }) => {
-        const own = creator === parsed.memberId;
-        return {
+      .map(
+        ({
           id,
-          prompt: own ? prompt : shortSchedulePrompt(prompt),
-          schedule: describeSchedule(rule),
+          creator,
+          prompt,
+          rule,
           tz,
           status,
           nextFireAt,
           model,
-          runs: store.recentRuns(id).map(({ permalink, ...run }) => ({
-            ...run,
-            permalink: own ? permalink : null,
-          })),
-        };
-      });
+          channelId,
+          connectionIds,
+          orgId,
+        }) => {
+          const own = creator === parsed.memberId;
+          return {
+            id,
+            prompt: own ? prompt : shortSchedulePrompt(prompt),
+            schedule: describeSchedule(rule),
+            tz,
+            status,
+            nextFireAt,
+            model,
+            connections:
+              own || !channelId.startsWith("D")
+                ? this.scheduleConnectionNames(connectionIds, orgId)
+                : [],
+            runs: store.recentRuns(id).map(({ permalink, reason, ...run }) => ({
+              ...run,
+              permalink: own ? permalink : null,
+              ...(reason && (own || !channelId.startsWith("D")) && { reason }),
+            })),
+          };
+        },
+      );
+  }
+
+  private scheduleConnectionNames(ids: string[], orgId: OrgId | null) {
+    return ids.map((id) => this.integrations?.connectionName(id, orgId ?? undefined) ?? id);
   }
 
   recordActivity(raw: ActivityChange) {
@@ -1052,6 +1092,11 @@ export class WorkspaceAgent extends Agent<Env> {
 
   finishScheduleRun(request: z.input<typeof scheduleFinish>) {
     const parsed = scheduleFinish.parse(request);
+    return this.schedulesFor(parsed.workspaceId).finish(parsed);
+  }
+
+  failScheduleApproval(request: ScheduleApprovalFailure) {
+    const parsed = scheduleApprovalFailure.parse(request);
     return this.schedulesFor(parsed.workspaceId).finish(parsed);
   }
 

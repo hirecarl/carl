@@ -52,13 +52,13 @@ import type { ApprovalJob, MessageJob, ScheduleJob } from "./job.js";
 import { knowledgeCommand } from "./knowledge-commands.js";
 import { commandHelp, parseMcpCommand, slackToolName } from "./mcp/commands.js";
 import { mcpSetupRequired } from "./mcp/workspace.js";
-import type { Selection } from "./mcp/workspace.js";
+import type { McpSelection, Selection } from "./mcp/workspace.js";
 import { memoryCommand } from "./memory-commands.js";
 import { sameModel } from "./model-choices.js";
 import { carlPaused, pausedMessage } from "./pause.js";
 import { chooseReplyModel, parseReplyModel } from "./reply-model.js";
 import { scheduleCommand } from "./schedule-commands.js";
-import { scheduleRunKey } from "./schedule-records.js";
+import { scheduleOccurrence, scheduleRunKey } from "./schedule-records.js";
 import type {
   ScheduleFinish,
   ScheduleFollowerDelivery,
@@ -85,13 +85,18 @@ const approvedCallFailed =
   "Carl couldn't finish what was approved. Nothing more will run; ask again to retry.";
 type ThreadWiring = Awaited<ReturnType<typeof wireThread>>;
 
-/** A scheduled run names its connection and schedule; a message names neither. */
+/** A scheduled run carries its checked connection selection and schedule ID. */
 interface TaskOptions {
-  readonly route?:
-    { readonly connectionIds: readonly string[]; readonly actor: McpActor } | undefined;
+  readonly route?: ScheduleMcpRoute | undefined;
   readonly scheduleId?: string | undefined;
   readonly modelOverride?: ModelSpec | undefined;
   readonly permalink?: () => Promise<string | null>;
+}
+
+interface ScheduleMcpRoute {
+  readonly connectionIds: string[];
+  readonly actor: McpActor;
+  readonly selection: McpSelection;
 }
 
 /** What an approval request needs from the task that asked. */
@@ -134,6 +139,36 @@ async function selectMcpTools({ mcp, deps }: ThreadWiring, request: Selection) {
   } catch (error) {
     deps.logger.warn("mcp.selection.failed", { taskId: request.taskId, code: errorCode(error) });
   }
+}
+
+async function checkScheduleConnections(
+  { mcp }: ThreadWiring,
+  { ref }: Pick<TaskInput, "ref">,
+  actor: McpActor,
+  ids: readonly string[],
+) {
+  const [first] = ids;
+  if (!first) return {};
+  const connectionIds = [...ids];
+  const selection = await mcp?.tools({ actor, connectionIds });
+  const unavailable = selection?.unavailable;
+  const missing =
+    unavailable?.id ?? ids.find((id) => !selection?.tools.some((tool) => tool.connectionId === id));
+  const personal = selection?.catalog.find(
+    ({ connectionId, private: personal }) => personal && ids.includes(connectionId),
+  );
+  if (missing || !selection || (selection.private && !ref.channelId.startsWith("D"))) {
+    return {
+      failure: {
+        unavailableConnectionId: missing ?? personal?.connectionId ?? first,
+        reason:
+          unavailable?.message ??
+          selection?.notices[0] ??
+          "This connection is unavailable for this run.",
+      },
+    };
+  }
+  return { route: { connectionIds, actor, selection } satisfies ScheduleMcpRoute };
 }
 
 export class ThreadAgent extends Agent<Env> {
@@ -302,7 +337,7 @@ export class ThreadAgent extends Agent<Env> {
       if (run.kind === "skip") return;
 
       const attempt = { workspaceId, scheduleId, occurrence, attempt: run.attempt };
-      const { creator, channelId, prompt, orgId, connectionId, notes, rule } = run.schedule;
+      const { creator, channelId, prompt, orgId, connectionIds, notes, rule } = run.schedule;
       const modelOverride = run.schedule.model ?? undefined;
       const id = taskId.parse(`schedule:${scheduleId}:${String(occurrence)}`);
       let started = run.anchorTs !== null;
@@ -317,22 +352,27 @@ export class ThreadAgent extends Agent<Env> {
         const { chat, maxOutputTokens } = thread;
         const model = modelOverride ?? thread.model;
         const actor = { memberId: creator, orgId: orgId ?? undefined };
-        const route = connectionId ? { connectionIds: [connectionId], actor } : undefined;
+        const pendingTask = {
+          id,
+          ref: { workspaceId, channelId, threadTs: "" },
+          memberId: creator,
+        };
         // A run that ends before its task starts still shows in the creator's activity.
         const failedEarly = () => {
-          this.activity.recordFailure(
-            { id, ref: { workspaceId, channelId, threadTs: "" }, memberId: creator },
-            thread,
-            { event: "start", kind: "schedule", scheduleId, channelId },
-          );
+          this.activity.recordFailure(pendingTask, thread, {
+            event: "start",
+            kind: "schedule",
+            scheduleId,
+            channelId,
+          });
         };
         const pauseUnavailable = async (
           pause: NonNullable<ScheduleFinish["pause"]>,
-          reason?: string,
+          failure?: Pick<ScheduleFinish, "unavailableConnectionId" | "reason">,
         ) => {
           started = true;
           failedEarly();
-          await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause, reason });
+          await workspace.finishScheduleRun({ ...attempt, outcome: "failed", pause, ...failure });
         };
         if (modelOverride && unavailableModel(modelOverride, thread)) {
           agentLogger().warn("schedule.model.unavailable", {
@@ -344,21 +384,21 @@ export class ThreadAgent extends Agent<Env> {
           await pauseUnavailable("model_unavailable");
           return;
         }
-        if (route && connectionId) {
-          // Recheck access as the creator before posting or charging. RPC errors retry the run.
-          const selected = await thread.mcp?.tools({ ...route, taskId: id });
-          if (!selected?.tools.length || (selected.private && !channelId.startsWith("D"))) {
-            agentLogger().warn("schedule.connection.unavailable", {
-              workspaceId,
-              taskId: id,
-              connectionId,
-            });
-            await pauseUnavailable(
-              "connection_unavailable",
-              selected?.notices[0] ?? "MCP connections are not configured.",
-            );
-            return;
-          }
+        // Recheck access as the creator before posting or charging. RPC errors retry the run.
+        const { route, failure } = await checkScheduleConnections(
+          thread,
+          pendingTask,
+          actor,
+          connectionIds,
+        );
+        if (failure) {
+          agentLogger().warn("schedule.connection.unavailable", {
+            workspaceId,
+            taskId: id,
+            connectionId: failure.unavailableConnectionId,
+          });
+          await pauseUnavailable("connection_unavailable", failure);
+          return;
         }
         let threadTs = destination.threadTs ?? run.anchorTs;
         if (threadTs === null) {
@@ -520,7 +560,7 @@ export class ThreadAgent extends Agent<Env> {
    * Tools that change other systems are refused, and the run changes no schedule state.
    */
   private async testSchedule(schedule: ScheduleRecord, ref: ThreadRef, wiring: ThreadWiring) {
-    const { id: scheduleId, creator, prompt, connectionId, orgId, rule } = schedule;
+    const { id: scheduleId, creator, prompt, connectionIds, orgId, rule } = schedule;
     const { chat, maxOutputTokens } = wiring;
     const model = schedule.model ?? wiring.model;
     if (schedule.model && unavailableModel(schedule.model, wiring)) {
@@ -537,10 +577,6 @@ export class ThreadAgent extends Agent<Env> {
       );
       return;
     }
-    await chat.postMessage(
-      ref,
-      `Test run of schedule ${scheduleId}. Carl blocks changes to other systems, so this shows what a run will post.`,
-    );
     const { workspaceId } = ref;
     const occurrence = Date.now();
     const id = taskId.parse(`schedule:${scheduleId}:test:${String(occurrence)}`);
@@ -558,17 +594,34 @@ export class ThreadAgent extends Agent<Env> {
       schedule: scheduledRun(wiring, { workspaceId, scheduleId }, run),
     };
     const actor = { memberId: creator, orgId: orgId ?? undefined };
-    const route = connectionId ? { connectionIds: [connectionId], actor } : undefined;
     const link = taskLink(chat, ref, id);
     let outcome: ScheduleTestReport["outcome"] = "failed";
     try {
-      const result = await this.whileRunning((signal) =>
-        this.executeTask({ ...input, signal }, thread, { route, scheduleId, permalink: link }),
+      const { route, failure } = await checkScheduleConnections(
+        thread,
+        input,
+        actor,
+        connectionIds,
       );
-      if (result.outcome === "limit") {
-        outcome = "limited";
-        await chat.postMessage(ref, `Test run stopped: ${result.message}`);
-      } else outcome = result.outcome;
+      if (failure) {
+        await chat.postDirectMessage(
+          workspaceId,
+          creator,
+          `Test run of schedule ${scheduleId} skipped. Connection \`${failure.unavailableConnectionId}\` is unavailable.`,
+        );
+      } else {
+        await chat.postMessage(
+          ref,
+          `Test run of schedule ${scheduleId}. Carl blocks changes to other systems, so this shows what a run will post.`,
+        );
+        const result = await this.whileRunning((signal) =>
+          this.executeTask({ ...input, signal }, thread, { route, scheduleId, permalink: link }),
+        );
+        if (result.outcome === "limit") {
+          outcome = "limited";
+          await chat.postMessage(ref, `Test run stopped: ${result.message}`);
+        } else outcome = result.outcome;
+      }
     } catch (error) {
       agentLogger().error("schedule.test.failed", {
         workspaceId,
@@ -733,15 +786,19 @@ export class ThreadAgent extends Agent<Env> {
     try {
       return await runApprovedCall(row, state, wiring, this.results);
     } catch (error) {
-      try {
-        await wiring.chat.postMessage(row.thread, approvedCallFailed);
-      } catch (noteError) {
-        agentLogger().warn("approval.failure_note.failed", {
-          approvalId: row.id,
-          code: errorCode(noteError),
-        });
-      }
+      await this.postApprovalFailedNote(row, wiring);
       agentLogger().error("approval.call.threw", { approvalId: row.id, code: errorCode(error) });
+    }
+  }
+
+  private async postApprovalFailedNote(row: ApprovalRow, { chat }: ThreadWiring) {
+    try {
+      await chat.postMessage(row.thread, approvedCallFailed);
+    } catch (error) {
+      agentLogger().warn("approval.failure_note.failed", {
+        approvalId: row.id,
+        code: errorCode(error),
+      });
     }
   }
 
@@ -878,6 +935,7 @@ export class ThreadAgent extends Agent<Env> {
           );
           return { outcome: "failed" };
         }
+        if (await this.stopUnavailableApproval(row, state, wiring)) return { outcome: "failed" };
         const decision = approve
           ? await this.approvedCall(row, state, wiring)
           : { result: rejectedResult, untrusted: false };
@@ -912,6 +970,52 @@ export class ThreadAgent extends Agent<Env> {
         );
       }
     }
+  }
+
+  /**
+   * Rechecks a scheduled run's connections before an approval resumes it. When the run can't go
+   * on, the requester always hears why, whatever the schedule has already been told.
+   */
+  private async stopUnavailableApproval(
+    row: ApprovalRow,
+    { mcp }: SuspendedTask,
+    wiring: ThreadWiring,
+  ) {
+    const scheduleId = row.schedule_id;
+    if (scheduleId === null || !mcp?.connectionIds?.length) return false;
+    try {
+      const task = { ref: row.thread };
+      const { failure } = await checkScheduleConnections(
+        wiring,
+        task,
+        mcp.actor,
+        mcp.connectionIds,
+      );
+      if (!failure) return false;
+      await wiring.chat.postPrivateMessage(
+        row.thread,
+        row.requester,
+        `Carl didn't continue this run because connection \`${failure.unavailableConnectionId}\` is unavailable.`,
+      );
+      const key = scheduleOccurrence.parse({
+        scheduleId,
+        occurrence: Number(row.task_id.split(":")[2]),
+      });
+      await (
+        await wiring.workspace()
+      ).failScheduleApproval({
+        ...key,
+        workspaceId: row.thread.workspaceId,
+        memberId: row.requester,
+        outcome: "failed",
+        pause: "connection_unavailable",
+        ...failure,
+      });
+    } catch (error) {
+      agentLogger().error("approval.check.threw", { approvalId: row.id, code: errorCode(error) });
+      await this.postApprovalFailedNote(row, wiring);
+    }
+    return true;
   }
 
   private continueTask(
@@ -1195,16 +1299,17 @@ export class ThreadAgent extends Agent<Env> {
     const deps = this.taskDeps(wiring, task.schedule?.testRun ? undefined : approvals);
     if (mcp && (route || (!reference && task.prompt === undefined))) {
       const actor = route?.actor ?? { memberId: task.memberId, orgId };
-      const selected = await selectMcpTools(wiring, {
-        actor,
-        taskId: id,
-        text: task.text,
-        ...(route ? { connectionIds: [...route.connectionIds] } : {}),
-      });
+      const selected =
+        route?.selection ??
+        (await selectMcpTools(wiring, {
+          actor,
+          taskId: id,
+          text: task.text,
+        }));
       if (selected) {
         if (selected.notices.length)
           await replyPrivately(deps.chat, ref, memberId, selected.notices.join("\n"));
-        const connectionIds = route && [...route.connectionIds];
+        const connectionIds = route?.connectionIds;
         const catalog = selected.catalog.filter(
           ({ connectionId }) => !connectionIds || connectionIds.includes(connectionId),
         );

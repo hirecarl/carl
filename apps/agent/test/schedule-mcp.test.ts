@@ -19,7 +19,9 @@ import { z } from "zod";
 import worker from "../src/index.js";
 import { scheduleJob, scheduleThreadName, threadAgentName } from "../src/job.js";
 import type { ScheduleJob } from "../src/job.js";
+import { McpCrypto } from "../src/mcp/crypto.js";
 import { mcpCallbackUrl } from "../src/mcp/oauth.js";
+import { mcpSetupRequired } from "../src/mcp/workspace.js";
 import { McpStore } from "../src/mcp/store.js";
 import { wireThread } from "../src/wiring/thread.js";
 import { WorkspaceLedger } from "../src/workspace-ledger.js";
@@ -32,8 +34,10 @@ const dm = "D_CREATOR";
 const parent = "1700000000.000001";
 const anchor = "1700000001.000002";
 const connectionId = "c_aaaaaaaa";
+const githubId = "c_bbbbbbbb";
 const accessToken = "fixture-linear-access";
 const request = "every Monday at 9 post a digest of last week's Linear issues";
+const twoConnections = "every Monday 9am use linear and github: write a weekly pulse";
 const toolName = "list_issues";
 /** Not on Linear's curated read list: Ask. */
 const writeTool = "create_issue";
@@ -102,11 +106,12 @@ const rpc = z.object({
     .optional(),
 });
 
-function mockLinear() {
+function mockConnection(preset: "linear" | "github" = "linear") {
+  const { name, url } = mcpPresets[preset];
   const call = vi.fn();
   network.use(
-    http.get(mcpPresets.linear.url, () => new HttpResponse(null, { status: 405 })),
-    http.post(mcpPresets.linear.url, async ({ request }) => {
+    http.get(url, () => new HttpResponse(null, { status: 405 })),
+    http.post(url, async ({ request }) => {
       expect(request.headers.get("authorization")).toBe(`Bearer ${accessToken}`);
       const { id, method, params } = rpc.parse(await request.json());
       const reply = (result: object) => HttpResponse.json({ jsonrpc: "2.0", id, result });
@@ -115,7 +120,7 @@ function mockLinear() {
           return reply({
             protocolVersion: params?.protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: "Linear", version: "1" },
+            serverInfo: { name, version: "1" },
           });
         case "notifications/initialized":
           return new HttpResponse(null, { status: 202 });
@@ -263,6 +268,54 @@ async function fixture(name: string, visibility: "workspace" | "private" = "work
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+async function addGitHub({ team, org, workspace }: Fixture) {
+  await runInDurableObject(workspace, async (_agent, state) => {
+    const store = new McpStore(state.storage);
+    const cipher = new McpCrypto(z.string().parse(env.MCP_TOKEN_ENCRYPTION_KEY));
+    store.create({
+      id: githubId,
+      workspace_id: team,
+      org_id: org ?? null,
+      name: mcpPresets.github.name,
+      preset: "github",
+      url: mcpPresets.github.url,
+      auth: "bearer",
+      visibility: "workspace",
+      owner_member_id: creator,
+      status: "active",
+      sdk_server_id: githubId,
+      origin_channel: channel,
+      origin_thread_ts: parent,
+    });
+    store.saveCredential(
+      githubId,
+      "bearer",
+      await cipher.seal(team, githubId, "bearer", accessToken),
+    );
+    await store.replaceTools(
+      githubId,
+      new Map([
+        [
+          toolName,
+          {
+            name: toolName,
+            description: "GitHub issues",
+            input_schema: JSON.stringify({ type: "object" }),
+            annotations: "{}",
+            allowed: true,
+          },
+        ],
+      ]),
+    );
+  });
+}
+
+async function removeGitHub({ workspace }: Fixture) {
+  await runInDurableObject(workspace, (_agent, state) => {
+    new McpStore(state.storage).delete(githubId);
+  });
+}
+
 async function approve(f: Fixture, draft = request) {
   await f.post(draft);
   // The test run after confirm answers without tools.
@@ -353,17 +406,47 @@ async function observeModel(job: ScheduleJob) {
   return model;
 }
 
+const legacyColumn = ({ workspace }: Fixture) =>
+  runInDurableObject(
+    workspace,
+    (_agent, state) =>
+      state.storage.sql
+        .exec<{ connection_id: string | null }>("SELECT connection_id FROM schedules")
+        .one().connection_id,
+  );
+
 it("previews and saves the ID of the named workspace Linear connection", async () => {
   const f = await fixture("creation");
   expect(await f.post(request)).toContain(`Uses the Linear connection (\`${connectionId}\`).`);
   expect(await f.post("confirm")).toContain("Saved schedule");
-  expect(await f.list()).toMatchObject([{ connectionId, creator, channelId: channel }]);
+  expect(await f.list()).toMatchObject([
+    { connectionIds: [connectionId], creator, channelId: channel },
+  ]);
+  expect(await legacyColumn(f)).toBe(connectionId);
 });
 
-it("runs the Linear tool, bills the creator and ignores queue redelivery", async () => {
-  const f = await fixture("fire");
-  const call = mockLinear();
-  const job = await approve(f);
+it("migrates a legacy draft and schedule, runs its Linear tool and ignores redelivery", async () => {
+  const f = await fixture("legacy-connection");
+  const call = mockConnection();
+  await f.post(request);
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE schedule_drafts SET payload = json_set(json_remove(payload, '$.connectionIds'), '$.connectionId', ?)",
+      connectionId,
+    );
+  });
+  await wireModel(confirmThread(f), textModel("Test digest"));
+  expect(await f.post("confirm")).toContain("Saved schedule");
+  await runInDurableObject(f.workspace, async (agent, state) => {
+    state.storage.sql.exec("UPDATE schedules SET connection_id = ?", connectionId);
+    state.storage.sql.exec("DROP TRIGGER schedule_connections_revision");
+    state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN connection_ids");
+    await agent.onStart();
+  });
+  const [saved] = await f.list();
+  expect(saved?.connectionIds).toEqual([connectionId]);
+  if (saved?.nextFireAt == null) throw new Error("Schedule is not armed");
+  const job = await f.fire(saved.id, saved.nextFireAt);
   const model = await observeModel(job);
   slackCalls.length = 0;
   await deliver(job);
@@ -397,6 +480,194 @@ it("runs the Linear tool, bills the creator and ignores queue redelivery", async
       memberId: creator,
     })),
   );
+});
+
+it("previews and saves both connections and routes both at fire time", async () => {
+  const f = await fixture("two-connections");
+  await addGitHub(f);
+  const linear = mockConnection();
+  const github = mockConnection("github");
+  const preview = await f.post(twoConnections);
+  expect(preview).toContain(`Uses the Linear connection (\`${connectionId}\`).`);
+  expect(preview).toContain(`Uses the GitHub connection (\`${githubId}\`).`);
+  await wireModel(confirmThread(f), textModel("Test digest"));
+  expect(await f.post("confirm")).toContain("Saved schedule");
+  const [saved] = await f.list();
+  expect(saved?.connectionIds).toEqual([connectionId, githubId]);
+  expect(await legacyColumn(f)).toBeNull();
+  if (saved?.nextFireAt == null) throw new Error("Schedule is not armed");
+  const job = await f.fire(saved.id, saved.nextFireAt);
+  const model = new FakeLanguageModel({
+    doStream: ({ prompt }) => {
+      const next = [connectionId, githubId][prompt.filter(({ role }) => role === "tool").length];
+      const chunks = next
+        ? step(next, "call_tool", { name: `${next}/${toolName}`, arguments: {} })
+        : answerParts(answer);
+      return Promise.resolve({ stream: simulateReadableStream<StreamPart>({ chunks }) });
+    },
+  });
+  await wireModel(scheduleThreadName(job, { channelId: channel, threadTs: null }), model);
+  await deliver(job);
+  expect(linear).toHaveBeenCalledExactlyOnceWith(toolName);
+  expect(github).toHaveBeenCalledExactlyOnceWith(toolName);
+  expect(await f.post(`schedule runs ${job.scheduleId}`)).toContain(
+    `\`${connectionId}\`, \`${githubId}\``,
+  );
+});
+
+async function addCustom({ team, org, workspace }: Fixture, id: string, name: string) {
+  await runInDurableObject(workspace, (_agent, state) => {
+    new McpStore(state.storage).create({
+      id,
+      workspace_id: team,
+      org_id: org ?? null,
+      name,
+      preset: null,
+      url: `https://${name}.example.test/mcp`,
+      auth: "bearer",
+      visibility: "workspace",
+      owner_member_id: creator,
+      status: "active",
+      sdk_server_id: id,
+      origin_channel: channel,
+      origin_thread_ts: parent,
+    });
+  });
+}
+
+async function rewireThread(name: string, wire: typeof wireThread) {
+  const thread = await getAgentByName(env.THREAD_AGENT, name);
+  await runInDurableObject(thread, (agent) => {
+    Object.defineProperty(agent, "wireTask", { value: wire });
+  });
+}
+
+let clauseCases = 0;
+
+it.each(["use caution: check the deploy", "use bullets: summarize"])(
+  "reads %j as a prompt, not a connection list",
+  async (prompt) => {
+    const f = await fixture(`clause-${String(++clauseCases)}`);
+    const preview = await f.post(`every Monday at 9 ${prompt}`);
+    expect(preview).toContain("Reply `confirm`");
+    expect(preview).not.toContain("connection (`");
+    await rewireThread(confirmThread(f), (bindings, team) =>
+      wireThread({ ...bindings, MCP_TOKEN_ENCRYPTION_KEY: "" }, team),
+    );
+    expect(await f.post(`every Tuesday at 9 ${prompt}`)).toContain("Reply `confirm`");
+    expect(await f.post("every Tuesday at 9 use linear: summarize")).toBe(mcpSetupRequired);
+  },
+);
+
+it.each([
+  "use linear: compare with github and use acme",
+  "use linear, github, and acme: compare",
+  "use linear, github & acme: compare",
+  "use linear & acme: compare with github",
+])("attaches every connection named by %j", async (prompt) => {
+  const f = await fixture(`clause-${String(++clauseCases)}`);
+  await addGitHub(f);
+  await addCustom(f, "c_cccccccc", "acme");
+  const preview = await f.post(`every Monday at 9 ${prompt}`);
+  for (const id of [connectionId, githubId, "c_cccccccc"]) expect(preview).toContain(`(\`${id}\`)`);
+});
+
+it.each([
+  ["use linear, github, and acme: x", "acme"],
+  ["use linear & acme: x", "acme"],
+  ["use linear and then the docs: x", "then the docs"],
+])("refuses %j instead of dropping a name", async (prompt, unknown) => {
+  const f = await fixture(`clause-${String(++clauseCases)}`);
+  await addGitHub(f);
+  expect(await f.post(`every Monday at 9 ${prompt}`)).toContain(
+    `I couldn't find the ${unknown} connection.`,
+  );
+});
+
+async function pendingApproval(f: Fixture) {
+  await addGitHub(f);
+  const call = mockConnection();
+  const job = await approve(f, twoConnections);
+  const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
+  await wireModel(
+    name,
+    new FakeLanguageModel({
+      doStream: () =>
+        Promise.resolve({
+          stream: simulateReadableStream<StreamPart>({
+            chunks: step("write", "call_tool", {
+              name: `${connectionId}/${writeTool}`,
+              arguments: {},
+            }),
+          }),
+        }),
+    }),
+  );
+  await deliver(job);
+  const thread = await getAgentByName(env.THREAD_AGENT, name);
+  const { id } = await runInDurableObject(thread, (_agent, state) =>
+    state.storage.sql
+      .exec<{ id: string }>("SELECT id FROM approvals WHERE status = 'pending'")
+      .one(),
+  );
+  slackCalls.length = 0;
+  const click = () =>
+    thread.decideApproval({
+      kind: "approval",
+      approvalId: id,
+      workspaceId: f.team,
+      thread: name,
+      memberId: creator,
+      decision: "approve",
+      cardChannel: dm,
+      cardTs: anchor,
+    });
+  return { call, job, name, click };
+}
+
+const posted = () =>
+  slackCalls
+    .filter(({ method }) => method === "chat.postMessage")
+    .map(({ body }) => body.get("text"));
+
+it("says why an approval stopped, even on a paused and already notified schedule", async () => {
+  const f = await fixture("approval-notified");
+  const { call, job, click } = await pendingApproval(f);
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE schedules SET status = 'paused', failure_notified = 1 WHERE id = ?",
+      job.scheduleId,
+    );
+  });
+  await removeGitHub(f);
+  await click();
+  expect(call).not.toHaveBeenCalled();
+  expect(posted()).toEqual([
+    `Carl didn't continue this run because connection \`${githubId}\` is unavailable.`,
+  ]);
+});
+
+it("says it couldn't finish when the approval's connection check errors", async () => {
+  const f = await fixture("approval-check-error");
+  const { call, name, click } = await pendingApproval(f);
+  await rewireThread(name, async (bindings, team) => {
+    const wiring = await wireThread(bindings, team);
+    const tools = () => Promise.reject(new Error("fixture outage"));
+    return { ...wiring, mcp: wiring.mcp && { ...wiring.mcp, tools } };
+  });
+  await click();
+  expect(call).not.toHaveBeenCalled();
+  expect(posted()).toEqual([expect.stringContaining("Carl couldn't finish what was approved.")]);
+});
+
+it("checks both connections again at confirmation", async () => {
+  const f = await fixture("revoked-before-confirmation");
+  await addGitHub(f);
+  expect(await f.post(twoConnections)).toContain("Uses the GitHub connection");
+  await removeGitHub(f);
+  expect(await f.post("confirm")).toContain(`Can't use \`${githubId}\`.`);
+  expect(await f.post(twoConnections)).toContain("I couldn't find the github connection.");
+  expect(await f.list()).toEqual([]);
 });
 
 it("links a scheduled approval to the card in the creator's DM", async () => {
@@ -451,8 +722,9 @@ it.each([true, false])(
   "asks before an admin-allowed write only when outside text started the run (payload: %s)",
   async (outside) => {
     const f = await fixture(`outside-${String(outside)}`);
-    const call = mockLinear();
-    const job = await approve(f);
+    await addGitHub(f);
+    const call = mockConnection();
+    const job = await approve(f, twoConnections);
     if (outside)
       await runInDurableObject(f.workspace, (_agent, state) => {
         state.storage.sql.exec(
@@ -510,7 +782,7 @@ it.each([true, false])(
 
 it("pauses on approval when the pinned model is unavailable, before calling the tool or model", async () => {
   const f = await fixture("approval-model-unavailable");
-  const call = mockLinear();
+  const call = mockConnection();
   await f.workspace.saveModelKey({
     workspaceId: f.team,
     setBy: creator,
@@ -586,7 +858,7 @@ it("pauses on approval when the pinned model is unavailable, before calling the 
 
 it("test-runs a new schedule with preset reads only and posts no approval card", async () => {
   const f = await fixture("test-run");
-  const call = mockLinear();
+  const call = mockConnection();
   await f.post(request);
   const callTool = (id: string, tool: string) =>
     step(id, "call_tool", { name: `${connectionId}/${tool}`, arguments: {} });
@@ -668,13 +940,12 @@ it("test-runs a new schedule with preset reads only and posts no approval card",
 
 it("pauses a disconnected schedule and DMs only its creator without invoking the model", async () => {
   const f = await fixture("disconnected");
-  const job = await approve(f);
+  await addGitHub(f);
+  const job = await approve(f, twoConnections);
   const model = await observeModel(job);
   const timer = (await f.list())[0]?.timerId;
   if (!timer) throw new Error("Weekly schedule did not arm its next timer");
-  await runInDurableObject(f.workspace, (_agent, state) => {
-    new McpStore(state.storage).delete(connectionId);
-  });
+  await removeGitHub(f);
   slackCalls.length = 0;
   await deliver(job);
   await deliver(job, 2);
@@ -706,7 +977,7 @@ it("pauses a disconnected schedule and DMs only its creator without invoking the
     ["chat.postMessage", dm],
   ]);
   expect(posts[0]?.body.get("text")).toContain(
-    `Paused schedule ${job.scheduleId} because its connection \`${connectionId}\` is unavailable.`,
+    `Paused schedule ${job.scheduleId} because its connection \`${githubId}\` is unavailable.`,
   );
   expect(posts[0]?.body.get("text")).toContain(`@carl schedule resume ${job.scheduleId}`);
   await vi.waitFor(async () => {
@@ -721,18 +992,23 @@ it("pauses a disconnected schedule and DMs only its creator without invoking the
   });
 });
 
-it("refuses private Linear in a channel and accepts it in the creator's DM", async () => {
+it("refuses mixed private and workspace connections in a channel and accepts them in the creator's DM", async () => {
   const f = await fixture("private", "private");
-  expect(await f.post(request)).toContain(
+  await addGitHub(f);
+  expect(await f.post(twoConnections)).toContain(
     "Linear is a private connection, so this schedule can only post in your DM with Carl.",
   );
   expect(await f.post("confirm")).toContain("You don't have an open schedule draft");
   expect(await f.list()).toEqual([]);
-  const preview = await f.post(request, dm);
+  const preview = await f.post(twoConnections, dm);
   expect(preview).toContain(`Uses the Linear connection (\`${connectionId}\`).`);
-  expect(preview).toContain("Its results post only in this DM because the connection is private.");
+  expect(preview).toContain(
+    "Its results post only in this DM because it uses a private connection.",
+  );
   expect(await f.post("confirm", dm)).toContain("Saved schedule");
-  expect(await f.list()).toMatchObject([{ connectionId, creator, channelId: dm }]);
+  expect(await f.list()).toMatchObject([
+    { connectionIds: [connectionId, githubId], creator, channelId: dm },
+  ]);
   const [saved] = await f.list();
   if (!saved) throw new Error("Missing private schedule");
   network.use(
@@ -767,12 +1043,137 @@ it("refuses private Linear in a channel and accepts it in the creator's DM", asy
   ).resolves.toContain("private connection");
 });
 
+it.each(["available", "revoked"] as const)(
+  "checks handover and approval resume with the second connection %s",
+  async (access) => {
+    const f = await fixture(`handover-approval-${access}`);
+    await addGitHub(f);
+    const recipient = memberId.parse("U_RECIPIENT");
+    const call = mockConnection();
+    const job = await approve(f, twoConnections);
+    const name = scheduleThreadName(job, { channelId: channel, threadTs: null });
+    let first = true;
+    const model = new FakeLanguageModel({
+      doStream: () => {
+        const chunks = first
+          ? step("write", "call_tool", { name: `${connectionId}/${writeTool}`, arguments: {} })
+          : answerParts(answer);
+        first = false;
+        return Promise.resolve({ stream: simulateReadableStream<StreamPart>({ chunks }) });
+      },
+    });
+    await wireModel(name, model);
+    await deliver(job);
+    const thread = await getAgentByName(env.THREAD_AGENT, name);
+    const approval = await runInDurableObject(thread, (_agent, state) =>
+      state.storage.sql
+        .exec<{ id: string; requester: string }>(
+          "SELECT id, requester FROM approvals WHERE status = 'pending'",
+        )
+        .one(),
+    );
+    expect(approval.requester).toBe(creator);
+
+    network.use(
+      http.post("https://slack.com/api/users.info", async ({ request }) => {
+        const user = (await request.formData()).get("user");
+        return HttpResponse.json({
+          ok: true,
+          user: { id: user, team_id: f.team, deleted: false, is_bot: false },
+        });
+      }),
+      http.post("https://slack.com/api/conversations.info", () =>
+        HttpResponse.json({ ok: true, channel: { id: channel } }),
+      ),
+      http.post("https://slack.com/api/conversations.members", () =>
+        HttpResponse.json({ ok: true, members: [recipient] }),
+      ),
+    );
+    const scope = { workspaceId: f.team, scheduleId: job.scheduleId };
+    await expect(
+      f.workspace.offerScheduleHandover({
+        ...scope,
+        orgId: f.org,
+        memberId: creator,
+        target: recipient,
+      }),
+    ).resolves.toContain("sent the handover offer");
+    const offer = slackCalls.findLast(({ method, body }) => {
+      const blocks = body.get("blocks");
+      return (
+        method === "chat.postMessage" &&
+        typeof blocks === "string" &&
+        blocks.includes("handover:accept")
+      );
+    });
+    expect(offer?.body.get("text")).toContain("Connections: Linear, GitHub.");
+    expect(offer?.body.get("text")).not.toContain(connectionId);
+    const { offer_id: offerId } = await runInDurableObject(f.workspace, (_agent, state) =>
+      state.storage.sql.exec<{ offer_id: string }>("SELECT offer_id FROM schedule_offers").one(),
+    );
+    if (access === "revoked") {
+      await removeGitHub(f);
+      await expect(
+        f.workspace.offerScheduleHandover({
+          ...scope,
+          orgId: f.org,
+          memberId: creator,
+          target: recipient,
+        }),
+      ).resolves.toContain(`The recipient cannot use connection \`${githubId}\`.`);
+    }
+    await f.workspace.decideScheduleHandover({
+      ...scope,
+      memberId: recipient,
+      offerId,
+      decision: "accept",
+    });
+    expect((await f.list())[0]?.creator).toBe(access === "available" ? recipient : creator);
+
+    const before = (await f.ledger()).length;
+    await thread.decideApproval({
+      kind: "approval",
+      approvalId: approval.id,
+      workspaceId: f.team,
+      thread: name,
+      memberId: creator,
+      decision: "approve",
+      cardChannel: dm,
+      cardTs: anchor,
+    });
+    if (access === "revoked") {
+      expect(call).not.toHaveBeenCalled();
+      expect(model.doStreamCalls).toHaveLength(1);
+      expect(await f.ledger()).toHaveLength(before);
+      expect(await f.list()).toMatchObject([{ status: "paused", timerId: null }]);
+      const history = await f.workspace.listScheduleRuns({
+        ...scope,
+        orgId: f.org,
+        channelId: channel,
+        memberId: creator,
+        isAdmin: false,
+      });
+      const run = history?.runs.find(({ trigger }) => trigger === "timer");
+      expect(run?.outcome).toBe("failed");
+      expect(run?.reason).toContain(githubId);
+      return;
+    }
+    expect(call).toHaveBeenCalledExactlyOnceWith(writeTool);
+    const task = `schedule:${job.scheduleId}:${String(job.occurrence)}`;
+    const charges = (await f.ledger())
+      .slice(before)
+      .filter((entry) => "taskId" in entry && entry.taskId === task);
+    expect(charges).toContainEqual(expect.objectContaining({ kind: "reserve", memberId: creator }));
+    expect(charges).not.toContainEqual(expect.objectContaining({ memberId: recipient }));
+  },
+);
+
 it("DMs followers only after the final answer and keeps resumed charges with the original owner", async () => {
   const f = await fixture("handover-approval");
   const recipient = memberId.parse("U_RECIPIENT");
   const follower = memberId.parse("U_FOLLOWER");
   const followerDm = "D_FOLLOWER";
-  const call = mockLinear();
+  const call = mockConnection();
   const job = await approve(f);
   const scope = { workspaceId: f.team, scheduleId: job.scheduleId };
   network.use(
@@ -846,7 +1247,7 @@ it("DMs followers only after the final answer and keeps resumed charges with the
       blocks.includes("handover:accept")
     );
   });
-  expect(offer?.body.get("text")).toContain("Connection is Linear.");
+  expect(offer?.body.get("text")).toContain("Connections: Linear.");
   expect(offer?.body.get("text")).not.toContain(connectionId);
   const { offer_id: offerId } = await runInDurableObject(f.workspace, (_agent, state) =>
     state.storage.sql.exec<{ offer_id: string }>("SELECT offer_id FROM schedule_offers").one(),

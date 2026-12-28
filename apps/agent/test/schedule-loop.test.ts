@@ -789,7 +789,7 @@ it("includes the connection fix in the creator's pause DM", async () => {
   const connection = "c_aaaaaaaa";
   await runInDurableObject(f.workspace, (_agent, state) => {
     state.storage.sql.exec(
-      "UPDATE schedules SET connection_id = ? WHERE id = ?",
+      "UPDATE schedules SET connection_ids = NULL, connection_id = ? WHERE id = ?",
       connection,
       saved.id,
     );
@@ -3679,6 +3679,7 @@ it("stores the offer before delivery and allows a reply during the DM request", 
         check: () => Promise.reject(new Error("Unexpected follower lookup")),
       },
       modelPolicy: () => Promise.reject(new Error("Unexpected model lookup")),
+      connectionError: () => Promise.reject(new Error("Unexpected connection lookup")),
       arm: () => Promise.reject(new Error("Unexpected timer")),
       cancel: () => Promise.resolve(false),
       enqueue: () => Promise.resolve(),
