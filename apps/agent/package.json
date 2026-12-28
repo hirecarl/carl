@@ -22,7 +22,7 @@
     "@ai-sdk/amazon-bedrock": "5.0.173",
     "@ai-sdk/anthropic": "4.0.129",
     "@ai-sdk/google": "4.0.133",
-    "@ai-sdk/openai": "4.0.130",
+    "@ai-sdk/openai": "4.0.145",
     "@carl/billing": "workspace:*",
     "@carl/config": "workspace:*",
     "@carl/core": "workspace:*",
