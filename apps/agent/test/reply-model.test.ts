@@ -2,6 +2,7 @@ import { microUsd } from "@carl/core";
 import type { ModelSpec } from "@carl/core";
 import type * as Metering from "@carl/metering";
 import { expect, it, vi } from "vitest";
+import { modelChoices } from "../src/model-choices.js";
 import { chooseReplyModel, parseReplyModel, replyModelHelp } from "../src/reply-model.js";
 
 const fast = { provider: "anthropic", id: "claude-haiku-5-5" } satisfies ModelSpec;
@@ -42,6 +43,29 @@ it("chooses the cheapest model without asking Slack for a role", async () => {
     model: fast,
   });
   expect(role).not.toHaveBeenCalled();
+});
+
+it("keeps 5.5 first when fast and deep encounter equal 5.6 prices", async () => {
+  const tied = modelChoices(false, (provider) => provider === "anthropic").filter(({ id }) =>
+    /^claude-(opus|sonnet)-5-[56]$/.test(id),
+  );
+  expect(tied).toHaveLength(4);
+  const admin = () => Promise.resolve("admin" as const);
+  await expect(chooseReplyModel(request("fast: compare"), tied, standard, admin)).resolves.toEqual({
+    model: standard,
+  });
+  await expect(chooseReplyModel(request("deep: compare"), tied, standard, admin)).resolves.toEqual({
+    model: deep,
+  });
+});
+
+it("rejects an explicitly typed Opus 5.6 ID on hosted credits", async () => {
+  const hosted = modelChoices(true, (provider) => provider === "anthropic");
+  await expect(
+    chooseReplyModel(request("model=anthropic:claude-opus-5-6 compare"), hosted, standard, () =>
+      Promise.resolve("admin"),
+    ),
+  ).resolves.toHaveProperty("error", expect.stringContaining("isn't available"));
 });
 
 it.each([

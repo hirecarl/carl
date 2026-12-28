@@ -438,7 +438,12 @@ hostedIt("offers only paid models and never shows Carl's own keys in hosted App 
   expect(state.model.options).toContainEqual(
     expect.objectContaining({ provider: "anthropic", id: "claude-haiku-5-5" }),
   );
+  expect(state.model.options).toContainEqual(
+    expect.objectContaining({ provider: "anthropic", id: "claude-sonnet-5-6" }),
+  );
   expect(state.model.options.some(({ id }) => id.endsWith(":free"))).toBe(false);
+  const opus = { workspaceId: team, setBy: member, value: "anthropic:claude-opus-5-6" };
+  expect(await workspace.setDefaultModel(opus)).toBe(false);
   // A saved key is sealed but unused until the workspace switches to its own key.
   const input = { provider: "anthropic" as const, key: `sk-ant-${"k".repeat(30)}` };
   expect(await workspace.saveModelKey({ workspaceId: team, setBy: member, input })).toBe(true);
@@ -450,6 +455,17 @@ hostedIt("offers only paid models and never shows Carl's own keys in hosted App 
   const saved = await workspace.homeState({ workspaceId: team, memberId: member });
   expect(saved.modelKeys?.providers[0]?.status).toBe("stored");
   expect(JSON.stringify(saved)).not.toContain(input.key);
+  expect(await workspace.setDefaultModel(opus)).toBe(false);
+  const switchMode = (mode: "credits" | "own") =>
+    workspace.setAiMode({ workspaceId: team, setBy: member, mode });
+  expect(await switchMode("own")).toEqual({ kind: "saved" });
+  expect(await workspace.setDefaultModel(opus)).toBe(true);
+  expect((await workspace.threadModel(team)).model).toEqual({
+    provider: "anthropic",
+    id: "claude-opus-5-6",
+  });
+  expect(await switchMode("credits")).toEqual({ kind: "saved" });
+  expect((await workspace.threadModel(team)).model).toBeUndefined();
 });
 
 async function interact(team: WorkspaceId, payload: object) {
