@@ -73,6 +73,8 @@ Workspace admins can also change these from Carl's **Home** tab in Slack. They c
 
 For local development, put the key and model settings in `apps/agent/.dev.vars` and restart Wrangler. A metered free model for development is `google/gemma-4-31b-it:free`. Free endpoints may log prompts or use them for training. Use non-sensitive Slack messages with those endpoints. [OpenRouter privacy policy](https://openrouter.ai/privacy)
 
+Claude Opus 5.6 is available on your own Anthropic or Amazon Bedrock account. It requires 30-day prompt retention unless your account is approved for zero data retention. [Anthropic's retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+
 ## Slack context and memory
 
 Carl learns from the public channels an admin picks in App Home (**Channel learning**) and from public channels someone invites him to. Until an admin picks channels, he learns only where he was invited. He joins quietly and never posts in a channel he joins. Removing a channel from the picker does not make him leave: use `/remove @Carl` in that channel. Carl links back to the Slack messages that support each note. In a channel, tag Carl with `knowledge` to see recent facts or `forget <ID>` to remove a fact from future replies. Use `ideas off` or `ideas on` in a DM or tag Carl with the command in a channel. The setting applies to that DM recipient or channel.

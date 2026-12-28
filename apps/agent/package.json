@@ -19,8 +19,8 @@
     "deploy:sandbox": "node scripts/deploy-sandbox.mjs"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "5.0.155",
-    "@ai-sdk/anthropic": "4.0.115",
+    "@ai-sdk/amazon-bedrock": "5.0.173",
+    "@ai-sdk/anthropic": "4.0.129",
     "@ai-sdk/google": "4.0.133",
     "@ai-sdk/openai": "4.0.130",
     "@carl/billing": "workspace:*",

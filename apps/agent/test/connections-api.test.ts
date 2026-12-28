@@ -1123,6 +1123,7 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
   const opus = { provider: "anthropic", id: "claude-opus-5-5" };
   expect(defaults.models.map(({ spec }) => spec.id)).toEqual([
     "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
     "claude-haiku-5-5",
   ]);
   const adminDefaults = await api().taskDefaults({ ...caller, memberId: installer });
@@ -1155,10 +1156,14 @@ hosted("sets up a task from the web for a member, and only where Carl can post i
     notice:
       "Ask a workspace admin to pin this model, use the workspace default (anthropic:claude-sonnet-5-5), or pick a cheaper model.",
   });
-  for (const id of ["claude-haiku-5-5", "claude-sonnet-5-5"])
+  for (const id of ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6"])
     await expect(create({ model: `anthropic:${id}` })).resolves.toHaveProperty("created");
 
   const asAdmin = { memberId: installer };
+  await expect(create({ model: "anthropic:claude-opus-5-6" }, asAdmin)).resolves.toHaveProperty(
+    "notice",
+    expect.stringContaining("isn't available"),
+  );
   const withModel = await create(selected, asAdmin);
   expect(withModel).toHaveProperty("created");
   expect(withModel).not.toEqual(first);
