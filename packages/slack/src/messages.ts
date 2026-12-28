@@ -4,7 +4,7 @@ import type { ChatMessage, InboundMessage, ThreadRef } from "@carl/core";
 import type { SlackAPIClient } from "slack-web-api-client";
 import { z } from "zod";
 import { slackCall } from "./client.js";
-import { takeMarkdown } from "./stream-plan.js";
+import { markdownParts } from "./stream-plan.js";
 
 const historyLimit = 50;
 const channelHistoryLimit = 12;
@@ -253,8 +253,7 @@ export async function postMarkdown(
   ref: { channelId: string; threadTs?: string },
   markdown: string,
 ) {
-  for (let left = markdown; left;) {
-    const { part, rest } = takeMarkdown(left);
+  for (const part of markdownParts(markdown)) {
     await slackCall(
       "chat.postMessage",
       () =>
@@ -267,7 +266,6 @@ export async function postMarkdown(
         }),
       messageTimestamp,
     );
-    left = rest;
   }
 }
 

@@ -11,7 +11,7 @@ interface StopStreamRequest extends ChatStopStreamRequest {
 interface Stream {
   ts: string;
   startedAt: number;
-  written: number;
+  text: string;
 }
 
 export async function openReplyStream(
@@ -24,6 +24,8 @@ export async function openReplyStream(
   const { channelId: channel, threadTs, workspaceId } = ref;
   let stream: Stream | undefined;
   let posted: { ts: string; text: string } | undefined;
+  let pending = "";
+  let continuation: ReturnType<typeof takeMarkdown>["continuation"];
   const startedAt = clock();
 
   try {
@@ -39,7 +41,7 @@ export async function openReplyStream(
         }),
       messageTimestamp,
     );
-    stream = { ts, startedAt, written: 0 };
+    stream = { ts, startedAt, text: "" };
   } catch (error) {
     logger.warn("slack.stream.fallback", {
       slack_code: slackErrorCode(error),
@@ -59,42 +61,56 @@ export async function openReplyStream(
   }
 
   async function write(markdown: string, final: boolean): Promise<void> {
+    pending += markdown;
     if (stream) {
-      const { ts, startedAt, written } = stream;
-      const { part, rest, expired } = planStreamWrite(startedAt, clock(), written, markdown);
+      const { ts, startedAt, text } = stream;
+      const next = planStreamWrite(startedAt, clock(), text, pending, final);
+      const delta = next.part.slice(text.length);
       try {
-        if (final || expired || rest) {
-          await stop(ts, part);
+        if (final || next.split) {
+          await stop(ts, delta);
           stream = undefined;
-        } else if (part) {
+        } else if (delta) {
           await slackCall("chat.appendStream", () =>
-            client.chat.appendStream({ channel, ts, markdown_text: part }),
+            client.chat.appendStream({ channel, ts, markdown_text: delta }),
           );
-          stream.written += part.length;
+          stream.text = next.part;
         }
-        markdown = rest;
+        pending = next.rest;
+        continuation = next.continuation;
       } catch (error) {
         // Slack can finalize the stream while an append or stop call is in flight.
         const code = slackErrorCode(error);
         if (code !== "message_not_in_streaming_state") throw error;
         logger.warn("slack.stream.expired", { slack_code: code });
+        continuation = takeMarkdown(pending, { written: text, mode: "expire" }).continuation;
         stream = undefined;
       }
+      if (stream) return;
     }
 
-    while (markdown) {
-      const { part, rest } = takeMarkdown(markdown, posted?.text.length);
-      if (posted && part) {
-        const text = posted.text + part;
-        const { ts } = posted;
-        await updateMessage(client, channel, ts, text);
-        posted.text = text;
-      } else if (!posted) {
+    while (pending) {
+      const {
+        part,
+        rest,
+        split,
+        continuation: carry,
+      } = takeMarkdown(pending, {
+        written: posted?.text ?? "",
+        continuation,
+        mode: final ? "finish" : "append",
+      });
+      if (posted) {
+        if (part !== posted.text) await updateMessage(client, channel, posted.ts, part);
+        posted.text = part;
+      } else if (part) {
         const { ts } = await postMessage(client, ref, part);
         posted = { ts, text: part };
       }
-      if (rest) posted = undefined;
-      markdown = rest;
+      pending = rest;
+      continuation = carry;
+      if (!split) break;
+      posted = undefined;
     }
 
     if (final && posted?.text === "") {
