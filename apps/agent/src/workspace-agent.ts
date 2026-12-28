@@ -105,6 +105,9 @@ import {
   scheduleChange,
   scheduleEndDateChange,
   scheduleFinish,
+  scheduleFollowChange,
+  scheduleFollower,
+  scheduleFollowerDelivery,
   scheduleGitHubCall,
   scheduleList,
   scheduleLookup,
@@ -284,6 +287,37 @@ export class WorkspaceAgent extends Agent<Env> {
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      followers: {
+        connectionError: ({ channelId, connectionIds, orgId: org }) => {
+          const orgId = org ?? undefined;
+          if (connectionIds.some((id) => this.integrations?.isPrivateConnection(id, orgId)))
+            return "You can't follow a schedule that uses a private connection.";
+          if (channelId.startsWith("D")) return "You can't follow a schedule that posts to a DM.";
+          if (connectionIds.some((id) => !this.integrations?.connectionName(id, orgId)))
+            return "Carl couldn't verify this schedule's connections.";
+        },
+        check: async (schedule, member) => {
+          const { token, orgId } = await mode.credentials(account);
+          if ((orgId ?? null) !== schedule.orgId) return null;
+          const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
+          if (!(await slack.isFullWorkspaceMember(account, member))) return null;
+          const { channelId, creator } = schedule;
+          const canAccess = channelId.startsWith("D")
+            ? member === creator && (await new SlackChannels(token).openDm(member)) === channelId
+            : await slack.canAccessChannel(account, channelId, member, { channelOnly: true });
+          if (!canAccess || ((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
+            return null;
+          return {
+            send: (text, format) =>
+              slack.postDirectMessage(
+                account,
+                member,
+                text,
+                format === "slack" ? undefined : "markdown",
+              ),
+          };
+        },
+      },
       slackChannelError: async (owner, channelId) => {
         const role = await chat.memberRole(account, owner.memberId);
         if (role !== "admin" && role !== "member")
@@ -876,7 +910,27 @@ export class WorkspaceAgent extends Agent<Env> {
 
   listWorkspaceSchedules(scope: ScheduleList) {
     const parsed = scheduleList.parse(scope);
-    return Promise.resolve(this.schedulesFor(parsed.workspaceId).list(parsed));
+    const store = this.schedulesFor(parsed.workspaceId);
+    return Promise.resolve(
+      store
+        .list(parsed)
+        .map((schedule) => ({ ...schedule, followerCount: store.followers.count(schedule) })),
+    );
+  }
+
+  listFollowedSchedules(raw: z.input<typeof scheduleFollower>) {
+    const scope = scheduleFollower.parse(raw);
+    return Promise.resolve(this.schedulesFor(scope.workspaceId).followers.list(scope));
+  }
+
+  changeScheduleFollow(raw: z.input<typeof scheduleFollowChange>) {
+    const request = scheduleFollowChange.parse(raw);
+    return this.schedulesFor(request.workspaceId).followers.change(request);
+  }
+
+  deliverScheduleFollowers(raw: z.input<typeof scheduleFollowerDelivery>) {
+    const request = scheduleFollowerDelivery.parse(raw);
+    return this.schedulesFor(request.workspaceId).followers.deliver(request);
   }
 
   changeSchedule(change: ScheduleChange) {

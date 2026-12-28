@@ -15,6 +15,8 @@ import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
+import { ScheduleFollowers } from "./schedule-followers.js";
+import type { FollowerServices } from "./schedule-followers.js";
 import { scheduleModelError } from "./model-policy.js";
 import type { ScheduleModelPolicy } from "./model-policy.js";
 import type { RecordSetting } from "./workspace-audit.js";
@@ -217,6 +219,7 @@ export type WebhookAcceptance =
   { kind: "missing" | "paused" | "accepted" } | { kind: "limited"; retryAfterSeconds: number };
 
 interface ScheduleServices {
+  followers: FollowerServices;
   logger: Logger;
   audit: RecordSetting;
   slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
@@ -274,6 +277,7 @@ function eventOccurrence(after: number) {
 }
 
 export class WorkspaceSchedules {
+  readonly followers: ScheduleFollowers;
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
   private readonly pendingFailureNotices = new Map<string, number>();
@@ -359,6 +363,8 @@ export class WorkspaceSchedules {
       PRIMARY KEY (schedule_id, occurrence)
     )`;
     const runColumns = columnNames(sql`PRAGMA table_info(schedule_runs)`);
+    if (!runColumns.has("followers_dispatched"))
+      sql`ALTER TABLE schedule_runs ADD COLUMN followers_dispatched INTEGER NOT NULL DEFAULT 0`;
     if (!runColumns.has("owner")) sql`ALTER TABLE schedule_runs ADD COLUMN owner TEXT`;
     if (!runColumns.has("failure_reason"))
       sql`ALTER TABLE schedule_runs ADD COLUMN failure_reason TEXT`;
@@ -392,6 +398,12 @@ export class WorkspaceSchedules {
       sql`CREATE INDEX IF NOT EXISTS schedule_history_by_schedule
         ON schedule_history (schedule_id, finished_at)`;
     });
+    this.followers = new ScheduleFollowers(
+      sql,
+      (id) => this.get(id),
+      services.followers,
+      services.logger,
+    );
   }
 
   private serialize<T>(operation: () => T | Promise<T>) {
@@ -586,10 +598,13 @@ export class WorkspaceSchedules {
   }
 
   private async stop(schedule: ScheduleRecord, status: "paused" | "deleted", actor?: MemberId) {
-    this.updateTimer(schedule, status, null, null);
-    // A deleted schedule's queued webhook runs never start, so drop their payloads now.
-    if (status === "deleted")
-      this.sql`UPDATE schedule_runs SET payload = NULL WHERE schedule_id = ${schedule.id}`;
+    this.storage.transactionSync(() => {
+      this.updateTimer(schedule, status, null, null);
+      if (status === "deleted") {
+        this.sql`UPDATE schedule_runs SET payload = NULL WHERE schedule_id = ${schedule.id}`;
+        this.followers.removeSchedule(schedule);
+      }
+    });
     if (actor && schedule.status !== status)
       this.services.audit(schedule.orgId ?? undefined, actor, {
         kind: "schedule",
@@ -787,6 +802,7 @@ export class WorkspaceSchedules {
     });
     if (!result) return;
     await this.notify(target, result.text);
+    if (decision === "accept" && result.schedule) await this.followers.refresh(result.schedule);
     if (result.schedule && result.sender) {
       const recipients = new Set([result.schedule.creator, result.sender]);
       recipients.delete(target);

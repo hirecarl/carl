@@ -1,0 +1,114 @@
+# @carl/web
+
+## 0.2.0
+
+### Minor Changes
+
+- 01a9ab1: Slack workspace admins can choose Always allow on eligible connection approval cards. Carl still asks after reading outside content. Admins can hide the button in dashboard settings.
+- 14df07d: Add Slack sign-in, Stripe credit purchases, workspace installs and usage history to the hosted control plane.
+- ab82fad: Choose learning channels and set member limits by name on the web dashboard, instead of by Slack ID.
+- 85c9d70: Split the hosted org balance into included credits (granted each paid cycle, wiped at cycle end) and purchased credits (top-ups, never expire). Reservations spend included credits first. New ledger kinds grant and expire.
+- baac2b3: Add an Activity page where Slack members can see their recent tasks, review pending approvals in Slack, and check settled charges.
+- de05a2f: Add optional auto top-up for hosted credits: the card saved at Checkout is charged off-session when the balance falls below a threshold, within a monthly limit, with settings in the web dashboard and Slack App Home.
+- 14df07d: Link GitHub App installations to hosted organizations and open pull requests automatically for Slack coding tasks. Carl posts the PR link and test result in the thread.
+- 6839b14: Add the hosted plan: a $39 monthly Stripe subscription per workspace, with verified invoice and subscription webhooks, a subscriptions table, included credits granted each paid cycle, the UAE block on the subscription Checkout, a $10 minimum top-up, and the plan and credit buckets on the dashboard.
+- 6182936: Browse and search facts Carl learned from Slack on the Memory page. Open the source message or ask Carl to forget a fact.
+- 353a6ed: Let workspace admins use their own OAuth app for a custom MCP server. The dashboard and self-hosted App Home show the redirect URL to register and let admins enter the client ID, secret and scopes. Carl encrypts the saved credentials and removes them when the connection is deleted.
+- ac0c607: Choose a model for a scheduled task in Slack or when adding a task in the dashboard. Slack also supports pinning a model for GitHub event schedules. Members can pin models with known input and output rates at or below the workspace default. Slack admins and owners can pin any available model. Schedules without a pin use the workspace default when they run.
+- e67e22b: Workspace admins can sign in to OpenRouter from Model and keys to save a provider key.
+- 8937589: Own-key flow, round 2: the web dashboard reads as own-key mode (no included-credits wording, keys and model pointed to App Home, top-ups folded away), a key saved on Carl's AI asks whether to switch to it and is listed as not in use until then, members get a short note on which AI is on and that an admin can change it, hosted Home never mentions the deployment's configuration, a workspace on its own key starts on the provider's everyday model instead of the priciest one, and own-key receipts show input and output tokens.
+- 5adc879: Personal presets (Gmail, Google Calendar, Google Drive) work per person: any full member of the Slack workspace connects their own, in Slack or on the web, and each member's connection is theirs alone. Admins can see that one exists and disconnect it, but never use it. Workspace-wide and custom connections stay admin-only. Existing workspaces move to per-owner connection names on first start, keeping every connection.
+- 4c2652a: Add scheduled tasks on the web dashboard, from a gallery of ready-made ones or in your own words.
+- 14df07d: Carl learns short facts from public Slack channels, cites the original messages, and suggests tasks he can do for the team. Use `knowledge` and `forget` to manage learned facts, and `ideas off` to mute suggestions. Reinstall the Slack app to grant channel discovery and joining permissions.
+- d9a3591: Download a month of charges, top-ups and credits as a CSV from the Usage page.
+- f1d0f11: Manage hosted Carl's connections, scheduled tasks, memory, model keys, instructions, and spend limits from the web dashboard. Billing has its own page, and Usage shows daily Carl charges for the last 30 UTC dates.
+- ec6abdd: Connect tools from the web app: a Connections page on the hosted dashboard lists the services Carl can connect, with Connect, Reconnect and Disconnect buttons that follow the same admin rules as `@Carl connect` in Slack. After sign-in, the browser returns to the page and Carl sends the summary by DM. App Home links to the page.
+- 7ceef40: Add a workspace Activity log for admins. It shows approval decisions, settings changes such as webhook rotation, settled charges grouped by task and member, and credit top-ups.
+
+### Patch Changes
+
+- 70d9fa1: The workspace Activity log shows who changed the sign-in app for a custom connection.
+- c481333: Billing fixes from the independent review: a task is charged by the mode (own key or credits) it started in, plan refunds and disputes take the cycle's credits back and end the plan, a second paid subscription is cancelled and refunded, the cycle's credits are granted once when switching back to credits, refused subscriptions never grant, free server time needs a paid plan, and receipts say when a charge is still settling.
+- 14df07d: Use Carl's portrait in the web header, on the sign-in page, and for browser icons.
+- f496e36: Connection links, OAuth callbacks and schedule webhooks work on hosted Carl again: the agent accepts requests its edge Worker forwards to the workers.dev address, instead of answering "Connection link expired". Every service on the Connections page has its logo.
+- d9f4acf: The Connections page shows a workspace's connections as soon as it is picked, without a Show button. Services whose vendor app isn't set up yet say "Coming soon".
+- 235eed0: Add ClickUp, monday.com, Airtable, Attio, Vercel, Amplitude and Mixpanel presets for the vendors' official remote MCP servers. All seven sign in with OAuth and need no operator setup. The web Connections page shows logos for ClickUp, Airtable, Vercel and Mixpanel.
+- 6323978: Add Supabase, Neon, Miro, Todoist, Close, Pipedrive, Fireflies and Calendly presets for the vendors' official remote MCP servers. All eight sign in with OAuth and need no operator setup. Todoist, Fireflies and Calendly are private to the member who connects them, and new Granola connections now are too. The web Connections page shows logos for Supabase, Neon, Miro, Todoist and Calendly.
+- 9cb1861: Add a Cloudflare MCP preset. Connect with OAuth to look up accounts, DNS records, Worker names and Cloudflare docs. Carl asks before using any other tool.
+- fd97285: Add OAuth connections for GitLab, incident.io, Plain, Apollo, Klaviyo, Superhuman Docs (formerly Coda) and Hex. Apollo, Superhuman Docs and Hex are private to the member who connects them. Carl asks before running any tool outside each preset's read-only list.
+- 901852e: Let buyers add any whole-dollar amount from $5 to $500, put auto top-up inside the balance card, and save a card for auto top-up only when an owner or admin pays.
+- 3e832a1: Disconnecting from a connection's page now returns to the Connections list instead of showing "Connection not found."
+- 60c1abd: When a tool connects but Carl can't list its tools, the failure reference now says why, such as `discover:http_403:tools/list` or `discover:timeout`, without the server's own message.
+- c1df64f: Show the last GitHub webhook event in the hosted dashboard and in self-hosted Slack App Home. Self-hosted App Home also shows when GitHub verified the webhook with a ping.
+- dd78e42: Name hirecarl.com on credit charges, make auto top-up claims atomic and stop replays after it is turned off, keep workers.dev on for hosted deploys, and default hosted Carl to Gemini.
+- 0d124d8: Add private Make and Framer connections. Carl asks before running their tools by default. Mention make.com or Framer in requests. OAuth registration for Make and Superhuman Docs uses `client_secret_post`.
+- 0581eec: The own-key switch is per workspace: one workspace's admins no longer switch every workspace of the org, and the plan's included credits are only withheld once every workspace runs on its own key. The plan portal no longer creates a Stripe customer for an org that never had a plan, and the dashboard hides "Start the plan" while a paid Checkout waits for Stripe's webhook.
+- 6003371: Scope Activity charges and task receipts to the selected Slack workspace. Keep recent task history for each installation under its own row limit.
+- e0ea39b: Carl stops waiting for a Slack request after 30 seconds, so a request that Slack never answers can no longer hold up a reply.
+- b2bb6f9: Members can schedule a task to run when a new message matches a phrase in a public Slack channel Carl has joined. In runs started by a Slack message, GitHub event or webhook, connection tools an admin set to `allow` now ask before writing.
+- 34701a9: Replace a saved Stripe customer that Stripe no longer has, so checkout keeps working after a Stripe account change, and log Stripe failures with their type, code and request ID.
+- Updated dependencies [01a9ab1]
+- Updated dependencies [985e173]
+- Updated dependencies [0e4508f]
+- Updated dependencies [03a2b32]
+- Updated dependencies [70d9fa1]
+- Updated dependencies [c481333]
+- Updated dependencies [cc5ccb8]
+- Updated dependencies [14df07d]
+- Updated dependencies [ab82fad]
+- Updated dependencies [14df07d]
+- Updated dependencies [235eed0]
+- Updated dependencies [6323978]
+- Updated dependencies [9cb1861]
+- Updated dependencies [fd97285]
+- Updated dependencies [85c9d70]
+- Updated dependencies [901852e]
+- Updated dependencies [baac2b3]
+- Updated dependencies [c1df64f]
+- Updated dependencies [c322b66]
+- Updated dependencies [de6a484]
+- Updated dependencies [de05a2f]
+- Updated dependencies [0241825]
+- Updated dependencies [14df07d]
+- Updated dependencies [dd78e42]
+- Updated dependencies [6839b14]
+- Updated dependencies [14df07d]
+- Updated dependencies [2b1d7d8]
+- Updated dependencies [e9dca8e]
+- Updated dependencies [0d124d8]
+- Updated dependencies [353a6ed]
+- Updated dependencies [ac0c607]
+- Updated dependencies [277428f]
+- Updated dependencies [0581eec]
+- Updated dependencies [8937589]
+- Updated dependencies [94f6d4c]
+- Updated dependencies [5adc879]
+- Updated dependencies [78cf449]
+- Updated dependencies [4421b72]
+- Updated dependencies [6461286]
+- Updated dependencies [14df07d]
+- Updated dependencies [4f7a5f8]
+- Updated dependencies [4c2652a]
+- Updated dependencies [14df07d]
+- Updated dependencies [2cadb22]
+- Updated dependencies [6003371]
+- Updated dependencies [14df07d]
+- Updated dependencies [e0ea39b]
+- Updated dependencies [14df07d]
+- Updated dependencies [b2bb6f9]
+- Updated dependencies [14df07d]
+- Updated dependencies [34701a9]
+- Updated dependencies [13ec29e]
+- Updated dependencies [8616e40]
+- Updated dependencies [14df07d]
+- Updated dependencies [d9a3591]
+- Updated dependencies [f1d0f11]
+- Updated dependencies [ec6abdd]
+- Updated dependencies [7ceef40]
+- Updated dependencies [f755368]
+  - @carl/core@0.2.0
+  - @carl/slack@0.2.0
+  - @carl/billing@0.2.0
+  - @carl/config@0.2.0
+  - @carl/db@0.2.0
+  - @carl/github@0.2.0

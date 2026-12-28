@@ -58,9 +58,10 @@ import { sameModel } from "./model-choices.js";
 import { carlPaused, pausedMessage } from "./pause.js";
 import { chooseReplyModel, parseReplyModel } from "./reply-model.js";
 import { scheduleCommand } from "./schedule-commands.js";
-import { scheduleOccurrence } from "./schedule-records.js";
+import { scheduleOccurrence, scheduleRunKey } from "./schedule-records.js";
 import type {
   ScheduleFinish,
+  ScheduleFollowerDelivery,
   ScheduleLookup,
   ScheduleRecord,
   ScheduleTestReport,
@@ -430,7 +431,6 @@ export class ThreadAgent extends Agent<Env> {
                 }),
           },
         );
-        const capturePublicReply = destination.threadTs === null && rule.kind !== "once";
         const input = {
           id,
           ref,
@@ -439,7 +439,7 @@ export class ThreadAgent extends Agent<Env> {
           maxOutputTokens,
           prompt,
           schedule,
-          capturePublicReply,
+          capturePublicReply: true,
         };
         permalink = taskLink(chat, ref, id);
         started = true;
@@ -472,7 +472,10 @@ export class ThreadAgent extends Agent<Env> {
           const outcome = result.outcome === "failed" ? "failed" : "done";
           const { state } = await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
           if (state === "done" && result.outcome === "done") {
-            const summary = replySummary(result.publicReply);
+            const summary =
+              destination.threadTs === null && rule.kind !== "once" && !result.publicReplyFormat
+                ? replySummary(result.finalStepText ?? result.publicReply)
+                : undefined;
             if (summary) {
               try {
                 await chat.updateMessage(
@@ -490,6 +493,11 @@ export class ThreadAgent extends Agent<Env> {
                 });
               }
             }
+            await this.deliverScheduleFollowers(
+              thread,
+              { ...attempt, orgId: orgId ?? undefined, channelId },
+              result,
+            );
           }
         }
       } catch (error) {
@@ -521,6 +529,30 @@ export class ThreadAgent extends Agent<Env> {
         if (retry) throw new UpstreamError("Scheduled task setup failed");
       }
     });
+  }
+
+  private async deliverScheduleFollowers(
+    wiring: ThreadWiring,
+    run: Omit<ScheduleFollowerDelivery, "text" | "format">,
+    outcome: TaskOutcome,
+  ) {
+    if (run.channelId.startsWith("D") || outcome.outcome !== "done" || !outcome.publicReply?.trim())
+      return;
+    try {
+      await (
+        await wiring.workspace()
+      ).deliverScheduleFollowers({
+        ...run,
+        text: outcome.publicReply,
+        format: outcome.publicReplyFormat,
+      });
+    } catch (error) {
+      agentLogger().warn("schedule.follow.delivery_failed", {
+        scheduleId: run.scheduleId,
+        occurrence: run.occurrence,
+        code: errorCode(error),
+      });
+    }
   }
 
   /**
@@ -921,6 +953,23 @@ export class ThreadAgent extends Agent<Env> {
       },
     );
     if (running) await this.sendReceipt(task, outcome, wiring);
+    if (row.schedule_id !== null) {
+      const { workspaceId, channelId } = row.thread;
+      const prefix = `schedule:${row.schedule_id}:`;
+      const occurrence = row.task_id.startsWith(prefix) ? row.task_id.slice(prefix.length) : "";
+      const run = scheduleRunKey.safeParse({
+        workspaceId,
+        scheduleId: row.schedule_id,
+        occurrence: /^\d+$/.test(occurrence) ? Number(occurrence) : undefined,
+      });
+      if (run.success) {
+        await this.deliverScheduleFollowers(
+          wiring,
+          { ...run.data, orgId: row.org_id ?? undefined, channelId },
+          outcome,
+        );
+      }
+    }
   }
 
   /**
@@ -994,6 +1043,7 @@ export class ThreadAgent extends Agent<Env> {
       model: modelOverride ?? wiring.model,
       maxOutputTokens: wiring.maxOutputTokens,
       resume: { state, result },
+      capturePublicReply: scheduleId !== null,
       ...(trigger ? { trigger, commands: carlCommands(trigger, wiring) } : {}),
       ...(schedule && { schedule }),
     };

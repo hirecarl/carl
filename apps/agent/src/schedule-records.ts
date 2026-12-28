@@ -19,6 +19,13 @@ const channel = z.string().min(1);
 const timestamp = z.string().min(1);
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
 const scheduleScope = z.object({ workspaceId, orgId: orgId.optional() });
+export const scheduleFollower = scheduleScope.extend({ memberId });
+export type ScheduleFollower = z.infer<typeof scheduleFollower>;
+export const scheduleFollowChange = scheduleFollower.extend({
+  scheduleId,
+  action: z.enum(["follow", "unfollow"]),
+});
+export type ScheduleFollowChange = z.infer<typeof scheduleFollowChange>;
 export const scheduleList = scheduleScope.extend({
   channelId: channel.optional(),
   memberId,
@@ -111,6 +118,14 @@ export const scheduleLookup = z.object({ workspaceId, scheduleId });
 export type ScheduleLookup = z.infer<typeof scheduleLookup>;
 export const scheduleRunKey = scheduleOccurrence.extend({ workspaceId });
 export type ScheduleRunKey = z.infer<typeof scheduleRunKey>;
+export const scheduleFollowerDelivery = scheduleRunKey.extend({
+  orgId: scheduleScope.shape.orgId,
+  channelId: channel,
+  attempt: z.int().positive().optional(),
+  text: z.string().min(1),
+  format: z.literal("slack").optional(),
+});
+export type ScheduleFollowerDelivery = z.infer<typeof scheduleFollowerDelivery>;
 const scheduleAttempt = scheduleRunKey.extend({ attempt: z.int().positive() });
 export const scheduleAnchor = scheduleAttempt.extend({ anchorTs: timestamp });
 export type ScheduleAnchor = z.infer<typeof scheduleAnchor>;

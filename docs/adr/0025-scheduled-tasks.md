@@ -114,3 +114,25 @@ Carl repeats the check before running a test, before a queued run posts or reser
 SQLite stores the list in a nullable `connection_ids` column. Rows with a null list read their old `connection_id` as a list of zero or one item. Pending drafts with the old JSON field use the same fallback. A new schedule with exactly one connection also writes `connection_id`, so a rollback keeps it.
 
 A leading `use ...:` clause lists connections only when at least one item names a preset or a connection the creator can see; otherwise it is part of the prompt. Carl then refuses a list with an item it can't find, and adds connections mentioned elsewhere in the prompt. The `at` before a time can be left out only when a colon or `use` follows the time.
+
+## 2026-12-28: Schedule followers
+
+Full Slack workspace members can follow a schedule if Carl can verify access to
+its destination channel. Carl refuses schedules that post to DMs or use private
+connections. A workspace member can read a public channel in that workspace.
+For private channels, Carl would need to confirm channel membership. Its current
+Slack scopes cannot do that.
+
+A schedule stores up to 20 followers in its workspace and org. Deletion removes
+the subscriptions. Carl rechecks followers one at a time before delivery and
+after notifying the new owner of a handover. A check that denies access removes
+the follower. If the check fails with an error, Carl skips delivery for that
+follower for the run and keeps the subscription. Following grants no management
+rights and leaves billing with the run's owner.
+
+Carl sends the public reply after it posts to the destination channel, including
+all streamed text from a successful run. A run waiting on approval sends its
+reply to followers after it resumes and posts the answer. Carl claims delivery
+in SQLite before calling Slack. A lost response or a crash after the claim can
+leave a follower without a DM for that run. Delivery never retries the run or
+charges the owner again. Carl stores no copy of the answer for follower delivery.

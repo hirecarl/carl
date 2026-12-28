@@ -45,7 +45,7 @@ export default defineConfig(
   {
     files: [
       "apps/agent/src/{spend-notices,workspace-{activity,agent,context,ledger,limits,memory,schedules,settings}}.ts",
-      "apps/agent/src/{approvals/store,task-results}.ts",
+      "apps/agent/src/{approvals/store,schedule-followers,task-results}.ts",
     ],
     rules: {
       "@typescript-eslint/no-unused-expressions": ["error", { allowTaggedTemplates: true }],

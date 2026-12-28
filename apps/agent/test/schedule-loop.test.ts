@@ -72,6 +72,8 @@ let deactivatedOwner = false;
 let failMemberLookup = false;
 let failOfferDm = false;
 let recipientInChannel = true;
+let followerChannel: "public" | "private" | "unverifiable" | "group dm";
+let failFollowerDm: boolean;
 /** The workspace self-host Slack's auth.test reports, for webhook installation checks. */
 let botTeam = "T_none";
 
@@ -96,6 +98,8 @@ beforeEach(() => {
   failMemberLookup = false;
   failOfferDm = false;
   recipientInChannel = true;
+  followerChannel = "public";
+  failFollowerDm = false;
   network.use(
     http.post<{ method: string }>("https://slack.com/api/:method", async ({ params, request }) => {
       const { method } = params;
@@ -117,7 +121,8 @@ beforeEach(() => {
           ok: true,
           user: {
             id: user,
-            ...(memberTeam.startsWith("T_schedule_handover") && {
+            ...((memberTeam.startsWith("T_schedule_handover") ||
+              memberTeam.startsWith("T_schedule_followers")) && {
               team_id: user === admin && invalidRecipient === "foreign" ? "T_OTHER" : memberTeam,
             }),
             deleted:
@@ -131,6 +136,21 @@ beforeEach(() => {
           },
         });
       }
+      if (method === "conversations.info" && memberTeam.startsWith("T_schedule_followers")) {
+        if (followerChannel === "unverifiable")
+          return HttpResponse.json({ ok: false, error: "missing_scope" });
+        return HttpResponse.json({
+          ok: true,
+          channel: {
+            id: body.get("channel"),
+            context_team_id: memberTeam,
+            is_channel: followerChannel !== "group dm",
+            is_private: followerChannel !== "public",
+            is_mpim: followerChannel === "group dm",
+            is_shared: false,
+          },
+        });
+      }
       if (method === "conversations.info")
         return HttpResponse.json({ ok: true, channel: { id: body.get("channel") } });
       if (method === "conversations.members")
@@ -141,6 +161,8 @@ beforeEach(() => {
           members: [{ id: admin, is_admin: true, team_id: memberTeam }],
         });
       if (method === "chat.postMessage" && failOfferDm && body.has("blocks"))
+        return HttpResponse.json({ ok: false, error: "channel_not_found" });
+      if (method === "chat.postMessage" && failFollowerDm && body.has("markdown_text"))
         return HttpResponse.json({ ok: false, error: "channel_not_found" });
       if (method === "chat.postMessage" || method === "chat.startStream") {
         return HttpResponse.json({ ok: true, ts: anchor });
@@ -977,6 +999,236 @@ it("runs a manual and timer occurrence in the same minute with distinct ledger t
       `schedule:${saved.id}:${String(job.occurrence)}`,
     ]),
   );
+});
+
+it("follows by ID, shows the count and personal list, and removes subscriptions on unfollow or delete", async () => {
+  const f = await fixture("followers-commands");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const { id } = saved;
+  const scope = { workspaceId: f.team, orgId: saved.orgId ?? undefined, memberId: guest };
+  await post(f.team, { user: guest, dm: true, text: `schedule follow ${id}` });
+  expect(latestPost()).toContain(`Following schedule ${id}`);
+  await post(f.team, { user: guest, dm: true, text: `schedule follow ${id}` });
+  await post(f.team, { text: "schedule list" });
+  expect(latestPost()).toMatch(/ · 1 follower$/);
+  await post(f.team, { user: guest, dm: true, text: "schedules" });
+  expect(latestPost()).toBe(`Following: \`${id}\``);
+  for (const action of ["pause", "run", "delete"]) {
+    await post(f.team, { user: guest, dm: true, text: `schedule ${action} ${id}` });
+    expect(latestPost()).toContain("Only the creator");
+  }
+  await post(f.team, { user: guest, dm: true, text: `schedule unfollow ${id}` });
+  expect(latestPost()).toBe(`You no longer follow schedule ${id}.`);
+  expect(await f.workspace.listFollowedSchedules(scope)).toEqual([]);
+
+  await post(f.team, { user: guest, dm: true, text: `schedule follow ${id}` });
+  await expect(
+    f.workspace.listFollowedSchedules({ ...scope, orgId: orgId.parse("another-org") }),
+  ).resolves.toEqual([]);
+  await post(f.team, { text: `schedule delete ${id}` });
+  expect(await f.workspace.listFollowedSchedules(scope)).toEqual([]);
+  expect(
+    await runInDurableObject(f.workspace, (agent) => agent.sql`SELECT * FROM schedule_followers`),
+  ).toEqual([]);
+});
+
+it("verifies membership for a private channel and refuses unverifiable channels and DMs", async () => {
+  const f = await fixture("followers-access");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const missing = "I couldn't find that schedule.";
+  const follow = (memberId = guest, scheduleId = saved.id) =>
+    f.workspace.changeScheduleFollow({
+      workspaceId: f.team,
+      orgId: saved.orgId ?? undefined,
+      memberId,
+      scheduleId,
+      action: "follow",
+    });
+  restrictGuest = true;
+  await expect(follow()).resolves.toBe(missing);
+  restrictGuest = false;
+  invalidRecipient = "foreign";
+  await expect(follow(admin)).resolves.toBe(missing);
+  invalidRecipient = undefined;
+  followerChannel = "unverifiable";
+  await expect(follow()).resolves.toBe(missing);
+  followerChannel = "private";
+  await expect(follow()).resolves.toBe(missing);
+  await expect(follow(admin)).resolves.toContain("Following schedule");
+  followerChannel = "group dm";
+  await expect(follow(owner)).resolves.toBe(missing);
+  expect((await f.list())[0]?.followerCount).toBe(1);
+
+  await post(f.team, {
+    text: "remind me tomorrow at 10am to send the receipt",
+    dm: true,
+    ts: parent,
+  });
+  await post(f.team, { text: "confirm", dm: true, thread: parent });
+  const direct = (await f.list()).find(({ channelId }) => channelId === "D_SCHEDULE");
+  if (!direct) throw new Error("DM schedule was not saved");
+  await expect(follow(owner, direct.id)).resolves.toBe(missing);
+  network.use(
+    http.post("https://slack.com/api/conversations.open", () =>
+      HttpResponse.json({ ok: true, channel: { id: direct.channelId } }),
+    ),
+  );
+  await expect(follow(creator, direct.id)).resolves.toContain("posts to a DM");
+});
+
+it.each([false, true])(
+  "delivers a final answer at most once and drops an ineligible follower (DM fails: %s)",
+  async (dmFails) => {
+    const f = await fixture(`followers-delivery-${String(dmFails)}`);
+    const saved = await approve(f, "remind me tomorrow at 9am to send the invoice", dmFails);
+    for (const user of [guest, owner])
+      await post(f.team, { user, dm: true, text: `schedule follow ${saved.id}` });
+    restrictGuest = true;
+    failFollowerDm = dmFails;
+    const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+    const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+    const { model } = await observeSchedule(job, saved);
+    await f.workspace.fireSchedule(key);
+    slackCalls.length = 0;
+    expect((await deliver(job, "first")).explicitAcks).toEqual(["first"]);
+    expect((await deliver(job, "retry", 2)).explicitAcks).toEqual(["retry"]);
+    await f.workspace.deliverScheduleFollowers({
+      ...key,
+      workspaceId: f.team,
+      orgId: saved.orgId ?? undefined,
+      channelId: channel,
+      attempt: 1,
+      text: answer,
+    });
+    expect(await runRows(f, key)).toMatchObject([{ state: "done", attempts: 1 }]);
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(slackCalls.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
+    expect(
+      slackCalls
+        .filter(({ method }) => method === "conversations.open")
+        .map(({ body }) => body.get("users")),
+    ).toEqual([owner]);
+    const dms = slackPosts().filter((body) => body.get("channel") === "D_PRIVATE");
+    expect(dms).toHaveLength(1);
+    expect(dms[0]?.get("markdown_text")).toBe(
+      `Result from schedule ${saved.id}. To stop these DMs, send me \`schedule unfollow ${saved.id}\`.\n\n${answer}`,
+    );
+    expect((await f.list())[0]?.followerCount).toBe(1);
+    const charges = (await f.ledger()).filter(
+      ({ kind }) => kind === "reserve" || kind === "settle",
+    );
+    expect(charges).toHaveLength(2);
+    expect(charges[0]).toMatchObject({ kind: "reserve", memberId: creator });
+  },
+);
+
+it.each([429, 503])("keeps followers when Slack access checks return HTTP %s", async (status) => {
+  const f = await fixture(`followers-transient-${String(status)}`);
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const scope = { workspaceId: f.team, orgId: saved.orgId ?? undefined };
+  for (const memberId of [guest, owner])
+    await f.workspace.changeScheduleFollow({
+      ...scope,
+      memberId,
+      scheduleId: saved.id,
+      action: "follow",
+    });
+  network.use(
+    http.post("https://slack.com/api/users.info", async ({ request }) => {
+      const body = await request.clone().formData();
+      if (body.get("user") === guest) return new HttpResponse(null, { status });
+    }),
+  );
+  const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+  await observeSchedule(job, saved);
+  await f.workspace.fireSchedule(key);
+  slackCalls.length = 0;
+  expect((await deliver(job, "transient")).explicitAcks).toEqual(["transient"]);
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([owner]);
+  await expect(f.workspace.listFollowedSchedules({ ...scope, memberId: guest })).resolves.toEqual([
+    saved.id,
+  ]);
+});
+
+it("DMs the full streamed schedule result and summarizes the final step in the channel", async () => {
+  const f = await fixture("followers-streamed-result");
+  const saved = await approve(f, "every day at 9 post a summary", false);
+  await post(f.team, { user: owner, dm: true, text: `schedule follow ${saved.id}` });
+  expect(latestPost()).toContain(`Following schedule ${saved.id}`);
+  const report = `${answer}\n\n${"- Entry\n".repeat(300)}\n`;
+  const final = "Saved notes.";
+  const firstStep = [
+    ...reply(report).slice(0, -1),
+    ...toolCall("update_schedule_notes", { notes: "private schedule notes" }).slice(1),
+  ];
+  const key = { scheduleId: saved.id, occurrence: saved.nextFireAt };
+  const job = scheduleJob.parse({ kind: "schedule", workspaceId: f.team, ...key });
+  await observeModel(scheduleThreadName(job, saved), firstStep, reply(final));
+  await f.workspace.fireSchedule(key);
+  slackCalls.length = 0;
+  expect((await deliver(job, "streamed")).explicitAcks).toEqual(["streamed"]);
+  const streamed = slackCalls
+    .filter(({ method }) => method === "chat.appendStream" || method === "chat.stopStream")
+    .map(({ body }) => textOf(body.get("markdown_text")))
+    .join("");
+  expect(streamed).toBe(`${report}${final}`);
+  expect(slackCalls.some(({ method }) => method === "chat.appendStream")).toBe(true);
+  expect(slackCalls.find(({ method }) => method === "chat.update")?.body.get("text")).toBe(
+    `${final}\n\nDetails in the thread. Scheduled task ${saved.id}: post a summary`,
+  );
+  expect(
+    slackPosts()
+      .find((body) => body.get("channel") === "D_PRIVATE")
+      ?.get("markdown_text"),
+  ).toBe(
+    `Result from schedule ${saved.id}. To stop these DMs, send me \`schedule unfollow ${saved.id}\`.\n\n${streamed}`,
+  );
+});
+
+it("rechecks existing followers when a schedule changes owners", async () => {
+  const f = await fixture("followers-handover");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  for (const user of [guest, owner])
+    await post(f.team, { user, dm: true, text: `schedule follow ${saved.id}` });
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+  const key = offerKey();
+  restrictGuest = true;
+  slackCalls.length = 0;
+  await clickOffer(f, key, admin);
+  const ownerConfirmation = slackCalls.findIndex(
+    ({ method, body }) =>
+      method === "chat.postMessage" && textOf(body.get("text")).startsWith("You now own"),
+  );
+  const followerRefresh = slackCalls.findIndex(
+    ({ method, body }) => method === "users.info" && body.get("user") === guest,
+  );
+  expect(ownerConfirmation).toBeGreaterThanOrEqual(0);
+  expect(followerRefresh).toBeGreaterThan(ownerConfirmation);
+  expect((await f.list())[0]).toMatchObject({ creator: admin, followerCount: 1 });
+});
+
+it("caps concurrent subscriptions at 20 followers", async () => {
+  const f = await fixture("followers-cap");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const results = await Promise.all(
+    Array.from({ length: 21 }, (_, index) =>
+      f.workspace.changeScheduleFollow({
+        workspaceId: f.team,
+        orgId: saved.orgId ?? undefined,
+        scheduleId: saved.id,
+        memberId: memberId.parse(`U_FOLLOWER_${String(index)}`),
+        action: "follow",
+      }),
+    ),
+  );
+  expect(results.filter((result) => result.startsWith("Following schedule"))).toHaveLength(20);
+  expect(results).toContain(`Schedule ${saved.id} already has 20 followers.`);
+  expect((await f.list())[0]?.followerCount).toBe(20);
 });
 
 it.each([true, false])(
@@ -3422,6 +3674,10 @@ it("stores the offer before delivery and allows a reply during the DM request", 
     const schedules = new WorkspaceSchedules(agent.sql.bind(agent), state.storage, f.team, {
       logger: createLogger(vi.fn()),
       audit: vi.fn(),
+      followers: {
+        connectionError: () => undefined,
+        check: () => Promise.reject(new Error("Unexpected follower lookup")),
+      },
       modelPolicy: () => Promise.reject(new Error("Unexpected model lookup")),
       connectionError: () => Promise.reject(new Error("Unexpected connection lookup")),
       arm: () => Promise.reject(new Error("Unexpected timer")),
