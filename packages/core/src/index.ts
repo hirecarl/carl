@@ -8,6 +8,7 @@ export {
   withWorkspaceInstructions,
 } from "./agent/workspace-instructions.js";
 export * from "./billing.js";
+export * from "./browser.js";
 export * from "./audit.js";
 
 export * from "./chat.js";
@@ -57,6 +58,7 @@ export { runApprovedCarlCall } from "./agent/carl-tools.js";
 export {
   ToolGate,
   approvalArgumentChunks,
+  approvalWait,
   describePendingCall,
   pendingCall,
   suspendedTask,

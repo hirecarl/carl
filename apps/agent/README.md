@@ -63,6 +63,27 @@ Analysis needs no GitHub App. Its scripts run without internet access and get da
 
 **Cloudflare verification:** The Deploy button flow and running containers on Cloudflare still need a live test.
 
+### Let Carl use websites
+
+Carl can open a website in a cloud browser when no connected service covers it. The browser runs on [Cloudflare Browser Run](https://developers.cloudflare.com/browser-run/), which works on Workers Free (10 minutes a day) and Paid (10 hours a month included, then $0.09 an hour). It is off until you add the binding.
+
+1. Add this line to the root `wrangler.jsonc`, or to `env.sandbox` in `apps/agent/wrangler.jsonc` if you deploy with `pnpm deploy:sandbox`:
+
+   ```jsonc
+   "browser": { "binding": "BROWSER" },
+   ```
+
+2. Deploy. Cloudflare documents no other step or permission for the binding. If the deploy is refused, remove the line and deploy again.
+3. Ask Carl to open a public page, for example `@Carl open example.com and send me a screenshot`.
+
+To turn it off, remove the line and deploy again. For local development, add the same line: `wrangler dev` runs a local Chrome, without the live view.
+
+**Watch or take over.** When Carl opens a browser, he sends you a private message with **Watch** and **Take control**. If a site needs a sign-in, a code, a card number or a CAPTCHA, Carl asks you to do that part and press **Hand back to Carl**. He can't see the page until you do. Only the person who asked gets a link, and it opens for one minute.
+
+**Approvals.** Carl reads pages and follows links alone. Before he types, submits, buys, sends or changes anything, he shows you what he will do and waits up to 10 minutes.
+
+**Limits.** A browser stays open for up to 20 minutes, and a workspace can have two open. Its time counts toward the spend limits below and shows as server time on receipts. Sign-ins are gone when the browser closes. Carl doesn't upload or download files in it, and scheduled tasks can't use it. [ADR 0054](../../docs/adr/0054-cloud-browser.md) lists what Carl can't block.
+
 ## 5. Set spend limits or switch to OpenRouter
 
 Set `MONTHLY_CAP_USD` for the workspace and `DEFAULT_MEMBER_LIMIT_USD` for each member. Carl applies both limits to model and sandbox usage.

@@ -67,6 +67,18 @@ function loopProject(mode: "hosted" | "selfhost") {
   });
 }
 
+/** Real Chrome, which Miniflare downloads. Only `pnpm test:browser` runs it. */
+const localBrowser = defineProject({
+  plugins: [
+    cloudflareTest({
+      wrangler,
+      remoteBindings: false,
+      miniflare: { bindings, browserRendering: { binding: "BROWSER" } },
+    }),
+  ],
+  test: { name: "browser", include: ["test/local-browser.test.ts"] },
+});
+
 export default defineConfig({
   test: {
     // With this cache on, Vitest sends a test file's whole module graph to workerd in one
@@ -107,11 +119,13 @@ export default defineConfig({
             "test/schedule-mcp.test.ts",
             "test/connections-api.test.ts",
             "test/wrangler-config.test.ts",
+            "test/local-browser.test.ts",
           ],
         },
       }),
       loopProject("hosted"),
       loopProject("selfhost"),
+      ...(process.env.CARL_LOCAL_BROWSER ? [localBrowser] : []),
     ],
   },
 });

@@ -10,6 +10,7 @@ import {
   ToolLimitError,
   ValidationError,
   auditRetentionMs,
+  browserLimits,
   auditRowLimit,
   describeSchedule,
   githubScheduleRepo,
@@ -234,6 +235,14 @@ const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
   .optional();
+
+const browserClaimsKey = "open-browsers";
+const browserClaims = z.array(z.object({ id: reservationId, expiresAt: z.int() })).default([]);
+
+async function openBrowsers(storage: DurableObjectTransaction) {
+  const claims = browserClaims.parse(await storage.get(browserClaimsKey));
+  return claims.filter(({ expiresAt }) => expiresAt > Date.now());
+}
 
 export class WorkspaceAgent extends Agent<Env> {
   private services?: {
@@ -1508,6 +1517,28 @@ export class WorkspaceAgent extends Agent<Env> {
       taskId: held.taskId,
       actualMicroUsd: settled.amount,
       releasedMicroUsd: held.amount - settled.amount,
+    });
+  }
+
+  /** Counts open browsers per workspace. A claim that nobody released ends by itself. */
+  async claimBrowser(id: ReservationId, expiresAt: number): Promise<boolean> {
+    const claim = { id: reservationId.parse(id), expiresAt: z.int().parse(expiresAt) };
+    return this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      if (open.length >= browserLimits.perWorkspace) return false;
+      await storage.put(browserClaimsKey, [...open, claim]);
+      return true;
+    });
+  }
+
+  async releaseBrowser(id: ReservationId): Promise<void> {
+    const claim = reservationId.parse(id);
+    await this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      await storage.put(
+        browserClaimsKey,
+        open.filter((other) => other.id !== claim),
+      );
     });
   }
 

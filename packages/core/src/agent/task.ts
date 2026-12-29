@@ -1,4 +1,5 @@
 import type { AnalysisServices } from "../analysis.js";
+import type { TaskBrowser } from "../browser.js";
 import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
 import type { InboundMessage } from "../inbound.js";
@@ -77,4 +78,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly analysis?: AnalysisServices;
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
+  /** A cloud browser for a member's own request. Without it, no browser tool is offered. */
+  readonly browser?: TaskBrowser;
+  /** Without `browser`: one sentence on how an admin turns it on, for the model. */
+  readonly browserUnavailable?: string;
 }

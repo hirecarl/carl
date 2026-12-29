@@ -18,6 +18,7 @@ import type {
 import { truncateUtf8 } from "../mcp/contracts.js";
 import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
+import { taskBrowser } from "./browser-tools.js";
 import { carlTools, carlToolsEstimate } from "./carl-tools.js";
 import {
   Attachments,
@@ -133,9 +134,6 @@ export async function runMcpTask(
   const { ref, id, memberId, signal: stop, actor } = task;
   let privateReply = task.privateReply;
   const { chat, logger, clock, results } = deps;
-  const deadline = clock() + maxTime;
-  const timeout = AbortSignal.timeout(maxTime);
-  const signal = stop ? AbortSignal.any([timeout, stop]) : timeout;
   const route = task.connectionIds && [...task.connectionIds];
   const catalog = task.catalog.filter(({ connectionId }) => !route || route.includes(connectionId));
   const reconnect = new Set<string>();
@@ -143,6 +141,17 @@ export async function runMcpTask(
   const pending = attachments.files;
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const browser = taskBrowser(deps, {
+    attachments,
+    gate,
+    task,
+    maxTime,
+    maxSteps,
+    onPage: () => {
+      grantUntrusted = true;
+    },
+  });
+  const { signal } = browser;
   const { schedule } = task;
   const outside = startedOutside(schedule, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
@@ -151,7 +160,7 @@ export async function runMcpTask(
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
-  const expired = () => signal.aborted || clock() >= deadline;
+  const expired = () => signal.aborted || clock() >= browser.limits.deadline;
 
   // Searches count toward the step limit, not the call limit.
   const search = async ({ query, connection }: { query: string; connection?: string }) => {
@@ -194,7 +203,7 @@ export async function runMcpTask(
         connectionId,
         tool,
         args,
-        deadline,
+        deadline: browser.limits.deadline,
         ...outsideTrigger,
         ...trust,
         grantUntrusted,
@@ -252,7 +261,9 @@ export async function runMcpTask(
   const analysis = taskAnalysis(deps, {
     attachments,
     task,
-    deadline,
+    get deadline() {
+      return browser.limits.deadline;
+    },
     signal,
     ...(results ? { readResult: fullResult } : {}),
   });
@@ -270,16 +281,14 @@ export async function runMcpTask(
     ...fileTools(attachments),
     ...analysis.tools,
   };
-  const toolEstimate = [
+  const toolEstimates = [
     connectionToolsEstimate(Boolean(results)),
     task.commands ? carlToolsEstimate : "",
     skills.estimate,
     task.schedule ? scheduleToolsEstimate : "",
     fileToolEstimate,
     analysis.estimate,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  ];
 
   let answer: string | undefined;
   let finalText: string | undefined;
@@ -307,46 +316,49 @@ export async function runMcpTask(
         content: `The member named these connections: ${task.hint.join(", ")}. Pass connection to search_tools.`,
       });
     answer =
-      (await runToolLoop(task, deps, messages, {
-        instructions: [
-          instructions,
-          summaryInstruction,
-          ...analysis.instructions,
-          ...(task.commands ? [commandInstruction] : []),
-          ...(skills.instructions ? [skills.instructions] : []),
-          connectionList(catalog),
-        ].join(" "),
-        tools,
-        toolEstimate,
-        maxSteps,
-        progress,
-        deadline,
-        signal,
-        providerRetries: 2,
-        releaseFailedSteps: true,
-        logPrefix: "mcp",
-        limitMessage: limit,
-        modelError: "The model stopped before finishing the MCP reply.",
-        repairToolCall: ({ error }) => {
-          if (NoSuchToolError.isInstance(error)) {
-            logger.warn("mcp.tool.refused", { taskId: id, code: "unknown_tool" });
-            throw new ValidationError(
-              "Carl refused a tool outside this task's approved tool list.",
-            );
-          }
-          return Promise.resolve(null);
-        },
-        complete: ({ toolCalls, text, finishReason }) => {
-          analysis.throwIfStopped();
-          // The step that asked is already settled; the task waits without a reservation.
-          if (gate.pending) return "";
-          if (atCallLimit) return limit;
-          if (!toolCalls.length) {
-            if (finishReason === "stop") finalText = text;
-            return text || "Carl couldn't find an answer with the connected tools.";
-          }
-        },
-      })) ?? limit;
+      (await runToolLoop(
+        task,
+        deps,
+        messages,
+        browser.loop(tools, toolEstimates, {
+          instructions: [
+            instructions,
+            summaryInstruction,
+            ...analysis.instructions,
+            ...browser.instructions,
+            ...(task.commands ? [commandInstruction] : []),
+            ...(skills.instructions ? [skills.instructions] : []),
+            connectionList(catalog),
+          ].join(" "),
+          progress,
+          signal,
+          providerRetries: 2,
+          releaseFailedSteps: true,
+          logPrefix: "mcp",
+          limitMessage: limit,
+          modelError: "The model stopped before finishing the MCP reply.",
+          repairToolCall: ({ error }) => {
+            if (NoSuchToolError.isInstance(error)) {
+              logger.warn("mcp.tool.refused", { taskId: id, code: "unknown_tool" });
+              throw new ValidationError(
+                "Carl refused a tool outside this task's approved tool list.",
+              );
+            }
+            return Promise.resolve(null);
+          },
+          complete: ({ toolCalls, text, finishReason }) => {
+            analysis.throwIfStopped();
+            browser.throwIfStopped();
+            // The step that asked is already settled; the task waits without a reservation.
+            if (gate.pending) return "";
+            if (atCallLimit) return limit;
+            if (!toolCalls.length) {
+              if (finishReason === "stop") finalText = text;
+              return text || "Carl couldn't find an answer with the connected tools.";
+            }
+          },
+        }),
+      )) ?? limit;
     if (gate.pending) {
       // Files already prepared go out now; the approval message stands in for the answer.
       await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
@@ -363,6 +375,7 @@ export async function runMcpTask(
         stepsUsed: progress.stepsUsed,
         calls,
         personalSkills: skills.personal,
+        ...browser.state,
         mcp,
         ...outsideTrigger,
         grantUntrusted,

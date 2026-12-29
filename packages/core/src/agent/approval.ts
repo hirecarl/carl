@@ -1,6 +1,7 @@
 import { modelMessageSchema } from "ai";
 import type { JSONValue, ModelMessage } from "ai";
 import { z } from "zod";
+import { browserCallName, browserLimits } from "../browser.js";
 import { carlToolName } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
 import { approvedCalls, isEmailCopy, isRepeatedCall, maxEmailCopies } from "./email-group.js";
@@ -33,8 +34,27 @@ export const pendingCall = z.discriminatedUnion("kind", [
       .max(maxEmailCopies - 1)
       .optional(),
   }),
+  // The page's fingerprint stays with the open browser: a restart means asking again.
+  z.object({
+    kind: z.literal("browser"),
+    toolCallId,
+    tool: browserCallName,
+    site: z.string().min(1).max(253),
+    args: toolArguments,
+  }),
 ]);
 export type PendingCall = z.output<typeof pendingCall>;
+
+/** How long a member has to decide: a browser is paid by the minute, so its requests are short. */
+export function approvalWait(call: PendingCall) {
+  const minute = 60_000;
+  return call.kind === "browser"
+    ? {
+        ms: browserLimits.waitMinutes * minute,
+        text: `${String(browserLimits.waitMinutes)} minutes`,
+      }
+    : { ms: 24 * 60 * minute, text: "24 hours" };
+}
 
 /** A paused task's working state (ADR 0009: deleted when the approval is decided or expires). */
 export interface SuspendedTask {
@@ -51,6 +71,8 @@ export interface SuspendedTask {
   readonly scheduleModel?: ModelSpec | undefined;
   /** The member's personal skills this task may load, by name (ADR 0047). */
   readonly personalSkills?: readonly string[] | undefined;
+  /** The task has used a browser, so it keeps the longer limits. */
+  readonly browser?: true | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
   readonly mcp?:
     | {
@@ -75,6 +97,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   modelOverride: modelSpec.optional(),
   scheduleModel: modelSpec.optional(),
   personalSkills: z.array(z.string()).optional(),
+  browser: z.literal(true).optional(),
   mcp: z
     .object({
       actor: mcpActor,
@@ -244,6 +267,7 @@ export function describePendingCall(call: PendingCall): {
   readonly description?: string;
 } {
   if (call.kind === "mcp") return { tool: call.tool, connection: call.connectionName };
+  if (call.kind === "browser") return { tool: call.tool, connection: call.site };
   const action = plain(call.args.action);
   const subject = subjects[call.tool];
   if (!action || !subject) return { tool: call.tool };
