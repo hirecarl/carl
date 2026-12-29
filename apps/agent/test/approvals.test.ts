@@ -892,6 +892,34 @@ it("refuses a click from someone else, then accepts an admin's", async () => {
   expect(sent("chat.update").at(-1)?.fields.text).toContain("Approved by <@U_ADMIN>");
 }, 20_000);
 
+it("tells a later click who decided, privately, without changing the outcome", async () => {
+  const team = workspaceId.parse("T_APPROVE_STALE");
+  const { thread, row } = await askForReports(team);
+  await thread.decideApproval(click(team, row, "reject", requester));
+  const posts = sent("chat.postMessage").length;
+
+  // The deciding member's own click arriving again says nothing.
+  await thread.decideApproval(click(team, row, "reject", requester));
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+
+  for (const [decision, member] of [
+    ["approve", admin],
+    ["approve", requester],
+  ] as const) {
+    await thread.decideApproval(click(team, row, decision, member));
+    expect(sent("chat.postEphemeral").at(-1)?.fields).toMatchObject({
+      channel,
+      user: member,
+      text: "Your click changed nothing: <@U_MEMBER> already rejected the request to run `list_reports`.",
+    });
+  }
+  expect(sent("chat.postEphemeral")).toHaveLength(2);
+  expect(sent("chat.postMessage")).toHaveLength(posts);
+  expect(sent("chat.update")).toHaveLength(1);
+  expect((await onlyApproval(thread)).status).toBe("rejected");
+  expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+}, 20_000);
+
 it("treats a click after the deadline as expiry and runs nothing", async () => {
   const team = workspaceId.parse("T_APPROVE_LATE");
   const { model, thread, row } = await askForReports(team);
@@ -908,6 +936,10 @@ it("treats a click after the deadline as expiry and runs nothing", async () => {
     channel,
     thread_ts: threadTs,
     text: "The request to run `list_reports` expired after 24 hours, so Carl didn't run it.",
+  });
+  expect(sent("chat.postEphemeral").at(-1)?.fields).toMatchObject({
+    user: requester,
+    text: "Your click changed nothing: the request to run `list_reports` expired after 24 hours, so Carl didn't run it.",
   });
   expect(await onlyApproval(thread)).toMatchObject({ status: "expired", state: null });
   expect(await storedResults(thread)).toBe(0);

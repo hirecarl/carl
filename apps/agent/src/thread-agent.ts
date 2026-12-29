@@ -35,6 +35,7 @@ import { Agent, getAgentByName } from "agents";
 import { SerialJobExecutor } from "ai";
 import { z } from "zod";
 import { rejectedResult, runApprovedCall } from "./approvals/run-call.js";
+import { staleClickText } from "./approvals/stale-click.js";
 import { ApprovalStore } from "./approvals/store.js";
 import type { ApprovalRow } from "./approvals/store.js";
 import { carlCommands, scheduleCommands } from "./carl-commands.js";
@@ -693,12 +694,6 @@ export class ThreadAgent extends Agent<Env> {
       logger.warn("approval.unknown", fields);
       return;
     }
-    if (row.status !== "pending") {
-      logger.info("approval.duplicate", fields);
-      return;
-    }
-    // A click after the deadline is treated as expiry.
-    if (row.expires_at <= Date.now()) return this.expire(row.id);
     const wiring = await this.wireTask(
       this.env,
       job.workspaceId,
@@ -708,6 +703,12 @@ export class ThreadAgent extends Agent<Env> {
     if ((wiring.orgId ?? null) !== row.org_id) {
       logger.info("workspace.not_installed", fields);
       return;
+    }
+    if (row.status !== "pending") return this.answerStaleClick(row.id, job, wiring);
+    // A click after the deadline is treated as expiry.
+    if (row.expires_at <= Date.now()) {
+      await this.expire(row.id);
+      return this.answerStaleClick(row.id, job, wiring);
     }
     if (
       job.decision !== "always" &&
@@ -734,9 +735,8 @@ export class ThreadAgent extends Agent<Env> {
       now,
     );
     if (!decided) {
-      if (this.approvals.get(row.id)?.status === "pending") return this.expire(row.id);
-      logger.info("approval.duplicate", fields);
-      return;
+      if (this.approvals.get(row.id)?.status === "pending") await this.expire(row.id);
+      return this.answerStaleClick(row.id, job, wiring);
     }
     logger.info("approval.decided", { ...fields, taskId: row.task_id, decision: job.decision });
     const permalink = taskLink(wiring.chat, row.thread, row.task_id);
@@ -778,6 +778,20 @@ export class ThreadAgent extends Agent<Env> {
     } finally {
       this.approvals.finish(row.id, approve ? "approved" : "rejected");
       await this.clearResults(row.task_id);
+    }
+  }
+
+  /** A button on an answered or expired request: only the member who pressed it hears why. */
+  private async answerStaleClick(id: string, job: ApprovalJob, { chat }: ThreadWiring) {
+    const fields = { approvalId: id, workspaceId: job.workspaceId };
+    agentLogger().info("approval.duplicate", fields);
+    const row = this.approvals.get(id);
+    const text = row && staleClickText(row, job);
+    if (!row || !text) return;
+    try {
+      await chat.postEphemeral(cardRef(row), job.memberId, text);
+    } catch (error) {
+      agentLogger().warn("approval.stale_note.failed", { ...fields, code: errorCode(error) });
     }
   }
 
