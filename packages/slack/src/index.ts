@@ -1,5 +1,6 @@
 export { APPROVAL_ACTIONS } from "./approval-blocks.js";
 export type { ApprovalCard, ApprovalDecision } from "./approval-blocks.js";
+export { visibleText } from "./approval-details.js";
 export { channelObservation, slackScheduleMessage } from "./channel-events.js";
 export type { ChannelObservation, PublicMessage, SlackScheduleMessage } from "./channel-events.js";
 export { SlackChannels, retryAfterMs } from "./channels.js";

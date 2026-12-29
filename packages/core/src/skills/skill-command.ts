@@ -1,11 +1,15 @@
 import { chatCommand } from "../schedule/parse.js";
 import { skillName } from "./skill.js";
 
+/** One member of a union per kind, so a check of `kind` narrows it. */
+type Command<Kind extends string, Target> = Kind extends string
+  ? { readonly kind: Kind } & Readonly<Target>
+  : never;
+
 export type SkillCommand =
   | { readonly kind: "list" }
-  | { readonly kind: "show" | "delete" | "add"; readonly name: string }
-  | { readonly kind: "run"; readonly name: string }
-  | { readonly kind: "review" | "approve" | "reject"; readonly id: string };
+  | Command<"show" | "run" | "delete" | "add", { name: string }>
+  | Command<"review" | "approve" | "reject", { id: string }>;
 
 /**
  * Carl's exact skill commands. Anything else, such as "skills we need to hire for", is an ordinary

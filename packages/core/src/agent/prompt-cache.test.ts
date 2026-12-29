@@ -69,7 +69,11 @@ it("derives a stable session ID per thread without the Slack IDs", async () => {
 });
 
 it("sends input schemas without the $schema line and still validates input", async () => {
-  const search = tool({ description: "Search", inputSchema: z.object({ query: z.string() }), execute: () => "" });
+  const search = tool({
+    description: "Search",
+    inputSchema: z.object({ query: z.string() }),
+    execute: () => "",
+  });
   const tools: ToolSet = { search };
   const schema = asSchema(request(tools).tools.search?.inputSchema);
   expect(await schema.jsonSchema).toEqual({

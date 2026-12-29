@@ -281,7 +281,10 @@ it("warns on the approval when the task read text from outside", async () => {
   await executeTool(tools.change_skill.execute, skill);
   const call = gate.pending;
   if (call?.kind !== "carl") throw new Error("Expected a held call");
-  expect(call.args).toEqual({ ...skill, warning: expect.stringContaining("other people") as string });
+  expect(call.args).toEqual({
+    ...skill,
+    warning: expect.stringContaining("other people") as string,
+  });
   expect(await runApprovedCarlCall(commands, call)).toBe("skill saved");
   expect(commands.changeSkill).toHaveBeenCalledWith(call.args);
 });

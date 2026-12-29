@@ -47,12 +47,17 @@ it.each([
   expect(parseSkillFile(text)).toMatchObject({ error: expect.stringContaining(error) as string });
 });
 
-it.each(["../secret.md", "/etc/passwd", "a//b.md", ".env", "a/.git/config", "SKILL.md", "skill.md"])(
-  "refuses the file path %s",
-  (path) => {
-    expect(skillContent.safeParse({ ...valid, files: { [path]: "x" } }).success).toBe(false);
-  },
-);
+it.each([
+  "../secret.md",
+  "/etc/passwd",
+  "a//b.md",
+  ".env",
+  "a/.git/config",
+  "SKILL.md",
+  "skill.md",
+])("refuses the file path %s", (path) => {
+  expect(skillContent.safeParse({ ...valid, files: { [path]: "x" } }).success).toBe(false);
+});
 
 it("limits a file, the number of files and the whole skill in bytes", () => {
   const { fileBytes, files, totalBytes } = skillLimits;

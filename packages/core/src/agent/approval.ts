@@ -218,6 +218,9 @@ export function describePendingCall(call: PendingCall): {
   const verb = action.charAt(0).toUpperCase() + action.slice(1);
   return {
     tool: action,
-    description: `${verb} ${subject} ${plain(call.args.id ?? call.args.name) ?? ""}.`.replace(" .", "."),
+    description: `${verb} ${subject} ${plain(call.args.id ?? call.args.name) ?? ""}.`.replace(
+      " .",
+      ".",
+    ),
   };
 }
