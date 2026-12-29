@@ -56,10 +56,13 @@ export const queueJob = z.union([
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
 
-/** Runs `run` within Slack's three-second acknowledgement budget, or throws. */
-export async function withinAckBudget<Result>(run: () => Promise<Result>, startedAt: number) {
-  // Reserve time for a retryable response if the queue binding stalls.
-  const remainingMs = SLACK_ACK_BUDGET_MS - (Date.now() - startedAt) - 200;
+/** Runs `run` before the acknowledgement deadline, reserving time for a retryable response. */
+export async function withinAckBudget<Result>(
+  run: () => Promise<Result>,
+  startedAt: number,
+  budgetMs = SLACK_ACK_BUDGET_MS - 200,
+) {
+  const remainingMs = budgetMs - (Date.now() - startedAt);
   if (remainingMs <= 0) throw new UpstreamError("Slack acknowledgement budget exceeded");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

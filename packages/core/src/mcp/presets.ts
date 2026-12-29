@@ -1351,15 +1351,20 @@ export const mcpPresetWords: readonly string[] = mcpPreset.options.flatMap(prese
 const usePrefix = "(?<![\\p{L}\\p{N}_-])use\\s+";
 const explicitUse = new RegExp(usePrefix + "\\S", "iu");
 
-function mentionsAlias(text: string, alias: string, explicit: boolean) {
+export function mentionsMcpAlias(text: string, alias: string, explicit = false) {
   const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (alias.includes(".")) {
+    // A preceding dot allows a subdomain. A trailing dot can be sentence punctuation.
+    const domain = `(?<![\\p{L}\\p{N}_-])${escaped}(?!\\.?[\\p{L}\\p{N}_-])`;
+    return new RegExp((explicit ? usePrefix : "") + domain, "iu").test(text);
+  }
   const start = explicit ? usePrefix : "(?<![\\p{L}\\p{N}_])";
   const end = explicit ? "(?![\\p{L}\\p{N}_-])" : "(?![\\p{L}\\p{N}_])";
   return new RegExp(start + escaped + end, "iu").test(text);
 }
 
 export function couldSelectMcpConnection(text: string) {
-  return explicitUse.test(text) || mcpPresetWords.some((word) => mentionsAlias(text, word, false));
+  return explicitUse.test(text) || mcpPresetWords.some((word) => mentionsMcpAlias(text, word));
 }
 
 export function selectConnections<
@@ -1367,7 +1372,7 @@ export function selectConnections<
 >(text: string, connections: readonly T[]): T[] {
   return connections.filter(({ name, preset }) =>
     preset
-      ? presetWords(preset).some((word) => mentionsAlias(text, word, false))
-      : mentionsAlias(text, name, true),
+      ? presetWords(preset).some((word) => mentionsMcpAlias(text, word))
+      : mentionsMcpAlias(text, name, true),
   );
 }
