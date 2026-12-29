@@ -172,6 +172,22 @@ Scheduled tasks can use workspace skills and their creator's personal ones. Sche
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
 
+### Short intervals
+
+Use `every 5 minutes check the open alerts` or `every 2 hours post a summary` to repeat a task, from every 5 minutes to every 24 hours. You can add `with <model>` and `until <date>` as for other schedules. The preview shows how many runs that is a day and the most they can cost, and every run posts. Carl skips an interval run while the one before it is still going.
+
+### Watch a page or feed
+
+Send `@carl watch https://example.com/changelog and tell me what changed`, then reply `confirm`. Carl checks the address every hour, or as often as you say: `watch https://example.com/feed.xml every 15 minutes and summarize new posts`. The shortest interval is 5 minutes.
+
+A check without a change costs nothing and posts nothing. For an RSS or Atom feed, a change is a new entry. For a page, Carl compares the text a visitor reads, so scripts and markup don't count. The first check, made when you confirm, saves what the address holds and reports nothing. Each change starts one charged run, at most 10 an hour. What Carl read is untrusted data, so writes in that run need your approval.
+
+The address must be public HTTPS, without a user name or password, and serve a web page, plain text or a feed of up to 1 MiB. Pages that show their content only with JavaScript can't be watched. After three failed checks in a row Carl sends you one DM and checks less often until the address works again. A workspace can watch 20 addresses.
+
+`schedules`, `schedule pause|resume|delete <id>`, `schedule <id> until <date>`, handover and followers work as for other schedules. `schedule run <id>` starts a run with what the last check saw. People who can see the schedule can see the address.
+
+### Times, connections and models
+
 Use `every Monday at 9am use linear and github: write a weekly pulse` to include both connections. A schedule can use up to four connections. If any is private, send the Slack request in your DM with Carl and the results will post there. In the dashboard, select the connections when you set up the task. If access to any saved connection is lost, Carl pauses the schedule and DMs its owner.
 
 Use `every Monday at 9 with claude-opus-5-5 post a summary` to pick a model for one schedule. Put the model after the time and before any `until` date. Choose an available ID from the workspace's model settings. You can use `anthropic:claude-opus-5-5` to specify the provider. If you want Carl to flag an unavailable ID, write `with model=claude-opus-5-5`. An unmatched `with <id>` stays in the task text. Omit the model to use the workspace default at run time.

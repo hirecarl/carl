@@ -31,7 +31,7 @@ import type {
   ThreadRef,
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
-import { receiptText } from "@carl/slack";
+import { escapeSlack, receiptText } from "@carl/slack";
 import { Agent, getAgentByName } from "agents";
 import { SerialJobExecutor } from "ai";
 import { z } from "zod";
@@ -427,7 +427,7 @@ export class ThreadAgent extends Agent<Env> {
           try {
             threadTs = await chat.postMessage(
               { workspaceId, channelId, threadTs: "" },
-              `Scheduled task ${scheduleId}: ${shortSlackPrompt(prompt)}`,
+              `Scheduled task ${scheduleId}: ${rule.kind === "watch" ? `${escapeSlack(rule.url)} changed. ` : ""}${shortSlackPrompt(prompt)}`,
             );
           } catch (error) {
             failedEarly();
@@ -448,6 +448,8 @@ export class ThreadAgent extends Agent<Env> {
                   payload: run.payload,
                   ...(run.trigger === "slack" && { slackPayload: true }),
                   ...(run.trigger === "github" && { githubPayload: true }),
+                  // A watch's runs carry what it read; it has no webhook.
+                  ...(rule.kind === "watch" && { watchPayload: true }),
                 }),
           },
         );
@@ -502,7 +504,7 @@ export class ThreadAgent extends Agent<Env> {
                   ref,
                   threadTs,
                   // The prompt stays, so a follow-up in the thread still has the request.
-                  `${summary}\n\nDetails in the thread. Scheduled task ${scheduleId}: ${shortSchedulePrompt(prompt)}`,
+                  `${summary}\n\nDetails in the thread. Scheduled task ${scheduleId}: ${rule.kind === "watch" ? `${escapeSlack(rule.url)} changed. ` : ""}${shortSchedulePrompt(prompt)}`,
                   "plain",
                 );
               } catch {
@@ -1335,6 +1337,7 @@ export class ThreadAgent extends Agent<Env> {
       coding &&
       !task.schedule?.githubPayload &&
       !task.schedule?.slackPayload &&
+      !task.schedule?.watchPayload &&
       startsCodingTask(task)
         ? parseGitHubReference(task.text)
         : undefined;

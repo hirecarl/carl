@@ -104,6 +104,8 @@ Carl reads your Linear workspace and replies with a text summary in the thread.
 
 Reply `confirm` in the thread to create it. A scheduled task can use up to four connections. Try `@Carl every Monday 9am use linear and github: write a weekly pulse`.
 
+Carl can also watch a public page or feed and only run when it changes: `@Carl watch https://example.com/changelog and tell me what changed`.
+
 To choose a model for this schedule, use `@Carl every Monday at 9 with claude-opus-5-5 post a summary`. The model must be available in your workspace's model settings.
 
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
