@@ -1139,6 +1139,12 @@ export class WorkspaceAgent extends Agent<Env> {
     );
   }
 
+  hasActiveSlackSchedule(workspace: WorkspaceId, channelId: string) {
+    return this.schedulesFor(workspaceId.parse(workspace)).hasActiveSlackSchedule(
+      slackScheduleMessage.shape.channelId.parse(channelId),
+    );
+  }
+
   acceptScheduleGitHubEvent(call: ScheduleGitHubCall) {
     const parsed = scheduleGitHubCall.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptGitHub(parsed);
