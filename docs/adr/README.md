@@ -51,3 +51,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0043](0043-always-allow-from-approval-cards.md) | Always allow from approval cards | Accepted |
 | [0045](0045-reset-grants-on-new-sign-in.md) | Reset granted tools when a connection signs in again | Proposed |
 | [0046](0046-outside-runs-cannot-write-notes.md) | Runs started by outside content can't write schedule notes | Proposed |
+| [0049](0049-closer-approvals.md) | Grouped email approvals, stale clicks, connection in the audit trail and spreadsheet previews | Proposed |
