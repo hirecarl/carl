@@ -141,6 +141,11 @@ export async function wireThread(
         : [];
       return [...saved, ...learned];
     },
+    skills: {
+      list: async (memberId) => (await workspace()).skillCatalog({ workspaceId, orgId, memberId }),
+      load: async ({ member: memberId, scope, name, file }) =>
+        (await workspace()).loadSkill({ workspaceId, orgId, memberId }, { scope, name }, file),
+    },
     ...(services.topUpUrl === undefined ? {} : { topUpUrl: services.topUpUrl }),
     ...(chosen.instructions ? { workspaceInstructions: chosen.instructions } : {}),
     ...(env.CODE_SANDBOX ? {} : { analysisUnavailable }),

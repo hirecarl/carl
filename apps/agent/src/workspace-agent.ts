@@ -177,6 +177,14 @@ import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory
 import { handoverDetails } from "./schedule-handover-card.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
+import {
+  WorkspaceSkills,
+  savedSkill,
+  skillActor,
+  skillChange,
+  skillTarget,
+} from "./workspace-skills.js";
+import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
 const spendRequest = z.object({
@@ -258,6 +266,7 @@ export class WorkspaceAgent extends Agent<Env> {
     currentOrg: () => Promise<OrgId | undefined>;
   };
   private autoTopUp?: WorkspaceAutoTopUp;
+  private skills?: WorkspaceSkills;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -282,6 +291,14 @@ export class WorkspaceAgent extends Agent<Env> {
       workspaceId: account,
       chat,
       installer: () => mode.installer(account),
+      logger,
+    });
+    this.skills = new WorkspaceSkills({
+      storage: this.ctx.storage,
+      isAdmin: (member) => admins.isAdmin(member),
+      admins: () => admins.list(),
+      notify: (member, text) => chat.postDirectMessage(account, member, text),
+      audit: this.audit.setting,
       logger,
     });
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
@@ -876,6 +893,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.viewed?.cleanup();
     this.activity?.cleanup();
     this.audit.cleanup();
+    this.skills?.cleanup();
     return this.schedulesFor().cleanup(now);
   }
 
@@ -1277,6 +1295,7 @@ export class WorkspaceAgent extends Agent<Env> {
     knowledge.clear(removedOrg, z.int().nonnegative().parse(occurredAt), generation);
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
+    this.skills?.clear(removedOrg, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }
 
@@ -1648,6 +1667,37 @@ export class WorkspaceAgent extends Agent<Env> {
   deleteMemoryFact(deletion: z.input<typeof memoryDeletion>) {
     const parsed = memoryDeletion.parse(deletion);
     return this.settingsFor(parsed.workspaceId).home.deleteFact(parsed);
+  }
+
+  /** Names and descriptions of the skills one member's task can use. */
+  skillCatalog(raw: SkillActor) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).catalog(actor);
+  }
+
+  loadSkill(raw: SkillActor, target: z.input<typeof savedSkill>, file?: string) {
+    const actor = skillActor.parse(raw);
+    const skills = this.skillsFor(actor.workspaceId);
+    return skills.load(actor, savedSkill.parse(target), z.string().optional().parse(file));
+  }
+
+  skillsOverview(raw: SkillActor) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).overview(actor);
+  }
+
+  viewSkill(raw: SkillActor, target: z.input<typeof skillTarget>) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).view(actor, skillTarget.parse(target));
+  }
+
+  changeSkill(raw: SkillActor, change: SkillChange) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).change(actor, skillChange.parse(change));
+  }
+
+  private skillsFor(workspace: WorkspaceId) {
+    return this.owned(workspace, this.skills, "Workspace skills");
   }
 
   private settingsFor(workspace: WorkspaceId) {

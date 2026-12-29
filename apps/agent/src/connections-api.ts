@@ -24,6 +24,7 @@ import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
 import { modelRoleLookupError } from "./model-policy.js";
 import { scheduleChange } from "./schedule-records.js";
+import { skillChange, skillTarget } from "./workspace-skills.js";
 import { agentConfig, agentLogger } from "./wiring/config.js";
 import { modeServices } from "./wiring/mode.js";
 import { slackPlatform } from "./wiring/slack.js";
@@ -37,6 +38,8 @@ const create = caller.extend({ task: newTask });
 const directory = caller.extend({ kind: z.enum(["channels", "members"]) });
 const learned = caller.extend({ query: learnedFactSearch });
 const forget = caller.extend({ id: learnedFactId });
+const skill = caller.extend({ target: skillTarget });
+const changedSkill = caller.extend({ change: skillChange });
 const audit = caller.extend({ filter: auditFilter });
 type Caller = z.input<typeof caller>;
 
@@ -219,6 +222,36 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     const { orgId: org, memberId: member, id } = input.data;
     const forgotten = await found.stub.forgetLearnedFact(found.workspace, org, member, id);
     return { notice: forgotten ? "Fact forgotten." : "That fact is no longer available." };
+  }
+
+  async skills(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const { admin, ...skills } = await found.stub.skillsOverview(input);
+    return { role: admin ? ("admin" as const) : ("member" as const), ...skills };
+  }
+
+  /** One skill's text. The workspace answers only for skills this member may see. */
+  async skill(raw: z.input<typeof skill>) {
+    const input = skill.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const { workspace, actor, stub } = found;
+    const [text, admin] = await Promise.all([
+      stub.viewSkill(input, input.target),
+      stub.isWorkspaceAdmin(workspace, actor.memberId),
+    ]);
+    return { role: admin ? ("admin" as const) : ("member" as const), skill: text };
+  }
+
+  async changeSkill(raw: z.input<typeof changedSkill>) {
+    const input = changedSkill.safeParse(raw);
+    if (!input.success) return { notice: "Check the skill and try again." };
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    const { text } = await found.stub.changeSkill(input.data, input.data.change);
+    return { notice: text };
   }
 
   async schedules(raw: Caller) {

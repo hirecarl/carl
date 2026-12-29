@@ -50,6 +50,7 @@ import type {
   ScheduleWebhookCall,
   WebhookChange,
 } from "./schedule-records.js";
+import { shortId } from "./short-id.js";
 
 const draftTtlMs = 30 * 60_000;
 const staleRunMs = 15 * 60_000;
@@ -63,7 +64,6 @@ const showHistory = 10;
 /** Accepted webhook runs per schedule in any rolling window of this length. */
 export const webhookRunsPerWindow = 10;
 const webhookWindowMs = 60 * 60_000;
-const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 const draftRow = z.object({ payload: z.string() });
 const startRow = z.object({
   attempts: z.int().positive(),
@@ -248,12 +248,6 @@ interface ScheduleServices {
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
   return [channelId, threadTs, memberId].map(encodeURIComponent).join(":");
-}
-
-function newId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) =>
-    alphabet.charAt(byte & 31),
-  ).join("");
 }
 
 const encoder = new TextEncoder();
@@ -561,8 +555,8 @@ export class WorkspaceSchedules {
     webhookHash?: string,
   ) {
     const now = Date.now();
-    let id = newId();
-    while (this.get(id)) id = newId();
+    let id = shortId();
+    while (this.get(id)) id = shortId();
     const timer =
       next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
     // The old single column too, so a rolled-back deployment keeps a lone connection.

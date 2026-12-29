@@ -1,5 +1,11 @@
 import { SLACK_ACK_BUDGET_MS } from "@carl/config";
-import { UpstreamError, inboundMessage, memberId, workspaceId } from "@carl/core";
+import {
+  UpstreamError,
+  inboundMessage,
+  memberId,
+  parseSkillCommand,
+  workspaceId,
+} from "@carl/core";
 import type { InboundMessage, ThreadRef } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { channelObservation, slackScheduleMessage } from "@carl/slack";
@@ -101,6 +107,8 @@ export function startsCodingTask(task: {
     task.prompt !== undefined ||
     task.trigger?.trigger === "mention" ||
     task.trigger?.trigger === "direct";
+  // A skill the member names is what runs, even when its request holds a GitHub link.
+  if (parseSkillCommand(task.text)?.kind === "run") return false;
   return addressed && codingIntent.test(task.text);
 }
 

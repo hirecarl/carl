@@ -232,14 +232,15 @@ async function ask(
   text: string,
   model: FakeLanguageModel,
   context?: "dm" | "channel history",
+  messageTs = "300.002",
 ) {
   const message = inboundMessage.parse({
     workspaceId: team,
     channelId: context === "dm" ? "D_APPROVE" : channel,
     threadTs: context ? "300.002" : threadTs,
-    messageTs: "300.002",
+    messageTs,
     userId: member,
-    eventId: `Ev_${team}`,
+    eventId: messageTs === "300.002" ? `Ev_${team}` : `Ev_${team}_${messageTs}`,
     text,
     trigger: context === "dm" ? "direct" : "mention",
   });
@@ -1014,6 +1015,124 @@ it("asks before Carl disconnects a connection and disconnects it after approval"
   expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain(
     "Carl sent the result by direct message",
   );
+}, 20_000);
+
+const reportSkill = {
+  action: "save",
+  name: "weekly-report",
+  scope: "workspace",
+  description: "Writes the weekly report.",
+  instructions: "Start with the numbers.",
+};
+const skillsOf = async (team: WorkspaceId, member: typeof admin) =>
+  (await getAgentByName(env.WORKSPACE_AGENT, team)).skillCatalog({
+    workspaceId: team,
+    memberId: member,
+  });
+const prompts = (model: FakeLanguageModel) =>
+  JSON.stringify(model.doStreamCalls.map(({ prompt }) => prompt));
+
+it("saves an admin's skill from chat only after they approve the text they see", async () => {
+  const team = workspaceId.parse("T_SKILL_ADMIN");
+  const model = scriptedModel([toolStep("change_skill", reportSkill), textStep("Saved it.")]);
+  const thread = await ask(team, admin, "<@U_CARL> save that as a skill", model);
+  const row = await onlyApproval(thread);
+  expect(cardPosts()[0]?.fields.blocks).toContain(reportSkill.instructions);
+  expect((await skillsOf(team, admin)).workspace).toEqual([]);
+
+  await thread.decideApproval(click(team, row, "approve", admin));
+  expect((await skillsOf(team, requester)).workspace).toEqual([
+    { name: reportSkill.name, description: reportSkill.description },
+  ]);
+  expect(prompts(model)).toContain("Saved the workspace skill");
+
+  // Any member can run it by name, and its text loads only then.
+  const runs = scriptedModel([textStep("Numbers first.")]);
+  await ask(team, requester, "<@U_CARL> skill run weekly-report", runs, undefined, "301.1");
+  expect(prompts(runs)).toContain("Run this skill for my request.");
+  expect(prompts(runs)).toContain(reportSkill.instructions);
+  const plain = scriptedModel([textStep("Hi.")]);
+  await ask(team, requester, "<@U_CARL> hello", plain, undefined, "302.1");
+  expect(prompts(plain)).toContain("- weekly-report: Writes the weekly report.");
+  expect(prompts(plain)).not.toContain(reportSkill.instructions);
+}, 20_000);
+
+it("turns a member's skill into a proposal, marked when it follows outside text", async () => {
+  const team = workspaceId.parse("T_SKILL_MEMBER");
+  earlierChannelMessage = true;
+  const model = scriptedModel([toolStep("change_skill", reportSkill), textStep("Proposed it.")]);
+  const text = "<@U_CARL> save that as a skill";
+  const thread = await ask(team, requester, text, model, "channel history");
+  const row = await onlyApproval(thread);
+  expect(cardPosts()[0]?.fields.blocks).toContain("text from other people or services");
+  const job = click(team, row, "approve", requester);
+  const agent = threadAgentName({ workspaceId: team, channelId: channel, threadTs: "300.002" });
+  await thread.decideApproval({ ...job, thread: agent });
+
+  expect((await skillsOf(team, requester)).workspace).toEqual([]);
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const [proposal] = (await stub.skillsOverview({ workspaceId: team, memberId: admin })).proposals;
+  expect(proposal).toMatchObject({ name: "weekly-report", proposedBy: requester, outside: true });
+
+  const command = `<@U_CARL> skill approve ${proposal?.id ?? ""}`;
+  await ask(team, requester, command, scriptedModel([]), undefined, "301.1");
+  expect((await skillsOf(team, requester)).workspace).toEqual([]);
+  await ask(
+    team,
+    admin,
+    `<@U_CARL> skill review ${proposal?.id ?? ""}`,
+    scriptedModel([]),
+    undefined,
+    "302.1",
+  );
+  expect(sent("chat.postMessage").at(-2)?.fields).toMatchObject({
+    channel: "D_APPROVER",
+    text: expect.stringContaining(reportSkill.instructions) as string,
+  });
+  await ask(team, admin, command, scriptedModel([]), undefined, "303.1");
+  expect((await skillsOf(team, requester)).workspace).toHaveLength(1);
+}, 20_000);
+
+it("shows a personal skill, its approval and its replies only to its owner", async () => {
+  const team = workspaceId.parse("T_SKILL_PERSONAL");
+  const secret = {
+    ...reportSkill,
+    scope: "personal",
+    name: "my-notes",
+    instructions: "Secret steps.",
+  };
+  const model = scriptedModel([toolStep("change_skill", secret), textStep("Done.")]);
+  const thread = await ask(team, requester, "<@U_CARL> save that for me only", model);
+  const row = await onlyApproval(thread);
+  expect(row.card_channel).toBe("D_APPROVER");
+  await thread.decideApproval(click(team, row, "approve", admin));
+  expect((await onlyApproval(thread)).status).toBe("pending");
+  await thread.decideApproval(click(team, row, "approve", requester));
+  expect((await skillsOf(team, requester)).personal).toHaveLength(1);
+  expect((await skillsOf(team, admin)).personal).toEqual([]);
+
+  slack.length = 0;
+  for (const [index, command] of ["skills", "skill my-notes", "skill run my-notes"].entries()) {
+    await ask(
+      team,
+      admin,
+      `<@U_CARL> ${command}`,
+      scriptedModel([]),
+      undefined,
+      `301.${String(index)}`,
+    );
+  }
+  expect(JSON.stringify(sent("chat.postMessage"))).not.toMatch(/Secret steps|save that for me/);
+  expect(sent("chat.postMessage").at(-1)?.fields.text).toContain(
+    "There is no skill named `my-notes`",
+  );
+
+  slack.length = 0;
+  await ask(team, requester, "<@U_CARL> skill my-notes", scriptedModel([]), undefined, "302.1");
+  const shown = sent("chat.postMessage").filter(({ fields }) =>
+    fields.text?.includes("Secret steps"),
+  );
+  expect(shown.map(({ fields }) => fields.channel)).toEqual(["D_APPROVER"]);
 }, 20_000);
 
 async function signedInteraction(payload: unknown, secret = "fixture-signing-secret") {
