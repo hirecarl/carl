@@ -120,6 +120,69 @@ async function signed(payload: object) {
   return new Request("https://carl.example.test/slack/events", { method: "POST", body, headers });
 }
 
+it.each(["rejects", "times out", "finds no schedule"])(
+  "queues knowledge independently when the Slack schedule lookup %s",
+  async (outcome) => {
+    const lookupGate = new AbortController();
+    const check = new Promise<boolean>((resolve) => {
+      lookupGate.signal.addEventListener(
+        "abort",
+        () => {
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
+    const hasActiveSlackSchedule = vi.fn<
+      (workspace: string, channelId: string) => Promise<boolean>
+    >(() => (outcome === "rejects" ? Promise.reject(new Error("Workspace unavailable")) : check));
+    const published: string[] = [];
+    const bindings = {
+      ...env,
+      WORKSPACE_AGENT: new Proxy(env.WORKSPACE_AGENT, {
+        get(target, property) {
+          if (property === "idFromName") return target.idFromName.bind(target);
+          if (property === "get") {
+            return () => ({
+              __unsafe_ensureInitialized: () => Promise.resolve(),
+              hasActiveSlackSchedule,
+            });
+          }
+          throw new Error(`Unexpected namespace property ${String(property)}`);
+        },
+      }),
+      CARL_JOBS: {
+        send(body: unknown) {
+          const { kind } = queueJob.parse(body);
+          published.push(kind);
+          if (kind === "knowledge" && outcome === "finds no schedule") lookupGate.abort();
+          return Promise.resolve({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } });
+        },
+        sendBatch: vi.fn<Queue["sendBatch"]>(),
+      },
+    };
+    const raw = {
+      ...slackMention,
+      team_id: team,
+      event: {
+        type: "message",
+        channel,
+        channel_type: "channel",
+        user: author,
+        ts: timestamp(Date.now(), -1),
+        text: "We will release Atlas during September.",
+      },
+    };
+    expect((await worker.fetch(await signed(raw), bindings, createExecutionContext())).status).toBe(
+      200,
+    );
+    expect(hasActiveSlackSchedule).toHaveBeenCalledExactlyOnceWith(team, channel);
+    expect(published).toEqual(
+      outcome === "finds no schedule" ? ["knowledge"] : ["knowledge", "slack_schedule"],
+    );
+  },
+);
+
 it("queues observed Slack messages, backfills, extracts, recalls, handles commands, and wipes on uninstall", async () => {
   const now = Date.now();
   const ts = timestamp(now, -1);
@@ -201,17 +264,14 @@ it("queues observed Slack messages, backfills, extracts, recalls, handles comman
   expect((await worker.fetch(await signed(raw), bindings, createExecutionContext())).status).toBe(
     200,
   );
-  expect(published.map(({ kind }) => kind).sort()).toEqual(["knowledge", "slack_schedule"]);
+  expect(published.map(({ kind }) => kind)).toEqual(["knowledge"]);
   const batch = createMessageBatch(
     "carl-jobs",
     published.map((body) => ({ id: body.kind, timestamp: now, attempts: 1, body })),
   );
   const queueContext = createExecutionContext();
   await worker.queue(batch, env, queueContext);
-  expect((await getQueueResult(batch, queueContext)).explicitAcks.sort()).toEqual([
-    "knowledge",
-    "slack_schedule",
-  ]);
+  expect((await getQueueResult(batch, queueContext)).explicitAcks).toEqual(["knowledge"]);
   await runInDurableObject(workspace, (_instance, state) => {
     state.storage.sql.exec("UPDATE knowledge_buffer SET received_at = ?", now - 3 * 3_600_000);
   });
