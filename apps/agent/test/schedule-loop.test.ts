@@ -479,7 +479,7 @@ it("quotes the pinned model and keeps using it after the workspace picks a cheap
   await f.workspace.setDefaultModel({
     workspaceId: f.team,
     setBy: admin,
-    value: "anthropic:claude-fable-5-2",
+    value: "anthropic:claude-opus-5-5",
   });
   const prompt = "Post a summary of open pull requests.";
   await post(f.team, { text: `every Monday at 9 with ${opus.id} ${prompt}`, thread: parent });
