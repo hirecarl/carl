@@ -62,6 +62,29 @@ async function failure(call: Promise<unknown>) {
   return error;
 }
 
+/** Records the content type of each byte upload; every Slack call succeeds. */
+function uploadPlatform(sent: (string | null)[]) {
+  vi.stubGlobal("fetch", ((input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const upload = new URL(request.url).pathname === "/upload";
+    if (upload) sent.push(request.headers.get("content-type"));
+    return Promise.resolve(
+      upload
+        ? new Response("OK")
+        : Response.json({
+            ok: true,
+            upload_url: "https://files.slack.com/upload",
+            file_id: "F_file",
+            files: [{ id: "F_file" }],
+          }),
+    );
+  }) satisfies typeof fetch);
+  return new SlackChatPlatform(
+    { botToken: () => Promise.resolve("fixture-bot") },
+    createLogger(() => undefined),
+  );
+}
+
 it("gives up on a Slack call that never answers, and sends it once", async () => {
   const { platform, seen } = hang("chat.update");
   const error = await failure(platform.updateMessage(ref, "20.000000", "Done"));
@@ -91,6 +114,28 @@ it("gives up on a stalled file upload", async () => {
     }),
   );
   expect(seen).toEqual(["files.getUploadURLExternal", "/upload"]);
+});
+
+it.each([
+  ["plan.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["deck.PPTX", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["book.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["report.pdf", "application/pdf"],
+  ["notes.txt", "application/octet-stream"],
+])("uploads %s with its content type", async (filename, contentType) => {
+  const sent: (string | null)[] = [];
+  const platform = uploadPlatform(sent);
+  await platform.uploadFile(ref, { filename, title: filename, bytes: new Uint8Array([1]) });
+  expect(sent).toEqual([contentType]);
+});
+
+it("refuses a file over 4 MiB before calling Slack", async () => {
+  const sent: (string | null)[] = [];
+  const bytes = new Uint8Array(4 * 1024 * 1024 + 1);
+  await expect(
+    uploadPlatform(sent).uploadFile(ref, { filename: "big.pptx", title: "Big", bytes }),
+  ).rejects.toThrow("Slack files can be up to 4 MiB.");
+  expect(sent).toEqual([]);
 });
 
 it("gives up on a stalled install exchange without exposing the code", async () => {

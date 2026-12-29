@@ -126,7 +126,7 @@ it.each(["http://files.slack.com/upload", "https://files.slack.com.example.test/
   },
 );
 
-it.each([0, 1024 * 1024 + 1])("rejects %s bytes before any Slack request", async (length) => {
+it.each([0, 4 * 1024 * 1024 + 1])("rejects %s bytes before any Slack request", async (length) => {
   const { handlers, ticket } = slackFileUpload();
   network.use(...handlers);
   await expect(
