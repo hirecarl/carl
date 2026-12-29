@@ -1,6 +1,7 @@
 import type { PendingCall } from "@carl/core";
 import type { AnyMessageBlock } from "slack-web-api-client";
 import { z } from "zod";
+import { sheetPreview } from "./approval-sheets.js";
 import { escapeSlack } from "./escape.js";
 
 const text = z.string();
@@ -154,7 +155,8 @@ export function approvalPreview(call: PendingCall) {
       ? mailFields(call)
       : call.preset === "google-calendar"
         ? eventPreview(call)
-        : undefined;
+        : // A Sheets server, from a preset or a URL, is matched by tool name and exact arguments.
+          sheetPreview(call);
   if (!preview) return;
 
   let complete = !preview.extra;

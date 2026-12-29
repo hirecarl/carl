@@ -378,3 +378,63 @@ describe("grouped email approval", () => {
     expect(() => approvalMessage({ call: bad, requester, value })).toThrow(ValidationError);
   });
 });
+
+describe("spreadsheet previews", () => {
+  const sheet = (tool: string, args: Extract<PendingCall, { kind: "mcp" }>["args"]) => {
+    const call = { ...mcpCall, connectionName: "Sheets", tool, args };
+    return JSON.stringify(approvalMessage({ call, requester, value }).blocks);
+  };
+  const target = { spreadsheetId: "abc123", range: "'Q4 plan'!Z2:AA3" };
+
+  it("names each cell and its new value", () => {
+    const json = sheet("update_values", {
+      ...target,
+      values: [
+        ["Total", 12],
+        ["", null],
+      ],
+    });
+    for (const line of ['Z2: \\"Total\\"', "AA2: 12", "Z3: cleared", "AA3: unchanged"]) {
+      expect(json).toContain(line);
+    }
+    expect(json).toContain("Show all arguments");
+  });
+
+  it("counts appended rows and shows formulas and inserted rows", () => {
+    expect(sheet("append_values", { ...target, values: [["a"]] })).toContain("New row 1, column 1");
+    expect(sheet("update_formulas", { ...target, formulas: [["=SUM(A1:A2)"]] })).toContain(
+      "New formulas",
+    );
+    const inserted = sheet("insert_dimension", {
+      spreadsheetId: "abc123",
+      sheetId: 0,
+      dimension: "ROWS",
+      startIndex: 2,
+      endIndex: 5,
+    });
+    expect(inserted).toContain("3 rows, at row 3");
+  });
+
+  it("lists the ranges whose values are cleared", () => {
+    const json = sheet("batch_clear_values", {
+      spreadsheetId: "abc123",
+      ranges: ["Sheet1!A1:B2", "Notes"],
+    });
+    expect(json).toContain("Clear values in");
+    expect(json).toContain("Sheet1!A1:B2");
+    expect(json).toContain("Notes");
+  });
+
+  it("opens the full arguments when the cells don't all fit", () => {
+    const values = Array.from({ length: 400 }, () => ["x".repeat(20)]);
+    const json = sheet("update_values", { ...target, range: "A1", values });
+    expect(json).toContain("New values (continued)");
+    expect(json).toContain('"default_collapsed":false');
+  });
+
+  it("keeps the plain argument list for any other shape", () => {
+    const json = sheet("update_values", { ...target, values: [["a"]], valueInputOption: "RAW" });
+    expect(json).toContain("Exact details (update_values)");
+    expect(json).not.toContain("New values");
+  });
+});
