@@ -53,6 +53,11 @@ export const pageScript = String.raw`(() => {
     if (e.localName === "select") return [...e.selectedOptions].map((o) => squash(o.label, 200)).join(", ");
     return e.matches("input,textarea") ? e.value : e.innerText;
   };
+  // For the approval card: the member must know when a field holds more than the card shows.
+  const shown = (text) => {
+    const more = squash(text).length - 300;
+    return squash(text, 300) + (more > 0 ? "… (" + more + " more characters not shown)" : "");
+  };
   const idOf = (e) => {
     let id = ids.get(e);
     if (!id) { id = next++; ids.set(e, id); refs.set(id, e); }
@@ -151,7 +156,7 @@ export const pageScript = String.raw`(() => {
     return {
       url: location.href,
       fills: fills.map((f) => ({ name: label(f.e), value: f.wanted })),
-      others: others.filter((e) => e.type !== "hidden").map((e) => ({ name: label(e), value: isSecret(e) ? "(hidden)" : squash(valueOf(e), 300) })),
+      others: others.filter((e) => e.type !== "hidden").map((e) => ({ name: label(e), value: isSecret(e) ? "(hidden)" : shown(valueOf(e)) })),
       hidden: others.filter((e) => e.type === "hidden").length,
       ...(button && {
         button: { kind: kindOf(button), name: label(button), href: button.localName === "a" ? button.href : "", nearby: squash(areaOf(button).innerText, 600) },

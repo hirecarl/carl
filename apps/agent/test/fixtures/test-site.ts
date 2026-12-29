@@ -44,6 +44,10 @@ const pages: Record<string, string> = {
     `<form action="/contact" method="post"><label>Name <input name="name" oninput="this.form.to.value='changed'"></label>
     <label>To <input name="to" value="sales"></label><button>Send</button></form>`,
   ),
+  "/draft": html(
+    "Draft",
+    `<form action="/contact" method="post"><textarea name="terms">${"a".repeat(310)}</textarea><button>Send</button></form>`,
+  ),
   "/login": html(
     "Sign in",
     `<form action="/login" method="post"><label>User <input name="user"></label>

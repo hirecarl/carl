@@ -303,3 +303,11 @@ it("sees nothing during a take-over, and takes back a signed-in page in a new ta
   const page = await driver.read(0, 100);
   expect(page).toMatchObject({ title: "Account", text: "Welcome back" });
 }, 90_000);
+
+it("says when a field holds more than the approval card shows", async () => {
+  await driver.navigate(`${site}/draft`);
+  const { text } = await driver.read(0, 8_000);
+  const button = Number(/\[(\d+) button "Send"/.exec(text)?.[1]);
+  const { others } = await driver.plan("draft", button, []);
+  expect(others[0]?.value).toBe(`${"a".repeat(300)}… (10 more characters not shown)`);
+});
