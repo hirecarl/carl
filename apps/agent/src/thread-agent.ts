@@ -753,6 +753,7 @@ export class ThreadAgent extends Agent<Env> {
             at: now,
             actor: job.memberId,
             link,
+            ...(row.call.kind === "mcp" && { connectionId: row.call.connectionId }),
             detail: {
               kind: "approval",
               decision: approve ? "approve" : "reject",

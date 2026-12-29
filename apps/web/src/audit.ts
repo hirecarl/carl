@@ -12,6 +12,11 @@ function connectionName(connection: Extract<Detail, { kind: "connection" }>["con
   return connection.preset ? mcpPresets[connection.preset].name : connection.id;
 }
 
+/** A private or custom connection has no preset, so only its ID is shown. */
+function approvalConnection({ id, preset }: Extract<Detail, { kind: "connection" }>["connection"]) {
+  return preset ? mcpPresets[preset].name : `connection ${id}`;
+}
+
 function description({ actor, detail }: AuditRow, members: Directory, channels: Directory) {
   const who = actor ? (members.get(actor) ?? actor) : "Carl";
   switch (detail.kind) {
@@ -23,7 +28,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         : detail.channelId.startsWith("D")
           ? "a direct message"
           : `channel ${detail.channelId}`;
-      return `${who} ${action} ${detail.tool ?? "a tool call"} in ${where}.`;
+      const on = detail.connection ? ` on ${approvalConnection(detail.connection)}` : "";
+      return `${who} ${action} ${detail.tool ?? "a tool call"}${on} in ${where}.`;
     }
     case "model":
       return `${who} set the default model to ${modelName(detail.model)}.`;

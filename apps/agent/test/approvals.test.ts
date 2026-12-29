@@ -845,7 +845,7 @@ it("runs nothing on reject, gives the model the rejection and deletes stored res
 
 it("runs the call once for a double click and a duplicate queue delivery", async () => {
   const team = workspaceId.parse("T_APPROVE_TWICE");
-  const { model, thread, row } = await askForReports(team);
+  const { model, thread, row, connectionId } = await askForReports(team);
   const job = click(team, row, "approve", requester);
 
   await Promise.all([thread.decideApproval(job), thread.decideApproval(job)]);
@@ -868,7 +868,12 @@ it("runs the call once for a double click and a duplicate queue delivery", async
         id: row.id,
         actor: requester,
         link: permalink(channel, threadTs),
-        detail: { kind: "approval", decision: "approve", tool: "list_reports" },
+        detail: {
+          kind: "approval",
+          decision: "approve",
+          tool: "list_reports",
+          connection: { id: connectionId, preset: null },
+        },
       },
     ]);
   });
@@ -890,6 +895,30 @@ it("refuses a click from someone else, then accepts an admin's", async () => {
   await thread.decideApproval(click(team, row, "approve", admin));
   expect(toolCalls.map(({ name }) => name)).toEqual(["get_report", "list_reports"]);
   expect(sent("chat.update").at(-1)?.fields.text).toContain("Approved by <@U_ADMIN>");
+}, 20_000);
+
+it("audits a private connection by its ID, never its name or preset", async () => {
+  const team = workspaceId.parse("T_AUDIT_PRIVATE");
+  const { stub, connectionId, thread, row } = await askForGrant(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET visibility = 'private', owner_member_id = ? WHERE id = ?",
+      requester,
+      connectionId,
+    );
+  });
+
+  await thread.decideApproval(click(team, row, "reject", admin));
+
+  await vi.waitFor(async () => {
+    const rows = await stub.dashboardAudit({
+      workspaceId: team,
+      memberId: admin,
+      filter: "approvals",
+    });
+    expect(rows).toMatchObject([{ detail: { connection: { id: connectionId, preset: null } } }]);
+    expect(JSON.stringify(rows)).not.toContain("metrics");
+  });
 }, 20_000);
 
 it("tells a later click who decided, privately, without changing the outcome", async () => {

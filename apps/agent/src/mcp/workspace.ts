@@ -907,6 +907,12 @@ export class WorkspaceMcp {
     return { id: row.id, preset: row.visibility === "workspace" ? row.preset : null };
   }
 
+  /** How the audit trail names a connection: a private one by its ID alone. */
+  auditConnectionFor(id: string, org: OrgId | undefined) {
+    const row = this.store.get(id);
+    return row && this.belongs(row, org) ? this.auditConnectionRef(row) : { id, preset: null };
+  }
+
   private auditConnection(
     row: McpConnection,
     actor: MemberId,
