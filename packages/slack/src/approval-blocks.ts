@@ -2,6 +2,7 @@ import { ValidationError, approvalArgumentChunks, describePendingCall } from "@c
 import type { MemberId, PendingCall } from "@carl/core";
 import type { AnyMessageBlock } from "slack-web-api-client";
 import { readableArguments, readableName } from "./approval-details.js";
+import { emailGroupBlocks } from "./approval-group.js";
 import { approvalPreview } from "./approval-preview.js";
 import { escapeSlack } from "./escape.js";
 
@@ -59,6 +60,9 @@ function context(text: string): AnyMessageBlock {
  * source: https://docs.slack.dev/reference/block-kit/blocks/container-block
  */
 function cardBlocks(card: ApprovalCard): AnyMessageBlock[] {
+  if (card.call.kind === "mcp" && card.call.copies) {
+    return [section(summary(card).text.join("\n")), ...emailGroupBlocks(card.call)];
+  }
   const preview = approvalPreview(card.call);
   const chunks = approvalArgumentChunks(card.call.args, preview !== undefined);
   if (!chunks) throw new ValidationError("The arguments are too large to show for approval.");

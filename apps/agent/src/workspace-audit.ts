@@ -6,6 +6,7 @@ import {
   auditPermalink,
   auditRetentionMs,
   auditRowLimit,
+  connectionId,
   memberId,
   orgId,
   workspaceId,
@@ -22,7 +23,9 @@ export const approvalAudit = scope.extend({
   at: auditMetadata.shape.at,
   actor: memberId,
   link: auditPermalink.nullable(),
-  detail: auditApproval,
+  // The workspace fills in the connection itself, so a caller can't write its name.
+  detail: auditApproval.omit({ connection: true }),
+  connectionId: connectionId.optional(),
 });
 export type ApprovalAudit = z.input<typeof approvalAudit>;
 export type RecordSetting = (org: OrgId | undefined, actor: MemberId, detail: AuditSetting) => void;

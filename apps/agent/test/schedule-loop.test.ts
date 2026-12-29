@@ -252,6 +252,7 @@ async function fixture(name: string, funded = true) {
 
   return {
     team,
+    org,
     workspace,
     queue,
     activity: () => workspace.dashboardActivity({ ...scope, memberId: creator }),
@@ -1869,6 +1870,7 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
     "attach_csv",
     "run_python",
     "update_schedule_notes",
+    "use_skill",
   ]);
   // A test run changes no schedule state.
   expect((await f.list())[0]).toEqual(saved);
@@ -1904,6 +1906,41 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
   );
   await post(f.team, { text: `schedule runs ${oneOff.id}`, user: admin });
   expect(latestPost()).toBe(`Schedule ${oneOff.id} has no runs yet.`);
+});
+
+it("runs a schedule with the workspace's skills and its creator's own, and no other member's", async () => {
+  const f = await fixture("skills");
+  const scope = { workspaceId: f.team, orgId: f.org };
+  const save = (by: typeof admin, scopeName: "workspace" | "personal", instructions: string) =>
+    f.workspace.changeSkill(
+      { ...scope, memberId: by },
+      {
+        kind: "save",
+        scope: scopeName,
+        skill: { name: "sales-digest", description: `Digest: ${instructions}`, instructions },
+      },
+    );
+  await save(admin, "workspace", "Workspace steps");
+  await save(admin, "personal", "Admin secret steps");
+  const { model } = await observeModel(
+    confirmThread(f),
+    toolCall("use_skill", { name: "sales-digest" }),
+    reply("Summary"),
+  );
+  await approve(f, "every day at 9 use the sales digest skill");
+  expect(promptText(model, 1)).toContain("Workspace steps");
+
+  await save(creator, "personal", "Creator steps");
+  await approve(f, "every day at 10 skill run sales-digest");
+  const last = model.doStreamCalls.length - 1;
+  expect(promptText(model, last)).toContain("Run this skill for my request.");
+  expect(promptText(model, last)).toContain("Creator steps");
+  for (const call of model.doStreamCalls.keys())
+    expect(promptText(model, call)).not.toContain("Admin secret");
+  // A run has no tool that writes a skill, whatever started it.
+  expect(model.doStreamCalls.flatMap(({ tools }) => tools?.map(({ name }) => name))).not.toContain(
+    "change_skill",
+  );
 });
 
 it("keeps notes between runs and shows them to the next run as untrusted context", async () => {

@@ -7,6 +7,8 @@ import type {
   MemberRole,
   MicroUsd,
   ModelSpec,
+  SkillScope,
+  SkillSummary,
   OrgId,
   TaskId,
   ToolPolicy,
@@ -130,6 +132,38 @@ export interface LearnedFacts {
   readonly more: boolean;
 }
 
+interface SavedSkill extends SkillSummary {
+  readonly updatedBy: MemberId;
+  readonly updatedAt: number;
+}
+interface SkillText {
+  readonly instructions: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+interface ProposedSkill extends SkillSummary {
+  readonly id: string;
+  readonly proposedBy: MemberId;
+  /** Carl had read text from other people or services before the member asked for it. */
+  readonly outside: boolean;
+  readonly createdAt: number;
+}
+export type SkillTarget =
+  { readonly scope: SkillScope; readonly name: string } | { readonly proposal: string };
+export type SkillChange =
+  | {
+      readonly kind: "save";
+      readonly scope: SkillScope;
+      readonly skill: SkillSummary & {
+        readonly instructions: string;
+        /** Omitted to keep the files the skill has. */
+        readonly files?: Record<string, string>;
+      };
+      /** Refuse instead of replacing a skill that has this name. */
+      readonly create?: boolean;
+    }
+  | { readonly kind: "delete" | "add"; readonly scope: SkillScope; readonly name: string }
+  | { readonly kind: "approve" | "reject"; readonly id: string };
+
 /** ConnectionsApi RPCs over the CARL_AGENT service binding. */
 export interface ConnectionsBinding {
   list(caller: Caller): Promise<{
@@ -165,6 +199,28 @@ export interface ConnectionsBinding {
   ): Promise<Notice & { readonly keySaved?: true }>;
   learnedFacts(request: Caller & { readonly query: string }): Promise<LearnedFacts | undefined>;
   forgetLearnedFact(request: Caller & { readonly id: number }): Promise<Notice>;
+  /** Workspace skills, the caller's own, and the proposals the caller can act on. */
+  skills(caller: Caller): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly workspace: readonly SavedSkill[];
+        readonly personal: readonly SavedSkill[];
+        readonly proposals: readonly ProposedSkill[];
+        readonly starters: readonly SkillSummary[];
+      }
+  >;
+  skill(request: Caller & { readonly target: SkillTarget }): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly skill?:
+          | (SavedSkill & SkillText & { readonly scope: SkillScope })
+          | (ProposedSkill & SkillText & { readonly replaces: boolean })
+          | undefined;
+      }
+  >;
+  changeSkill(request: Caller & { readonly change: SkillChange }): Promise<Notice>;
   schedules(
     caller: Caller,
   ): Promise<

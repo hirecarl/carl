@@ -1,6 +1,7 @@
 import { memberId } from "./ids.js";
 import { mcpPreset } from "./mcp/presets.js";
 import { microUsd } from "./money.js";
+import { skillName } from "./skills/skill.js";
 import { z } from "zod";
 
 export const auditFilter = z.enum(["all", "approvals", "settings", "spend"]);
@@ -28,6 +29,10 @@ export const auditApproval = z.object({
   decision: z.enum(["approve", "reject"]),
   tool: toolName,
   channelId: identifier,
+  /** The connection that acted. Absent for Carl's own tools and in older entries. */
+  connection: connection.optional(),
+  /** How many calls one decision covered, when more than one. */
+  count: z.int().min(2).optional(),
 });
 
 export const auditSetting = z.discriminatedUnion("kind", [
@@ -87,6 +92,11 @@ export const auditSetting = z.discriminatedUnion("kind", [
       "webhook_removed",
     ]),
     id: z.string().regex(/^[a-z2-7]{6}$/),
+  }),
+  z.object({
+    kind: z.literal("skill"),
+    action: z.enum(["added", "changed", "deleted", "proposed", "approved", "rejected"]),
+    name: skillName,
   }),
   z.object({ kind: z.literal("learning_channels"), count: z.int().nonnegative() }),
   z.object({ kind: z.literal("fact_forgotten"), id: z.int().positive() }),

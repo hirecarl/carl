@@ -31,6 +31,11 @@ export const commandUsage = {
   memory: "memory",
   editMemory: "memory edit <ID> <fact>",
   deleteMemory: "memory delete <ID>",
+  skills: "skills",
+  showSkill: "skill <name>",
+  runSkill: "skill run <name> [request]",
+  deleteSkill: "skill delete <name>",
+  addSkill: "skill add <name>",
 };
 
 /** Carl's own commands as model tools. */
@@ -47,8 +52,9 @@ export const carlToolName = z.enum([
   "remember",
   "list_memory",
   "change_memory",
+  "change_skill",
 ]);
 export type CarlToolName = z.output<typeof carlToolName>;
 
 export const commandInstruction =
-  "Carl has no slash commands. Use your tools for connections, schedules and memory, and never give third-party setup steps for them.";
+  "Carl has no slash commands. Use your tools for connections, schedules, memory and skills, and never give third-party setup steps for them.";

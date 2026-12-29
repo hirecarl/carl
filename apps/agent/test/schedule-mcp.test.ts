@@ -390,6 +390,7 @@ async function observeModel(job: ScheduleJob) {
         "run_python",
         "search_tools",
         "update_schedule_notes",
+        "use_skill",
       ]);
       const results = prompt.filter(({ role }) => role === "tool").length;
       if (results === 2) expect(JSON.stringify(prompt)).toContain(issue);
