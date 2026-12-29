@@ -3,7 +3,7 @@ import type { ModelSpec, PriceQuote } from "@carl/core";
 import { actualModelCost, maxModelCost, sandboxMaxCost } from "./cost.js";
 import type { ModelPrice, TokenRates } from "./cost.js";
 
-export const PRICE_TABLE_VERSION = "2026-12-28.1";
+export const PRICE_TABLE_VERSION = "2026-12-29.1";
 export const DEFAULT_MODEL_ID = "claude-sonnet-5-5";
 
 function rates(

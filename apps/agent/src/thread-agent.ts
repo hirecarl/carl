@@ -54,6 +54,7 @@ import {
 import type { ApprovalJob, MessageJob, ScheduleJob } from "./job.js";
 import { knowledgeCommand } from "./knowledge-commands.js";
 import { commandHelp, parseMcpCommand, slackToolName } from "./mcp/commands.js";
+import { ThreadMedia, mediaRetentionMs } from "./media/store.js";
 import { mcpSetupRequired } from "./mcp/workspace.js";
 import type { McpSelection, Selection } from "./mcp/workspace.js";
 import { memoryCommand } from "./memory-commands.js";
@@ -194,6 +195,16 @@ export class ThreadAgent extends Agent<Env> {
    * hour; a task waiting on an approval keeps them until it ends or the approval expires.
    */
   private readonly results = new TaskResults(this.sql.bind(this), this.approvals.waitingTasks());
+
+  /** Generated files of this thread, and the record that stops a retry paying twice. */
+  private readonly media = new ThreadMedia(this.ctx.storage.sql, async () => {
+    await this.schedule(new Date(Date.now() + mediaRetentionMs + 60_000), "expireMedia");
+  });
+
+  /** Retention has passed for a file saved a week ago. */
+  expireMedia() {
+    this.media.expire();
+  }
 
   run(rawJob: MessageJob): Promise<void> {
     const { message: inbound, eventId } = messageJob.parse(rawJob);
@@ -1124,6 +1135,7 @@ export class ThreadAgent extends Agent<Env> {
       ...wiring.deps,
       ...(approvals ? { approvals } : {}),
       ...(analysis ? { analysis } : {}),
+      media: { ...wiring.media, store: this.media },
     };
   }
 

@@ -75,6 +75,22 @@ For local development, put the key and model settings in `apps/agent/.dev.vars` 
 
 Claude Fable 5.2 and Claude Opus 5.6 are available on your own Anthropic or Amazon Bedrock account, not on hosted credits. They require 30-day prompt retention unless your account is approved for zero data retention. [Anthropic's retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
 
+## Images and audio
+
+Ask Carl to draw something, then ask for a change in the same thread ("make the background blue"). Ask him to read a text aloud to get an MP3. Carl attaches the file in the thread.
+
+| Key                                   | Images                   | Spoken audio                |
+| ------------------------------------- | ------------------------ | --------------------------- |
+| `GOOGLE_GENERATIVE_AI_API_KEY`        | `gemini-nano-banana-2.1` | `gemini-3.8-flash-lite-tts` |
+| `OPENAI_API_KEY`                      | `gpt-image-2.6-flare`    | none                        |
+| Anthropic, Bedrock or OpenRouter only | none                     | none                        |
+
+Set the key as a Worker secret, or save it in App Home. With both, images go to OpenAI if the chat model is OpenAI's, else to Google. Without a suitable key, Carl says the feature is off. No Slack scope or reinstall is needed.
+
+The provider bills each call to your account, and Carl counts it toward the spend limits: about $0.03 to $0.05 an image and $0.02 a minute of speech at [Google](https://ai.google.dev/gemini-api/docs/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing) list prices on 2026-12-29. One reply can make up to three images and two audio files, within 4 MiB in total.
+
+Carl keeps the images he made in a thread for 7 days (at most 10) so you can ask for changes. He can't edit images that people attach. Speech uses the provider's standard voices and is labeled as AI-generated. More in [ADR 0053](../../docs/adr/0053-images-speech-and-transcription.md).
+
 ## Upgrade Carl
 
 1. Check the [agent changelog](CHANGELOG.md) and the changelogs for [core](../../packages/core/CHANGELOG.md), [Slack](../../packages/slack/CHANGELOG.md), and [GitHub](../../packages/github/CHANGELOG.md). Changes on `main` since the last release are in [`.changeset`](../../.changeset). Note the Worker version currently active under **Deployments** in Cloudflare in case you need to roll back.

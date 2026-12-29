@@ -18,6 +18,7 @@ import type {
 import { truncateUtf8 } from "../mcp/contracts.js";
 import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
+import { taskMedia } from "./media-tools.js";
 import { carlTools, carlToolsEstimate } from "./carl-tools.js";
 import {
   Attachments,
@@ -257,6 +258,15 @@ export async function runMcpTask(
     ...(results ? { readResult: fullResult } : {}),
   });
 
+  const media = taskMedia(deps, {
+    task,
+    attachments,
+    deadline,
+    signal,
+    gate,
+    isPrivate: () => privateReply,
+  });
+
   const skills = await taskSkills(task, deps);
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
@@ -269,6 +279,7 @@ export async function runMcpTask(
     ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
+    ...media.tools,
   };
   const toolEstimate = [
     connectionToolsEstimate(Boolean(results)),
@@ -277,6 +288,7 @@ export async function runMcpTask(
     task.schedule ? scheduleToolsEstimate : "",
     fileToolEstimate,
     analysis.estimate,
+    media.estimate,
   ]
     .filter(Boolean)
     .join("\n");
@@ -299,7 +311,7 @@ export async function runMcpTask(
     // Prior thread replies can quote outside content without provenance.
     if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
-    messages.push(...skills.messages);
+    messages.push(...skills.messages, ...(await withAbort(signal, () => media.messages())));
     // In the user turn, not the system prompt, so the prefix is the same for every task.
     if (task.hint?.length && !task.resume)
       messages.push({
@@ -312,6 +324,7 @@ export async function runMcpTask(
           instructions,
           summaryInstruction,
           ...analysis.instructions,
+          ...media.instructions,
           ...(task.commands ? [commandInstruction] : []),
           ...(skills.instructions ? [skills.instructions] : []),
           connectionList(catalog),
@@ -338,6 +351,7 @@ export async function runMcpTask(
         },
         complete: ({ toolCalls, text, finishReason }) => {
           analysis.throwIfStopped();
+          media.throwIfStopped();
           // The step that asked is already settled; the task waits without a reservation.
           if (gate.pending) return "";
           if (atCallLimit) return limit;
