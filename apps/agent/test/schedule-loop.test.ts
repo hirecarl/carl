@@ -3705,7 +3705,7 @@ it("refuses guests and unverifiable destinations and saves no offer when Slack r
   await send(admin);
   await clickOffer(f, offerKey(), admin);
   expect((await f.list())[0]?.creator).toBe(admin);
-  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledTimes(3);
   expect(slackCalls.some(({ method }) => method === "conversations.members")).toBe(false);
 });
 
@@ -3876,6 +3876,28 @@ it("refuses unverifiable destinations and tells admins how to recover", async ()
   expect(latestPost()).toContain("Recreate or delete the schedule.");
 });
 
+it("closes a handover offer if the recipient loses channel access before delivery", async () => {
+  const f = await fixture("handover-access-changed");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  network.use(
+    http.post("https://slack.com/api/conversations.open", () => {
+      recipientInChannel = false;
+      return HttpResponse.json({ ok: true, channel: { id: "D_PRIVATE" } });
+    }),
+  );
+
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+
+  expect(latestPost()).toContain("couldn't verify that the recipient can access");
+  expect(slackPosts().some((body) => body.has("blocks"))).toBe(false);
+  expect(
+    await runInDurableObject(
+      f.workspace,
+      (agent) => agent.sql`SELECT closed FROM schedule_offers WHERE schedule_id = ${saved.id}`,
+    ),
+  ).toEqual([{ closed: 1 }]);
+});
+
 it("stores the offer before delivery and allows a reply during the DM request", async () => {
   const f = await fixture("handover-fast-click");
   const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
@@ -3899,7 +3921,9 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       canManage: () => Promise.resolve(false),
       validateRecipient: () => Promise.resolve(undefined),
       sendDm: () => Promise.resolve(),
-      sendOffer: async (_schedule, target, offerId) => {
+      sendOffer: async (_schedule, target, offerId, beforePost) => {
+        const failure = await beforePost();
+        if (failure) return failure;
         await schedules.decideHandover({
           ...scope,
           memberId: target,
