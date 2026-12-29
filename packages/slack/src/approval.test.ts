@@ -340,3 +340,41 @@ describe("approval previews", () => {
     }
   });
 });
+
+describe("grouped email approval", () => {
+  const call = {
+    kind: "mcp",
+    toolCallId: "1",
+    connectionId: "c_aaaaaaaa",
+    preset: "gmail",
+    connectionName: "gmail",
+    tool: "send_message",
+    args: { to: ["a@example.com"], subject: "Launch", body: "Hi <!channel>\u202e" },
+    copies: [
+      {
+        toolCallId: "2",
+        args: { to: ["b@example.com, c@example.com"], subject: "Launch", body: "y".repeat(5_000) },
+      },
+    ],
+  } as const satisfies PendingCall;
+
+  it("lists every recipient and holds each email in full, as plain text", () => {
+    const { blocks } = approvalMessage({ call, requester, value });
+    const containers = blocks.filter(({ type }) => type === "container");
+    expect(containers).toHaveLength(2);
+    const json = JSON.stringify(blocks);
+    expect(json).toContain("2 separate emails");
+    expect(json).toContain("a@example.com");
+    expect(json).toContain('[\\"b@example.com, c@example.com\\"]');
+    expect(json).toContain("Hi <!channel>[U+202E]");
+    expect(json.match(/y/g)?.length).toBeGreaterThanOrEqual(5_000);
+    expect(json).not.toContain('"mrkdwn","text":"Hi');
+    const decided = decidedMessage({ call, requester, value }, { kind: "approved", by: requester });
+    expect(JSON.stringify(decided.blocks)).toContain("b@example.com");
+  });
+
+  it("refuses a group it can't show in full", () => {
+    const bad = { ...call, copies: [{ toolCallId: "2", args: { draftId: "d" } }] };
+    expect(() => approvalMessage({ call: bad, requester, value })).toThrow(ValidationError);
+  });
+});

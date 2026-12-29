@@ -29,7 +29,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
           ? "a direct message"
           : `channel ${detail.channelId}`;
       const on = detail.connection ? ` on ${approvalConnection(detail.connection)}` : "";
-      return `${who} ${action} ${detail.tool ?? "a tool call"}${on} in ${where}.`;
+      const times = detail.count ? ` (${String(detail.count)} calls)` : "";
+      return `${who} ${action} ${detail.tool ?? "a tool call"}${times}${on} in ${where}.`;
     }
     case "model":
       return `${who} set the default model to ${modelName(detail.model)}.`;

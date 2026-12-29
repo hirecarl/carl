@@ -61,6 +61,8 @@ export {
   pendingCall,
   suspendedTask,
 } from "./agent/approval.js";
+export { approvedCalls, groupableEmail, maxEmailCopies } from "./agent/email-group.js";
+export type { EmailArguments } from "./agent/email-group.js";
 export type {
   ApprovalRequester,
   PendingCall,

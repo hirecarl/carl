@@ -3,6 +3,7 @@ import {
   UpstreamError,
   ValidationError,
   auditPermalink,
+  approvedCalls,
   auditToolName,
   describePendingCall,
   modelOptionValue,
@@ -34,7 +35,8 @@ import { receiptText } from "@carl/slack";
 import { Agent, getAgentByName } from "agents";
 import { SerialJobExecutor } from "ai";
 import { z } from "zod";
-import { rejectedResult, runApprovedCall } from "./approvals/run-call.js";
+import { rejectedDecision, runApprovedCall } from "./approvals/run-call.js";
+import type { Decision } from "./approvals/run-call.js";
 import { staleClickText } from "./approvals/stale-click.js";
 import { ApprovalStore } from "./approvals/store.js";
 import type { ApprovalRow } from "./approvals/store.js";
@@ -759,6 +761,8 @@ export class ThreadAgent extends Agent<Env> {
               decision: approve ? "approve" : "reject",
               channelId: row.thread.channelId,
               tool: auditToolName(row.call.tool),
+              ...(row.call.kind === "mcp" &&
+                row.call.copies && { count: approvedCalls(row.call).length }),
             },
           });
         },
@@ -801,14 +805,19 @@ export class ThreadAgent extends Agent<Env> {
     try {
       return await runApprovedCall(row, state, wiring, this.results);
     } catch (error) {
-      await this.postApprovalFailedNote(row, wiring);
+      await this.postApprovalNote(row, wiring, approvedCallFailed);
       agentLogger().error("approval.call.threw", { approvalId: row.id, code: errorCode(error) });
     }
   }
 
-  private async postApprovalFailedNote(row: ApprovalRow, { chat }: ThreadWiring) {
+  private async postApprovalNote(
+    row: ApprovalRow,
+    { chat }: ThreadWiring,
+    text: string,
+    ref: ThreadRef = row.thread,
+  ) {
     try {
-      await chat.postMessage(row.thread, approvedCallFailed);
+      await chat.postMessage(ref, text);
     } catch (error) {
       agentLogger().warn("approval.failure_note.failed", {
         approvalId: row.id,
@@ -850,7 +859,8 @@ export class ThreadAgent extends Agent<Env> {
 
   private async grantAlwaysAllow(row: ApprovalRow, job: ApprovalJob, wiring: ThreadWiring) {
     const call = row.call;
-    if (call.kind !== "mcp") {
+    // A grant is checked against one call's arguments, so a grouped card never saves one.
+    if (call.kind !== "mcp" || call.copies) {
       await wiring.chat.postEphemeral(
         cardRef(row),
         job.memberId,
@@ -953,8 +963,11 @@ export class ThreadAgent extends Agent<Env> {
         if (await this.stopUnavailableApproval(row, state, wiring)) return { outcome: "failed" };
         const decision = approve
           ? await this.approvedCall(row, state, wiring)
-          : { result: rejectedResult, untrusted: false };
+          : rejectedDecision(row.call);
         if (!decision) return { outcome: "failed" };
+        // The note names recipients, so it goes wherever the approval message went.
+        if (decision.notice)
+          await this.postApprovalNote(row, wiring, decision.notice, cardRef(row));
         const resumed = {
           ...state,
           readUntrusted: state.readUntrusted || decision.untrusted,
@@ -963,7 +976,7 @@ export class ThreadAgent extends Agent<Env> {
         };
         return this.whileRunning((signal) => {
           running = signal;
-          return this.continueTask(row, resumed, decision.result, wiring, signal);
+          return this.continueTask(row, resumed, decision, wiring, signal);
         });
       },
     );
@@ -1028,7 +1041,7 @@ export class ThreadAgent extends Agent<Env> {
       });
     } catch (error) {
       agentLogger().error("approval.check.threw", { approvalId: row.id, code: errorCode(error) });
-      await this.postApprovalFailedNote(row, wiring);
+      await this.postApprovalNote(row, wiring, approvedCallFailed);
     }
     return true;
   }
@@ -1036,7 +1049,7 @@ export class ThreadAgent extends Agent<Env> {
   private continueTask(
     row: ApprovalRow,
     state: SuspendedTask,
-    result: string,
+    { result, copyResults }: Decision,
     wiring: ThreadWiring,
     signal: AbortSignal,
   ): Promise<TaskOutcome> {
@@ -1057,7 +1070,7 @@ export class ThreadAgent extends Agent<Env> {
       memberId: row.requester,
       model: modelOverride ?? wiring.model,
       maxOutputTokens: wiring.maxOutputTokens,
-      resume: { state, result },
+      resume: { state, result, copyResults },
       capturePublicReply: scheduleId !== null,
       ...(trigger ? { trigger, commands: carlCommands(trigger, wiring) } : {}),
       ...(schedule && { schedule }),
@@ -1127,6 +1140,7 @@ export class ThreadAgent extends Agent<Env> {
       requester: task.memberId,
       value: JSON.stringify({ thread: this.name, id }),
       ...(call.kind === "mcp" &&
+        !call.copies &&
         (await wiring
           .workspace()
           .then((workspace) =>

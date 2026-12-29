@@ -170,7 +170,10 @@ export async function startingMessages(
   deps: Pick<TaskDependencies, "chat" | "recall">,
   gate: ToolGate,
 ): Promise<ModelMessage[]> {
-  if (task.resume) return resumedMessages(task.resume.state, task.resume.result);
+  if (task.resume) {
+    const { state, result, copyResults } = task.resume;
+    return resumedMessages(state, result, copyResults);
+  }
   const { messages, untrusted } = await conversationMessages(task, deps);
   if (untrusted) gate.markUntrusted();
   return messages;

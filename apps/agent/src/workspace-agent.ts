@@ -1033,7 +1033,10 @@ export class WorkspaceAgent extends Agent<Env> {
     const { workspaceId, orgId, connectionId, detail, ...event } = approvalAudit.parse(raw);
     this.settingsFor(workspaceId);
     const connection = connectionId && this.integrations?.auditConnectionFor(connectionId, orgId);
-    this.audit.record(orgId, { ...event, detail: { ...detail, ...(connection && { connection }) } });
+    this.audit.record(orgId, {
+      ...event,
+      detail: { ...detail, ...(connection && { connection }) },
+    });
   }
 
   async dashboardAudit(raw: z.input<typeof auditRequest>): Promise<AuditRow[] | undefined> {

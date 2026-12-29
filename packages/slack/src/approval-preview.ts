@@ -84,7 +84,7 @@ function ambiguousList(value: string[] | undefined) {
   return value?.some((item) => /[,;<>\r\n\u2028\u2029]/u.test(item)) ?? false;
 }
 
-function listText(value: string[] | undefined) {
+export function listText(value: string[] | undefined) {
   return ambiguousList(value) ? JSON.stringify(value) : value?.join(", ");
 }
 
