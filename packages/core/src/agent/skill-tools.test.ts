@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createLogger, memberId, taskId, workspaceId } from "../index.js";
 import { skillToolsEstimate, taskSkills } from "./skill-tools.js";
-import type { SkillSource } from "./skill-tools.js";
+import type { SkillSource } from "../skills/skill-source.js";
 import type { TaskInput } from "./task.js";
 
 const member = memberId.parse("U_MEMBER");

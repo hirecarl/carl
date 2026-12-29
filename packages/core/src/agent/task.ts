@@ -3,10 +3,10 @@ import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
 import type { InboundMessage } from "../inbound.js";
 import type { ModelKeyProvider, ModelSpec } from "../model.js";
+import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
 import type { CarlCommands } from "./carl-tools.js";
-import type { SkillSource } from "./skill-tools.js";
 import type { StoppedBilling } from "./stopped-spend.js";
 
 export interface TaskInput {

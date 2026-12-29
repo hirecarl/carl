@@ -79,7 +79,7 @@ export type { CarlToolName } from "./commands.js";
 export * from "./skills/skill.js";
 export { parseSkillFile } from "./skills/skill-file.js";
 export { parseSkillCommand } from "./skills/skill-command.js";
-export type { SkillList, SkillSource, SkillText } from "./agent/skill-tools.js";
+export type { SkillList, SkillSource, SkillText } from "./skills/skill-source.js";
 export { Attachments, deliverFiles, fileTools } from "./agent/file-tools.js";
 export { buildCsv, safeFilename, safeName } from "./files/csv.js";
 export { isProviderBusy, providerRetryAfterMs } from "./agent/provider-busy.js";

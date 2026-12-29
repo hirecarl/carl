@@ -5,33 +5,11 @@ import type { MemberId } from "../ids.js";
 import type { Logger } from "../log.js";
 import { parseSkillCommand } from "../skills/skill-command.js";
 import { skillLimits, skillLine } from "../skills/skill.js";
-import type { SkillScope, SkillSummary } from "../skills/skill.js";
+import type { SkillSource } from "../skills/skill-source.js";
+import type { SkillSummary } from "../skills/skill.js";
 import type { TaskDependencies, TaskInput } from "./task.js";
 import { upstreamFields } from "./task-helpers.js";
 import { toolsEstimate } from "./tool-estimate.js";
-
-export interface SkillList {
-  readonly workspace: readonly SkillSummary[];
-  readonly personal: readonly SkillSummary[];
-}
-
-/** One skill file's text and the names of the skill's other files. */
-export interface SkillText {
-  readonly text: string;
-  readonly files: readonly string[];
-}
-
-/** Skills for one task (ADR 0047). `member` is the task's member, so personal skills are theirs. */
-export interface SkillSource {
-  list(member: MemberId): Promise<SkillList>;
-  /** A skill's instructions, or one of its files. Undefined when there is none by that name. */
-  load(request: {
-    readonly member: MemberId;
-    readonly scope: SkillScope;
-    readonly name: string;
-    readonly file?: string | undefined;
-  }): Promise<SkillText | undefined>;
-}
 
 const inputs = {
   use_skill: z.object({
