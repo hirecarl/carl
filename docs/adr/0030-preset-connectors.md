@@ -120,7 +120,7 @@ A preset is added only where the vendor documents its own remote server and Carl
 
 An Auto list is empty where the vendor publishes no tool names or doesn't say which only read. Sign-ins to personal, banking, payment, payroll and site-builder accounts are private to the member who connects them. Loom's tools are part of the Atlassian server, so the Atlassian preset covers them.
 
-Two fixes come with this. A preset whose name a connection added by URL already holds now connects as `<name> 2`, because a preset takes no `as` name. A domain alias such as `make.com` matches the domain and its subdomains, not a longer or look-alike host.
+App Home now lists presets by key only, because Slack limits that text to 3,000 characters, and it tells a preset from a connection added by URL that has the same name.
 
 With this many presets, listing every key in the `connect` help line and the model’s `connect` tool definition would cost more than all the other tool definitions together. Both now name only examples; an unknown target is answered with the full list.
 

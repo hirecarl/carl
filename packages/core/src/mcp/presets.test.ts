@@ -247,25 +247,6 @@ describe("MCP presets", () => {
     }
   });
 
-  it("matches a domain alias as a host or subdomain, never inside a longer host", () => {
-    const connections = [{ name: "Make", preset: mcpPreset.enum["make-com"] }];
-    for (const request of [
-      "open <https://eu1.make.com/scenarios|eu1.make.com/scenarios>",
-      "check www.make.com.",
-      "use make.com",
-    ])
-      expect(selectConnections(request, connections)).toEqual(connections);
-    for (const request of [
-      "see how-to-make.com",
-      "read make.com.example.org",
-      "visit make.com-deals.example",
-      "go to remake.com",
-    ]) {
-      expect(couldSelectMcpConnection(request)).toBe(false);
-      expect(selectConnections(request, connections)).toEqual([]);
-    }
-  });
-
   it.each([
     "a shortcut",
     "lumps of clay",
@@ -286,6 +267,42 @@ describe("MCP presets", () => {
       "google-docs",
     ] as const)
       expect(mcpPresets[preset].private).toBe(true);
+  });
+
+  it.each([
+    ["make.com", true],
+    ["www.make.com", true],
+    ["https://eu1.make.com/x", true],
+    ["<https://eu1.MAKE.COM/x|Open the scenario>", true],
+    ["make.com.", true],
+    ["https://make.com:8443/x", true],
+    ["notmake.com", false],
+    ["my-make.com", false],
+    ["www.my-make.com", false],
+    ["make.com.au", false],
+    ["make.com-foo.net", false],
+    ["make.community", false],
+  ])("matches %s as a Make hostname (%s)", (host, matches) => {
+    const connections = [{ name: "Make", preset: mcpPreset.enum["make-com"] }];
+    const request = `Check scenarios on ${host}`;
+    expect(selectConnections(request, connections)).toEqual(matches ? connections : []);
+    expect(couldSelectMcpConnection(request)).toBe(matches);
+  });
+
+  it.each([
+    ["plain-support", "plain.com"],
+    ["apollo-io", "apollo.io"],
+    ["hex-tech", "hex.tech"],
+    ["coda-docs", "coda.io"],
+    ["incident-io", "incident.io"],
+  ] as const)("matches %s on its domain and subdomains", (preset, domain) => {
+    const connections = [{ name: preset, preset }];
+    const matches = `Check https://app.${domain}/recent`;
+    const other = `Check https://app.${domain}.example/recent`;
+    expect(selectConnections(matches, connections)).toEqual(connections);
+    expect(couldSelectMcpConnection(matches)).toBe(true);
+    expect(selectConnections(other, connections)).toEqual([]);
+    expect(couldSelectMcpConnection(other)).toBe(false);
   });
 
   it("uses private connections for Apollo, Superhuman Docs and Hex", () => {

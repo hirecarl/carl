@@ -5,6 +5,7 @@ import { slackBotWorkspace } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
 import { z } from "zod";
+import { recordHostedGitHubDelivery } from "./github-delivery-status.js";
 import { githubDeliveryId, readGitHubEvent } from "./github-events.js";
 import { readBody } from "./request-body.js";
 import type { ScheduleGitHubCall } from "./schedule-records.js";
@@ -122,7 +123,6 @@ githubWebhooks.post("/github/webhook", async (context) => {
     return context.body(null, 204);
   }
   if (type !== "issues" && type !== "pull_request") return context.body(null, 204);
-  if (!hosted) recordSelfHosted("event");
   let payload: unknown;
   try {
     payload = JSON.parse(decoder.decode(body));
@@ -135,10 +135,10 @@ githubWebhooks.post("/github/webhook", async (context) => {
       record(() => {
         const db = context.env.DB;
         if (!db) throw new ConfigError(["DB"]);
-        return new D1GitHubInstallations(db).recordEvent(envelope.data.installation.id, receivedAt);
+        return recordHostedGitHubDelivery(db, envelope.data.installation.id, receivedAt);
       });
     }
-  }
+  } else recordSelfHosted("event");
   const delivery = readGitHubEvent(type, payload);
   if (!delivery) return context.body(null, 204);
   const deliveryId = githubDeliveryId.safeParse(context.req.header("X-GitHub-Delivery"));

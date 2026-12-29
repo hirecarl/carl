@@ -3,6 +3,8 @@ import type { OrgId } from "@carl/core";
 import { createDb, githubInstallations, slackInstallations } from "@carl/db";
 import { and, eq, isNull, lte, or } from "drizzle-orm";
 
+export const githubDeliveryIntervalMs = 5 * 60_000;
+
 export class GitHubInstallationConflictError extends CarlError<"installation_conflict"> {
   constructor() {
     super("installation_conflict", "GitHub installation is already linked to another organization");
@@ -36,18 +38,19 @@ export class D1GitHubInstallations {
     throw new GitHubInstallationConflictError();
   }
 
-  async recordEvent(installationId: number, receivedAt: number): Promise<void> {
+  async recordEvent(installationId: number, receivedAt: number): Promise<boolean> {
     const { lastEventAt } = githubInstallations;
-    await this.db
+    const result = await this.db
       .update(githubInstallations)
       .set({ lastEventAt: receivedAt })
       .where(
         and(
           eq(githubInstallations.installationId, installationId),
-          or(isNull(lastEventAt), lte(lastEventAt, receivedAt - 5 * 60_000)),
+          or(isNull(lastEventAt), lte(lastEventAt, receivedAt - githubDeliveryIntervalMs)),
         ),
       )
       .run();
+    return result.meta.changes > 0;
   }
 
   listForOrg(org: OrgId) {
