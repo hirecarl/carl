@@ -26,8 +26,8 @@ export const fileToolEstimate = JSON.stringify({
 });
 
 const mib = 1024 * 1024;
-/** Slack uploads are capped at 1 MiB per file in `@carl/slack`. */
-const attachmentLimits = { files: 5, fileBytes: mib, totalBytes: 4 * mib };
+/** `@carl/slack` caps each upload at the same size. Office files and PDFs often pass 1 MiB. */
+const attachmentLimits = { files: 5, fileBytes: 4 * mib, totalBytes: 4 * mib };
 
 /** The files one reply attaches, from any tool, within one set of limits. */
 export class Attachments {
@@ -44,7 +44,7 @@ export class Attachments {
     if (this.pending.length >= attachmentLimits.files)
       return `Carl can attach up to ${String(attachmentLimits.files)} files per reply.`;
     if (!size) return `${file.filename} is empty.`;
-    if (size > attachmentLimits.fileBytes) return `${file.filename} is larger than 1 MiB.`;
+    if (size > attachmentLimits.fileBytes) return `${file.filename} is larger than 4 MiB.`;
     if (this.bytes + size > attachmentLimits.totalBytes)
       return "Carl can attach up to 4 MiB of files per reply.";
     this.pending.push(file);
