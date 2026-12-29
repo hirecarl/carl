@@ -2729,7 +2729,7 @@ it.skipIf(env.DB)(
       runInDurableObject(f.workspace, (_agent, state) => readGitHubDelivery(state.storage));
     expect(await postGitHub({ type: "ping", signature: null })).toBe(401);
     expect(await status()).toEqual({ lastEventAt: null, verified: false });
-    expect(await postGitHub({ type: "ping" })).toBe(204);
+    expect(await postGitHub({ type: "ping", body: "unparsed ping" })).toBe(204);
     expect(await status()).toEqual({ lastEventAt: null, verified: true });
     const payload = { ...openedIssue, action: "closed" };
     expect(await postGitHub({ payload })).toBe(204);
@@ -2738,6 +2738,18 @@ it.skipIf(env.DB)(
     expect(await postGitHub({ payload })).toBe(204);
     expect(await status()).toEqual(recorded);
     expect(f.queue.send).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(env.DB).each(["issues", "pull_request"])(
+  "rejects malformed self-hosted %s JSON without recording delivery status",
+  async (type) => {
+    const f = await githubFixture(`github-malformed-${type}`, githubInstallation);
+    expect(await postGitHub({ type, body: "{" })).toBe(400);
+    const status = await runInDurableObject(f.workspace, (_agent, state) =>
+      readGitHubDelivery(state.storage),
+    );
+    expect(status.lastEventAt).toBeNull();
   },
 );
 
@@ -2804,8 +2816,10 @@ it.skipIf(!env.DB)(
     const f = await githubFixture("github-status-pending", installation.id);
     await saveGitHubSchedule(f, "on github issue opened in acme/api: summarize");
     let releaseRecording: (() => void) | undefined;
-    const recording = new Promise<void>((resolve) => {
-      releaseRecording = resolve;
+    const recording = new Promise<boolean>((resolve) => {
+      releaseRecording = () => {
+        resolve(false);
+      };
     });
     const write = vi
       .spyOn(D1GitHubInstallations.prototype, "recordEvent")
@@ -2858,6 +2872,67 @@ it.skipIf(!env.DB)(
   },
 );
 
+it.skipIf(!env.DB)(
+  "skips recent hosted delivery writes until the boundary after relink",
+  async () => {
+    const db = env.DB;
+    if (!db) throw new Error("Expected D1");
+    const installationId = githubInstallation + 17;
+    const f = await githubFixture("github-status-relink", installationId);
+    if (!f.org) throw new Error("Expected hosted organization");
+    const org = f.org;
+    const store = new D1GitHubInstallations(db);
+    const status = async () => (await store.listForOrg(org))[0]?.lastEventAt;
+    const payload = { action: "closed", installation: { id: installationId } };
+    const first = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(first);
+    const write = vi.spyOn(D1GitHubInstallations.prototype, "recordEvent");
+
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(await status()).toBe(first);
+    clock.mockReturnValue(first + 1);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledOnce();
+    await store.remove(installationId, org);
+    await store.link({
+      installationId,
+      orgId: org,
+      accountLogin: "acme",
+      accountType: "Organization",
+      linkedBy: creator,
+      linkedAt: Date.now(),
+    });
+    clock.mockReturnValue(first + 299_999);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledOnce();
+    expect(await status()).toBeNull();
+
+    clock.mockReturnValue(first + 300_000);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(await status()).toBe(first + 300_000);
+  },
+);
+
+it.skipIf(!env.DB)(
+  "records the first hosted delivery after an unknown installation links",
+  async () => {
+    const db = env.DB;
+    if (!db) throw new Error("Expected D1");
+    const installationId = githubInstallation + 18;
+    const payload = { action: "closed", installation: { id: installationId } };
+    const write = vi.spyOn(D1GitHubInstallations.prototype, "recordEvent");
+    expect(await postGitHub({ payload })).toBe(204);
+    const f = await githubFixture("github-status-new-link", installationId);
+    if (!f.org) throw new Error("Expected hosted organization");
+    expect(await postGitHub({ payload })).toBe(204);
+    const store = new D1GitHubInstallations(db);
+    expect((await store.listForOrg(f.org))[0]?.lastEventAt).toEqual(expect.any(Number));
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+  },
+);
+
 it.skipIf(!env.DB)("dispatches when hosted delivery status recording fails", async () => {
   const installation = { id: githubInstallation + 15 };
   const f = await githubFixture("github-status-failure", installation.id);
@@ -2869,6 +2944,12 @@ it.skipIf(!env.DB)("dispatches when hosted delivery status recording fails", asy
     expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
     expect(write).toHaveBeenCalledOnce();
     expect(f.queue.send).toHaveBeenCalledOnce();
+    expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.queue.send).toHaveBeenCalledTimes(2);
+    expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.queue.send).toHaveBeenCalledTimes(3);
   } finally {
     write.mockRestore();
   }
