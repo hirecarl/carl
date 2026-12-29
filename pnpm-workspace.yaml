@@ -4,8 +4,8 @@ packages:
 overrides:
   # Keep one Drizzle instance for D1. This workspace does not use its Kysely bridge.
   "drizzle-orm@0.45.4>kysely": "-"
-  # One copy of the AI SDK's shared packages. Duplicates push the agent's test workers over
-  # their size limit, and they crash. Remove when `ai` and every provider agree on a version.
+  # One copy of the AI SDK's shared packages, so the agent's bundle carries no duplicates.
+  # Remove when `ai` and every provider agree on a version.
   "@ai-sdk/provider": "4.0.43"
   "@ai-sdk/provider-utils": "5.0.99"
 allowBuilds:
