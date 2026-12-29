@@ -75,6 +75,40 @@ For local development, put the key and model settings in `apps/agent/.dev.vars` 
 
 Claude Fable 5.2 and Claude Opus 5.6 are available on your own Anthropic or Amazon Bedrock account, not on hosted credits. They require 30-day prompt retention unless your account is approved for zero data retention. [Anthropic's retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
 
+## Upgrade Carl
+
+1. Check the [agent changelog](CHANGELOG.md) and the changelogs for [core](../../packages/core/CHANGELOG.md), [Slack](../../packages/slack/CHANGELOG.md), and [GitHub](../../packages/github/CHANGELOG.md). Changes on `main` since the last release are in [`.changeset`](../../.changeset). Note the Worker version currently active under **Deployments** in Cloudflare in case you need to roll back.
+
+2. Get the new code from the repository root.
+
+   - If you cloned Carl for CLI deploys, run `git pull --ff-only origin main` from your local `main` branch. If your commits and upstream have diverged, run `git merge FETCH_HEAD` and resolve any conflicts before deploying.
+   - If you used the Deploy to Cloudflare button, use the copy Cloudflare created in your GitHub or GitLab account. Start from a clean checkout of the branch Workers Builds deploys. Run these commands to copy upstream's tracked files onto a new branch, even if the two repositories have no shared history.
+
+     ```sh
+     git switch -c upgrade-carl
+     git fetch https://github.com/hirecarl/carl.git main
+     git restore --source=FETCH_HEAD --staged --worktree -- .
+     ```
+
+   Review `git diff HEAD` before deploying or committing. The snapshot can replace or remove tracked custom files. Carry forward your changes, including the existing Worker `name` and queue names in root `wrangler.jsonc`, and keep the incoming `migrations` entries. If you use the sandbox, match `env.sandbox.queues` in `apps/agent/wrangler.jsonc` to the root `queues` block.
+
+   Secrets already set on that Worker survive a normal deploy. Wrangler uses `vars` from the deploy config and overwrites dashboard edits by default. Keep your custom values in the config you deploy. [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth)
+
+3. Deploy to the same Worker.
+
+   - For CLI installs, run `pnpm install` from the repository root, then `pnpm run deploy` for the base Worker or `pnpm deploy:sandbox` if you use coding or analysis.
+   - For button installs, stage your config edits and any other changes you kept. Review `git diff --cached`, commit, then push or merge into the Workers Builds production branch. Keep its deploy command set to `pnpm deploy:sandbox` if you use the add-on.
+
+   A base deploy leaves the Worker without the sandbox binding, so coding and analysis stop working.
+
+   Self-hosted Carl stores workspace and thread data in SQLite-backed Durable Objects. Cloudflare applies pending class migrations by tag on deploy, and Carl updates its SQLite tables as the objects start. The D1 migrations in `packages/db` are for hosted Carl. [Durable Object migrations](https://developers.cloudflare.com/durable-objects/reference/durable-object-class-migrations-legacy/#migration-wrangler-configuration)
+
+4. Compare your Slack app's bot scopes and events with the upgraded Worker's prefilled manifest at `/setup` or with [the new self-host manifest](slack-manifest.selfhost.json). If they changed, update **App Manifest** in Slack app settings, keeping your existing request URLs, then reinstall the app in your workspace. If Slack issues a new Bot User OAuth Token, update the Worker's `SLACK_BOT_TOKEN` secret. Send Carl a DM to check that it replies.
+
+5. If you use the coding add-on, compare your GitHub App's permissions and events with [the app defaults](../../packages/github/src/manifest.ts). Update **Permissions & events** in the existing app's settings and approve any new permissions on its installation. For **Issues** and **Pull requests**, follow [GitHub App setup](#github-app-setup) to enable the webhook and set `GITHUB_WEBHOOK_SECRET`.
+
+6. If you need to roll back, select the previous version under the Worker's **Deployments** tab or run `pnpm exec wrangler rollback <version-id>` from the repository root. Rollback leaves Durable Object data as it is. Make sure the older code can read the current data. Cloudflare blocks rollback across Durable Object class migrations or if a queue the target version needs is gone. [Cloudflare rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+
 ## Slack context and memory
 
 Carl learns from the public channels an admin picks in App Home (**Channel learning**) and from public channels someone invites him to. Until an admin picks channels, he learns only where he was invited. He joins quietly and never posts in a channel he joins. Removing a channel from the picker does not make him leave: use `/remove @Carl` in that channel. Carl links back to the Slack messages that support each note. In a channel, tag Carl with `knowledge` to see recent facts or `forget <ID>` to remove a fact from future replies. Use `ideas off` or `ideas on` in a DM or tag Carl with the command in a channel. The setting applies to that DM recipient or channel.
