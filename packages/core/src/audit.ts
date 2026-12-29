@@ -28,6 +28,10 @@ export const auditApproval = z.object({
   decision: z.enum(["approve", "reject"]),
   tool: toolName,
   channelId: identifier,
+  /** The connection that acted. Absent for Carl's own tools and in older entries. */
+  connection: connection.optional(),
+  /** How many calls one decision covered, when more than one. */
+  count: z.int().min(2).optional(),
 });
 
 export const auditSetting = z.discriminatedUnion("kind", [
