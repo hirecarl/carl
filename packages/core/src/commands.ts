@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { mcpPreset } from "./mcp/presets.js";
 
 /**
  * Carl's text commands. The exact parsers, their help text and the model tool descriptions are
@@ -10,11 +9,10 @@ export const toolAccess = z.enum(["allow", "deny", "ask"]);
 export const scheduleAction = z.enum(["run", "pause", "resume", "delete"]);
 export const memoryAction = z.enum(["edit", "delete"]);
 
-const presets = mcpPreset.options.join("|");
 const connectionActions = connectionAction.options.join("|");
 
 export const commandUsage = {
-  connect: `connect <${presets}|URL> [as <name>] [private]`,
+  connect: "connect <preset|URL> [as <name>] [private]",
   connections: "connections",
   manageConnection: `${connectionActions} <id>`,
   toolAccess: `connection <id> ${toolAccess.options.join("|")} <tool>`,

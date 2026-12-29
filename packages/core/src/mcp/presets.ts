@@ -1,4 +1,12 @@
 import { z } from "zod";
+import { businessPresets } from "./presets-business.js";
+import { developerPresets } from "./presets-developer.js";
+import { googlePresets } from "./presets-google.js";
+import { mcpOAuthVendor } from "./preset-definition.js";
+import type { McpOAuthVendor, McpPresetDefinition } from "./preset-definition.js";
+
+export { mcpOAuthVendor };
+export type { McpOAuthVendor, McpPresetDefinition };
 
 export const mcpPreset = z.enum([
   "linear",
@@ -41,16 +49,54 @@ export const mcpPreset = z.enum([
   "hex-tech",
   "make-com",
   "framer",
+  "google-docs",
+  "google-sheets",
+  "google-slides",
+  "bigquery",
+  "webflow",
+  "wix",
+  "paypal",
+  "typeform",
+  "luma",
+  "mercury-bank",
+  "brex",
+  "slite",
+  "customer-io",
+  "zapier",
+  "instantly-ai",
+  "meta-ads",
+  "semrush",
+  "ahrefs",
+  "gusto-payroll",
+  "help-scout",
+  "clay-gtm",
+  "pylon-support",
+  "jotform",
+  "tally-forms",
+  "beehiiv",
+  "basecamp",
+  "fathom-notetaker",
+  "lucidchart",
+  "contentful",
+  "sanity-io",
+  "paddle-billing",
+  "resend-email",
+  "brevo",
+  "datadog",
+  "grafana",
+  "netlify",
+  "railway-app",
+  "planetscale",
+  "prisma",
+  "buildkite",
+  "honeycomb-io",
+  "axiom-co",
+  "better-stack",
+  "postman-api",
+  "launchdarkly",
+  "shortcut-app",
 ]);
 export type McpPreset = z.output<typeof mcpPreset>;
-
-/**
- * Vendors whose sign-in needs an OAuth client registered with the vendor in advance, because
- * they offer no dynamic client registration. Each vendor's client ID and secret come from this
- * pair of Worker variables: hosted Carl registers one app per vendor, self-hosters their own.
- */
-export const mcpOAuthVendor = z.enum(["hubspot", "asana", "google"]);
-export type McpOAuthVendor = z.output<typeof mcpOAuthVendor>;
 
 export const mcpOAuthClientVars: Readonly<
   Record<
@@ -91,52 +137,6 @@ export interface McpOAuthClient {
 }
 /** The pre-registered clients this deployment has, by vendor. */
 export type McpOAuthClients = Readonly<Partial<Record<McpOAuthVendor, McpOAuthClient>>>;
-
-interface PreRegisteredClient {
-  readonly vendor: McpOAuthVendor;
-  /**
-   * The scopes to ask for, in place of every scope the server lists. Read and write scopes both,
-   * because write tools still run after a member approves them.
-   */
-  readonly scopes?: readonly string[];
-  /** Extra authorization request parameters, such as Google's offline access for refresh tokens. */
-  readonly params?: Readonly<Record<string, string>>;
-}
-
-export interface McpPresetDefinition {
-  readonly name: string;
-  readonly url: string;
-  /**
-   * OAuth relies on the vendor's dynamic client registration or client metadata documents,
-   * unless `oauthClient` names a pre-registered client.
-   */
-  readonly auth: "oauth" | "bearer";
-  /** OAuth presets whose vendor has no dynamic client registration. */
-  readonly oauthClient?: PreRegisteredClient;
-  /**
-   * OAuth presets whose vendor advertises client ID metadata documents but rejects them when
-   * exchanging the code: Carl registers a client dynamically instead.
-   */
-  readonly registerClient?: true;
-  /** Require dynamic registration with this token endpoint authentication method. */
-  readonly tokenEndpointAuthMethod?: "client_secret_post";
-  /** Personal data such as mail: the connection is private to the member who connects it. */
-  readonly private?: true;
-  /**
-   * Tools that run without approval (ADR 0028). Only tools the vendor documents as reads,
-   * checked against its published tool list. Every other tool asks first.
-   */
-  readonly readOnly: ReadonlySet<string>;
-  readonly alwaysAllowWrites?: ReadonlyMap<string, readonly string[]>;
-  /** What Carl can do with the connection, for the catalog and connected message. */
-  readonly capabilities: string;
-  /** Other words that name the preset in requests and in `connect`. */
-  readonly aliases?: readonly string[];
-  /** Bearer presets: the key form's label and where to create the key. */
-  readonly key?: { readonly label: string; readonly help: string };
-  /** The vendor's MCP documentation. */
-  readonly docs: string;
-}
 
 export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
   linear: {
@@ -1309,6 +1309,9 @@ export const mcpPresets: Record<McpPreset, McpPresetDefinition> = {
     // Framer does not publish its tool names, so every tool asks by default.
     readOnly: new Set(),
   },
+  ...googlePresets,
+  ...businessPresets,
+  ...developerPresets,
 };
 
 /** The clients one workspace may use: those without a workspace list, or whose list names it. */

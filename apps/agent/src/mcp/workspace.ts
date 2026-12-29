@@ -404,7 +404,7 @@ export class WorkspaceMcp {
       .flatMap((row) => {
         const status = row.status.replace("_", " ");
         if (row.visibility === "workspace" || row.owner_member_id === member) {
-          return [{ name: row.name, status }];
+          return [{ name: row.name, preset: row.preset, status }];
         }
         return admin ? [{ name: "Private connection", status }] : [];
       });
