@@ -72,7 +72,7 @@ Start your request with `fast:`, `deep:`, or `model=provider:id` to choose the m
 
 You can also [schedule a reminder or recurring task](apps/agent/README.md#scheduled-tasks).
 
-With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report with tables and charts. Carl attaches the PDF in the thread.
+With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report, a Word document or a slide deck with tables and charts. Carl attaches the file in the thread.
 
 ## Try it
 

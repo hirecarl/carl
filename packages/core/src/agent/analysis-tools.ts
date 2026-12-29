@@ -24,10 +24,17 @@ export const analysisLimits = {
   marginSeconds: 15,
 };
 
-const description =
-  "Run Python 3 with pandas, numpy, matplotlib (Agg), openpyxl and ReportLab, without network access. Inputs go in ./in/. Carl attaches files from ./out/ (png, jpg, svg, pdf, xlsx, csv, txt, json or md, up to 1 MiB each). For a PDF report, use `from carl_report import Report` and create `report = Report(title)`. Add content with `heading(text)`, `paragraph(text)`, `table(dataframe_or_rows)` (first row is the header), and `figure(matplotlib_fig)`, then call `report.save('out/report.pdf')`. Print a short summary to stdout. Files in the working directory last until the reply ends.";
+// Every request carries this text, so it names the helpers and leaves details to their errors.
+const description = [
+  "Run Python 3 with pandas, numpy, matplotlib (Agg), openpyxl and ReportLab, without network access. Inputs go in ./in/. Carl attaches files from ./out/ (png, jpg, svg, pdf, docx, pptx, xlsx, csv, txt, json or md, up to 4 MiB each). Print a short summary to stdout. Files in the working directory last until the reply ends.",
+  "PDF report: `from carl_report import Report`; `report = Report(title)`; heading(text), paragraph(text), table(dataframe_or_rows) (first row is the header), figure(matplotlib_fig), then `report.save('out/report.pdf')`.",
+  "Word: `from carl_docx import Document`; Document(title, header=None, footer=None); heading, paragraph, bullets(items), table, image(fig), save(path ending .docx or .pdf).",
+  "Slides: `from carl_deck import Deck`; Deck(title, subtitle=None); section(title), bullets(title, items), table(title, data), chart(title, categories, {name: values}, kind='bar'|'hbar'|'line'|'pie'), image(title, fig), two_columns(title, left, right); save(.pptx or .pdf).",
+  "Edit a file and keep its formatting with carl_edit: replace_text(src, dst, {old: new}) and fill(src, dst, {name: value}) for {{name}} in docx or pptx; set_cells(src, dst, {'Sheet!B2': value or '=formula'}) for xlsx; form_fields(src) and fill_form(src, dst, {name: value}) for PDF forms.",
+  "`from carl_check import check`; check(path) renders a docx, pptx or pdf and lists blank pages, overflow and unfilled placeholders. Run it on documents and decks, and fix what it reports.",
+].join("\n");
 const analysisInstruction =
-  "To compute, chart or build a spreadsheet or PDF, call run_python. Pass data from call_tool results as inputs by handle, or small data as content; the code has no network.";
+  "To compute or chart, or to make or edit a spreadsheet, Word document, slide deck or PDF, call run_python. Pass data from call_tool results as inputs by handle, or small data as content; the code has no network.";
 
 const inputFile = z
   .object({

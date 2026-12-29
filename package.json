@@ -12,6 +12,7 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
     "test": "turbo run test",
+    "test:container": "docker build -t carl-sandbox-test apps/agent/container && docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v \"$PWD/apps/agent/container/tests:/tests:ro\" -w /tests carl-sandbox-test python3 -m unittest -v",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "dup": "jscpd",
