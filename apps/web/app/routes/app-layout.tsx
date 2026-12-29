@@ -11,6 +11,7 @@ import {
   Menu,
   Plug,
   ScrollText,
+  Sparkles,
 } from "lucide-react";
 import { Fragment, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
@@ -62,6 +63,7 @@ const groups = [
       ["Activity", "/app/activity", Activity],
       ["Connections", "/app/connections", Plug],
       ["Scheduled tasks", "/app/schedules", CalendarClock],
+      ["Skills", "/app/skills", Sparkles],
       ["Memory", "/app/memory", Brain],
     ],
   },
@@ -89,7 +91,8 @@ type NavigationData = Route.ComponentProps["loaderData"];
 function Navigation({ team, workspaces }: NavigationData) {
   const { pathname } = useLocation();
   const submit = useSubmit();
-  const pickerPath = pathname.startsWith("/app/connections/") ? "/app/connections" : pathname;
+  const pickerPath =
+    ["/app/connections", "/app/skills"].find((page) => pathname.startsWith(`${page}/`)) ?? pathname;
   return (
     <div className="sidebar-menu">
       {workspaces.length > 1 && (

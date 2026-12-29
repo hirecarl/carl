@@ -658,6 +658,70 @@ hosted("lets full members browse and forget learned facts in the installed org",
   });
 });
 
+hosted(
+  "manages skills from the dashboard, for the caller's own workspace and role only",
+  async () => {
+    const { team, org } = await install("skills");
+    const other = await install("skills-other");
+    slackTeam = team;
+    const admin = { workspaceId: team, orgId: org, memberId: installer };
+    const member = { ...admin, memberId: "U_MEMBER" };
+    const skill = { name: "notes", description: "Notes", instructions: "Steps", files: {} };
+    const save = (scope: "workspace" | "personal") => ({ kind: "save" as const, scope, skill });
+    await api().changeSkill({ ...member, change: save("personal") });
+    await api().changeSkill({ ...member, change: save("workspace") });
+
+    const own = { scope: "personal", name: "notes" } as const;
+    await expect(api().skill({ ...member, target: own })).resolves.toMatchObject({
+      role: "member",
+      skill: { instructions: "Steps", updatedBy: "U_MEMBER" },
+    });
+    const seen = await api().skills(admin);
+    expect(seen).toMatchObject({ role: "admin", workspace: [], personal: [] });
+    if (seen.role === "ineligible") throw new Error("Expected the admin's skills");
+    const [proposal] = seen.proposals;
+    if (!proposal) throw new Error("Expected the member's proposal");
+    expect(proposal).toMatchObject({ name: "notes", proposedBy: "U_MEMBER", outside: false });
+    // An admin can't read a member's personal skill.
+    await expect(api().skill({ ...admin, target: own })).resolves.toEqual({
+      role: "admin",
+      skill: undefined,
+    });
+
+    const approve = { kind: "approve", id: proposal.id } as const;
+    await expect(api().changeSkill({ ...member, change: approve })).resolves.toMatchObject({
+      notice: expect.stringContaining("has to approve") as string,
+    });
+    await api().changeSkill({ ...admin, change: approve });
+    await expect(api().skills(member)).resolves.toMatchObject({
+      role: "member",
+      workspace: [{ name: "notes" }],
+      personal: [{ name: "notes" }],
+      proposals: [],
+    });
+
+    for (const outsider of [
+      { ...admin, memberId: "U_GUEST" },
+      { ...admin, orgId: other.org },
+      { ...admin, workspaceId: other.team },
+    ]) {
+      await expect(api().skills(outsider)).resolves.toEqual({ role: "ineligible" });
+      await expect(
+        api().skill({ ...outsider, target: { scope: "workspace", name: "notes" } }),
+      ).resolves.toEqual({ role: "ineligible" });
+      await api().changeSkill({
+        ...outsider,
+        change: { kind: "delete", scope: "workspace", name: "notes" },
+      });
+    }
+    await expect(api().skills(member)).resolves.toMatchObject({ workspace: [{ name: "notes" }] });
+    slackTeam = undefined;
+    await expect(
+      api().skills({ ...admin, workspaceId: other.team, orgId: other.org }),
+    ).resolves.toMatchObject({ workspace: [], personal: [], proposals: [] });
+  },
+);
+
 hosted("hides learned facts and refuses Forget without install consent", async () => {
   const { team, org } = await install("learning-not-allowed");
   slackTeam = team;

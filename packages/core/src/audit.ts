@@ -1,6 +1,7 @@
 import { memberId } from "./ids.js";
 import { mcpPreset } from "./mcp/presets.js";
 import { microUsd } from "./money.js";
+import { skillName } from "./skills/skill.js";
 import { z } from "zod";
 
 export const auditFilter = z.enum(["all", "approvals", "settings", "spend"]);
@@ -91,6 +92,11 @@ export const auditSetting = z.discriminatedUnion("kind", [
       "webhook_removed",
     ]),
     id: z.string().regex(/^[a-z2-7]{6}$/),
+  }),
+  z.object({
+    kind: z.literal("skill"),
+    action: z.enum(["added", "changed", "deleted", "proposed", "approved", "rejected"]),
+    name: skillName,
   }),
   z.object({ kind: z.literal("learning_channels"), count: z.int().nonnegative() }),
   z.object({ kind: z.literal("fact_forgotten"), id: z.int().positive() }),

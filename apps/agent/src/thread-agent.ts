@@ -72,6 +72,7 @@ import type {
 import { meterRun } from "./schedule-report.js";
 import { shortSchedulePrompt, shortSlackPrompt } from "./slack-text.js";
 import { instructionsCommand } from "./instructions-commands.js";
+import { skillCommand } from "./skill-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
 import { ThreadActivity, taskLink } from "./thread-activity.js";
@@ -82,6 +83,7 @@ const recentMessageLimit = 1_024;
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
 const privateRefusal = "I couldn't run this. I sent you a direct message with the reason.";
+const sentPrivately = "I sent you the answer in a direct message.";
 const noKeyMessage =
   "This workspace is set to use its own AI key, but none is saved. A workspace admin can save one in Carl's App Home, or switch back to Carl's AI there.";
 const approvedCallFailed =
@@ -113,6 +115,11 @@ interface ApprovalContext {
 
 function unavailableModel(model: ModelSpec, wiring: ThreadWiring) {
   return !wiring.modelChoices.some((choice) => sameModel(choice, model));
+}
+
+/** A member's own skill is private to them, so nobody else sees or decides a change to it. */
+function changesPersonalSkill(call: PendingCall) {
+  return call.kind === "carl" && call.tool === "change_skill" && call.args.scope === "personal";
 }
 
 /** Where the approval message went: its thread, or the DM it was sent to. */
@@ -253,7 +260,17 @@ export class ThreadAgent extends Agent<Env> {
                 store: workspace,
                 isAdmin: (member) => admins.isAdmin(member),
               });
-        if (usage) {
+        const skills =
+          request || command || usage || instructions
+            ? undefined
+            : await skillCommand(message, { store: workspace, orgId });
+        if (skills) {
+          for (const [index, text] of skills.texts.entries()) {
+            if (skills.private)
+              await replyPrivately(chat, ref, userId, text, index ? undefined : sentPrivately);
+            else await chat.postMessage(ref, text);
+          }
+        } else if (usage) {
           await replyPrivately(deps.chat, ref, userId, usage);
         } else if (instructions) {
           await chat.postMessage(ref, instructions);
@@ -715,7 +732,7 @@ export class ThreadAgent extends Agent<Env> {
     if (
       job.decision !== "always" &&
       job.memberId !== row.requester &&
-      !(await wiring.admins.isAdmin(job.memberId))
+      (changesPersonalSkill(row.call) || !(await wiring.admins.isAdmin(job.memberId)))
     ) {
       await wiring.chat.postEphemeral(
         cardRef(row),
@@ -1134,7 +1151,8 @@ export class ThreadAgent extends Agent<Env> {
     });
     await this.schedule(new Date(expiresAt), "expireApproval", { id });
     // A private reply or a scheduled run (no member present) asks the member by DM.
-    const direct = scheduleId !== undefined || state.mcp?.privateReply === true;
+    const direct =
+      scheduleId !== undefined || state.mcp?.privateReply === true || changesPersonalSkill(call);
     const card = {
       call,
       requester: task.memberId,

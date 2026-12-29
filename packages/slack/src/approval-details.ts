@@ -86,6 +86,11 @@ function readable(value: JSONValue | undefined) {
 // Characters that reorder or hide text could make a value read as something else.
 const deceptive = /[\x00-\x09\x0b-\x1f\x7f​‎‏‪-‮⁠-⁩﻿]/g;
 
+/** Text with every hidden or reordering character shown as a replacement mark. */
+export function visibleText(text: string) {
+  return text.replace(/\r\n?/g, "\n").replace(deceptive, "\uFFFD");
+}
+
 /**
  * Every argument on its own line in plain words. Values are untrusted: they go in rich text, which
  * Slack shows literally, and text with line breaks is quoted so it can't pass for another argument.
@@ -104,7 +109,7 @@ export function readableArguments(args: Arguments): {
   let left = maxText;
   const elements = entries.slice(0, maxLines).flatMap(([key, value]): AnyRichTextBlockElement[] => {
     const plain = readable(value);
-    let text = (plain ?? JSON.stringify(value)).replace(/\r\n?/g, "\n").replace(deceptive, "�");
+    let text = visibleText(plain ?? JSON.stringify(value));
     const limit = Math.min(maxValue, left);
     left -= Math.min(text.length, limit);
     if (text.length > limit) {

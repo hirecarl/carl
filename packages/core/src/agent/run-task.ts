@@ -27,6 +27,7 @@ import {
   scheduleWebhookBodyLimit,
   startedOutside,
 } from "./schedule-tools.js";
+import { taskSkills } from "./skill-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
 import type { ScheduledRun, TaskDependencies, TaskInput, TaskOutcome } from "./task.js";
 import { summaryInstruction } from "./reply-summary.js";
@@ -218,12 +219,6 @@ async function runChatTask(
   const { resume } = task;
   const gate = new ToolGate(deps.approvals !== undefined, resume?.state.readUntrusted);
   const outside = startedOutside(task.schedule, resume?.state);
-  const tools = {
-    ...(commands ? carlTools(commands, gate) : {}),
-    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
-    ...fileTools(attachments),
-    ...analysis.tools,
-  };
   const progress = { stepsUsed: resume?.state.stepsUsed ?? 0 };
   let publicReply = "";
   let finalStepText: string | undefined;
@@ -241,7 +236,18 @@ async function runChatTask(
 
   try {
     await chat.setStatus(ref, "thinking");
-    const messages = await startingMessages(task, deps, gate);
+    const [messages, skills] = await Promise.all([
+      startingMessages(task, deps, gate),
+      taskSkills(task, deps),
+    ]);
+    messages.push(...skills.messages);
+    const tools = {
+      ...(commands ? carlTools(commands, gate) : {}),
+      ...skills.tools,
+      ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
+      ...fileTools(attachments),
+      ...analysis.tools,
+    };
     stop?.throwIfAborted();
     const startedAt = clock();
     finalStepText = await runToolLoop(task, deps, messages, {
@@ -250,10 +256,12 @@ async function runChatTask(
         csvInstruction,
         ...analysis.instructions,
         ...(commands ? [commandInstruction] : []),
+        ...(skills.instructions ? [skills.instructions] : []),
       ].join(" "),
       tools,
       toolEstimate: [
         commands ? carlToolsEstimate : "",
+        skills.estimate,
         task.schedule ? scheduleToolsEstimate : "",
         fileToolEstimate,
         analysis.estimate,
@@ -289,6 +297,7 @@ async function runChatTask(
         messages,
         stepsUsed: progress.stepsUsed,
         calls: 0,
+        personalSkills: skills.personal,
         ...(outside && { outsideTrigger: true as const }),
       };
       await requestApproval(deps.approvals, gate, state);
