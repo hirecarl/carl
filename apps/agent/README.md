@@ -114,6 +114,26 @@ Workspace admins and owners set them in Carl's App Home under **Workspace instru
 
 Carl adds them after its own rules, so they cannot turn off its safety rules. Content labeled untrusted stays data, and tools keep their approvals. Changing the instructions changes the cached prompt, so the next request in each thread pays one cache write.
 
+## Skills
+
+A skill is a set of instructions for one kind of task, such as a weekly report. Carl sees each skill's name and description, and reads the rest when a task needs it.
+
+- **Workspace skills** are for everyone. Admins and owners save them. A member can propose one, and Carl DMs the admins to review it.
+- **Personal skills** are only for the member who saved them. Admins can't read them.
+
+Ask in your own words, for example "save this as a skill called launch-notes" or "make me a personal skill for my status updates". Carl shows the text and asks before he saves it. You can also use these commands in a mention or DM:
+
+- `@Carl skills` lists the skills you can use, proposals and starter skills. The answer goes only to you.
+- `@Carl skill <name>` shows a skill.
+- `@Carl skill run <name> <request>` does a task with that skill.
+- `@Carl skill add <name>` adds a starter skill to the workspace: `weekly-report`, `meeting-follow-up`, `meeting-prep`, `competitor-scan`, `launch-checklist`, `support-triage`, `incident-summary`, `customer-research` or `decision-memo`.
+- `@Carl skill delete <name>` deletes a skill.
+- `@Carl skill review <id>`, `skill approve <id>` and `skill reject <id>` are for proposals.
+
+On hosted Carl, the dashboard's **Skills** page can also create, edit and upload skills. Upload a `SKILL.md`, alone or with up to 20 text files. A file can be 32 KB and a whole skill 256 KB. A workspace can have 40 skills, and each member 20 personal ones.
+
+Scheduled tasks can use workspace skills and their creator's personal ones. Scheduled runs can't save or change a skill. A skill can't give Carl a tool, skip an approval or raise a spend limit. See [ADR 0047](../../docs/adr/0047-skills.md).
+
 ## Scheduled tasks
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
