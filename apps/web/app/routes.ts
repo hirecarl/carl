@@ -28,6 +28,8 @@ export default [
     route("app/schedules", "routes/schedules.tsx"),
     route("app/schedules/new", "routes/ready-made.tsx"),
     route("app/schedules/new/:id", "routes/new-task.tsx"),
+    route("app/skills", "routes/skills.tsx"),
+    route("app/skills/:scope/:name", "routes/skill.tsx"),
     route("app/memory", "routes/memory.tsx"),
     route("app/instructions", "routes/instructions.tsx"),
     route("app/model", "routes/model.tsx"),

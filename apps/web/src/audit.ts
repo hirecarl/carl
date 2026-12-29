@@ -84,6 +84,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       };
       return `${who} ${actions[detail.action]} scheduled task ${detail.id}.`;
     }
+    case "skill":
+      return `${who} ${detail.action} the workspace skill ${detail.name}.`;
     case "learning_channels":
       return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
     case "fact_forgotten":
