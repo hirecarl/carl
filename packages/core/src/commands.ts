@@ -19,6 +19,8 @@ export const commandUsage = {
   reminder: "remind me tomorrow at 9am to send the invoice",
   recurring: "every Monday at 9 post a summary",
   recurringWithEnd: "every weekday at 9am until Jan 31, post a summary",
+  interval: "every 5 minutes check the open alerts",
+  watch: "watch https://example.com/changelog every 15 minutes and tell me what changed",
   webhook: "on webhook summarize the Linear issue in the payload",
   githubSchedule: "on github issue opened in owner/repo label bug: summarize the issue",
   schedules: "schedules",

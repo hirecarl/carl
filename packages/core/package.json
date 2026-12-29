@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "ai": "7.0.187",
+    "htmlparser2": "10.1.0",
     "zod": "4.6.7"
   }
 }

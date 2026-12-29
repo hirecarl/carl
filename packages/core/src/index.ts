@@ -34,7 +34,9 @@ export {
   schedulePrompt,
 } from "./schedule/parse.js";
 export {
+  describeInterval,
   describeSchedule,
+  isRepeating,
   formatLocal,
   formatScheduleEnd,
   nextFire,
@@ -43,6 +45,8 @@ export {
   githubScheduleRepo,
   scheduleZone,
 } from "./schedule/zoned-time.js";
+export * from "./watch/content.js";
+export * from "./watch/fetch.js";
 export * from "./mcp/contracts.js";
 export * from "./mcp/outbound.js";
 export * from "./mcp/presets.js";
