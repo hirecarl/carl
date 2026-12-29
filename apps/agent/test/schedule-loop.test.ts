@@ -2952,6 +2952,10 @@ function slackSource(
 
 const slackDraft = 'on message "deploy failed" in <#CALERTS|alerts>: summarize the failure';
 
+function slackSignalTs(now: number, micros = 0) {
+  return `${String(Math.floor(now / 1_000))}.${String((now % 1_000) * 1_000 + micros).padStart(6, "0")}`;
+}
+
 async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
   const now = Date.now();
   const eventId = `Ev_slack_schedule_${String(++eventNumber)}`;
@@ -2965,7 +2969,7 @@ async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
         user: "U_AUTHOR",
         channel: "CALERTS",
         channel_type: "channel",
-        ts: `${String(Math.floor(now / 1000))}.${String((now % 1000) * 1000 + (eventNumber % 1000)).padStart(6, "0")}`,
+        ts: slackSignalTs(now, eventNumber % 1_000),
         text: "deploy failed",
         ...patch,
       },
@@ -3039,7 +3043,7 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
       }),
     ),
   );
-  await slackSignal(f);
+  expect(await slackSignal(f)).toBeUndefined();
   expect(f.queue.send).not.toHaveBeenCalled();
   const { model } = await observeModel(confirmThread(f));
   await post(f.team, { text: slackDraft, thread: parent });
@@ -3053,7 +3057,7 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
   await post(f.team, { text: `schedule ${saved.id} until Jan 31` });
   expect(latestPost()).toContain("Only recurring schedules can have an end date");
   await slackSignal(f, { text: "deploy failedover" });
-  await slackSignal(f, { channel: "COTHER" });
+  expect(await slackSignal(f, { channel: "COTHER" })).toBeUndefined();
   await slackSignal(f, { bot_id: "B_CARL", user: "U_CARL" });
   expect(f.queue.send).not.toHaveBeenCalled();
 
@@ -3121,13 +3125,138 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
   expect(f.queue.send).toHaveBeenCalledTimes(3);
   await post(f.team, { text: `schedule pause ${other.id}` });
   await post(f.team, { text: `schedule pause ${saved.id}` });
-  await slackSignal(f);
+  expect(await slackSignal(f)).toBeUndefined();
   expect(f.queue.send).toHaveBeenCalledTimes(3);
   await post(f.team, { text: `schedule resume ${saved.id}` });
   for (let i = 0; i < 10; i++) await slackSignal(f);
   expect(f.queue.send).toHaveBeenCalledTimes(11);
   await post(f.team, { text: `schedule runs ${saved.id}` });
   expect(latestPost()).toMatch(/ · slack · done · /);
+});
+
+async function setUpSlackTrigger(f: Fixture, prompt = slackDraft) {
+  slackSource();
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: "U_CARL",
+        url: "https://example.slack.com",
+      }),
+    ),
+  );
+  // The self-host identity cache is keyed by bot token.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
+  await post(f.team, { text: prompt, thread: parent });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const saved = (await f.list()).find(({ prompt: savedPrompt }) => prompt.endsWith(savedPrompt));
+  if (!saved) throw new Error("Expected saved Slack schedule");
+  return saved;
+}
+
+function delayedSlackSignal(f: Fixture, ts: string) {
+  return queueJob.parse({
+    kind: "slack_schedule",
+    workspaceId: f.team,
+    eventId: "Ev_delayed",
+    channelId: "CALERTS",
+    ts,
+    user: "U_AUTHOR",
+    text: "deploy failed",
+  });
+}
+
+it.each(["current", "legacy"])(
+  "drops paused Slack messages after resume with a %s schedule database",
+  async (schema) => {
+    const f = await fixture(`slack-paused-delivery-${schema}`);
+    const saved = await setUpSlackTrigger(f);
+    await post(f.team, { text: `schedule pause ${saved.id}` });
+    expect(await f.list()).toMatchObject([{ status: "paused" }]);
+    const pausedAt = Date.now();
+    const delayed = delayedSlackSignal(f, slackSignalTs(pausedAt));
+    await vi.waitFor(() => {
+      expect(Date.now()).toBeGreaterThan(pausedAt);
+    });
+    await post(f.team, { text: `schedule resume ${saved.id}` });
+    expect(await f.list()).toMatchObject([{ status: "active" }]);
+    if (schema === "legacy") {
+      await runInDurableObject(f.workspace, async (agent, state) => {
+        state.storage.sql.exec("DROP TRIGGER schedule_slack_activation");
+        state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN slack_active_since");
+        await agent.onStart();
+      });
+    }
+
+    expect((await deliver(delayed, "paused-message")).explicitAcks).toEqual(["paused-message"]);
+    expect(f.queue.send).not.toHaveBeenCalled();
+
+    const [row] = await storedRows(f, "SELECT updated_at FROM schedules WHERE id = ?", saved.id);
+    const resumedAt = z.int().parse(row?.updated_at);
+    await deliver(delayedSlackSignal(f, slackSignalTs(resumedAt - 1, 999)), "just-before-resume");
+    expect(f.queue.send).not.toHaveBeenCalled();
+    await deliver(delayedSlackSignal(f, slackSignalTs(resumedAt)), "at-resume");
+    expect(f.queue.send).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a capped Slack delivery refused across a retry and workspace restart", async () => {
+  const f = await fixture("slack-capped-delivery");
+  const capped = await setUpSlackTrigger(f);
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
+  const other = await setUpSlackTrigger(
+    f,
+    slackDraft.replace("summarize the failure", "triage the failure"),
+  );
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER fail_slack_dispatch BEFORE INSERT ON schedule_runs
+      WHEN NEW.schedule_id = '${other.id}' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  const signal = delayedSlackSignal(f, slackSignalTs(Date.now(), 999));
+  expect((await deliver(signal, "capped-delivery")).retryMessages).toHaveLength(1);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
+  await expect(
+    runInDurableObject(f.workspace, async (_agent, state) => {
+      state.storage.sql.exec("DROP TRIGGER fail_slack_dispatch");
+      state.storage.sql.exec(
+        "UPDATE schedule_runs SET occurrence = occurrence - 3601000 WHERE schedule_id = ?",
+        capped.id,
+      );
+      await state.storage.sync();
+      state.abort("Restart workspace for test");
+    }),
+  ).rejects.toThrow("Restart workspace for test");
+  f.workspace = await getAgentByName(env.WORKSPACE_AGENT, f.team);
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "env", { value: { ...env, CARL_JOBS: f.queue } });
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
+
+  expect((await deliver(signal, "capped-delivery", 2)).explicitAcks).toEqual(["capped-delivery"]);
+  expect(f.queue.send).toHaveBeenCalledTimes(11);
+  expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(other.id);
+  expect(
+    await storedRows(
+      f,
+      "SELECT COUNT(*) AS runs FROM schedule_runs WHERE schedule_id = ?",
+      capped.id,
+    ),
+  ).toEqual([{ runs: 10 }]);
+  expect(
+    await storedRows(f, "SELECT * FROM schedule_history WHERE schedule_id = ?", capped.id),
+  ).toEqual([]);
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([
+    { schedule_id: capped.id },
+  ]);
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec("UPDATE schedule_slack_refusals SET refused_at = 0");
+  });
+  await f.workspace.cleanupClaims();
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([]);
 });
 
 it.each(["channel", "thread", "edit failed", "no prose", "run failed", "output limit"])(
