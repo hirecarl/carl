@@ -236,7 +236,12 @@ interface ScheduleServices {
   notifyAdmins(schedule: ScheduleRecord): Promise<void>;
   canManage(member: MemberId): Promise<boolean>;
   validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
-  sendOffer(schedule: ScheduleRecord, member: MemberId, id: string): Promise<void>;
+  sendOffer(
+    schedule: ScheduleRecord,
+    member: MemberId,
+    id: string,
+    beforePost: () => Promise<string | undefined>,
+  ): Promise<string | undefined>;
   sendDm(member: MemberId, text: string): Promise<void>;
   notify(
     report: ScheduleFinish | ScheduleApprovalFailure,
@@ -722,14 +727,26 @@ export class WorkspaceSchedules {
       return true;
     });
     if (!stored) return "The schedule changed. Send a new offer.";
+    let failure: string | undefined;
     try {
-      await this.services.sendOffer(schedule, target, offerId);
+      failure = await this.services.sendOffer(schedule, target, offerId, async () => {
+        const accessError = await this.services.validateRecipient(schedule, target);
+        if (accessError) return accessError;
+        const open = this
+          .sql`SELECT 1 FROM schedule_offers o JOIN schedules s ON s.id = o.schedule_id
+          WHERE o.offer_id = ${offerId} AND o.closed = 0 AND o.expires_at > ${Date.now()}
+          AND o.revision = s.revision AND s.status NOT IN ('done', 'deleted')`;
+        if (!open.length) return "The schedule or offer changed. Send a new offer.";
+      });
     } catch (error) {
+      this.services.logger.warn("schedule.handover.dm_failed", { code: errorCode(error) });
+      failure = "I couldn't send the handover offer by DM.";
+    }
+    if (failure) {
       await this.serialize(() => {
         this.sql`UPDATE schedule_offers SET closed = 1 WHERE offer_id = ${offerId}`;
       });
-      this.services.logger.warn("schedule.handover.dm_failed", { code: errorCode(error) });
-      return "I couldn't send the handover offer by DM.";
+      return failure;
     }
     this.services.audit(orgId, sender, { kind: "schedule", action: "handover_offered", id });
     return "I sent the handover offer by DM.";
