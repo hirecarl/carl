@@ -11,7 +11,6 @@ import {
 import type { CarlToolName } from "../commands.js";
 import { memberId } from "../ids.js";
 import { connectionId } from "../mcp/contracts.js";
-import { mcpPreset } from "../mcp/presets.js";
 import { decideCarlToolPolicy } from "../tool-policy.js";
 import type { PendingCall, ToolGate } from "./approval.js";
 import { toolsEstimate } from "./tool-estimate.js";
@@ -63,7 +62,8 @@ const inputs = {
       .string()
       .min(1)
       .max(2_048)
-      .describe(`${mcpPreset.options.join(", ")} or a URL`),
+      // Examples only: every preset would cost each task more than all the other tools.
+      .describe("An app's preset key, such as linear, github or google-sheets, or a URL"),
     name: z.string().max(32).optional(),
     private: z.boolean().optional(),
   }),
