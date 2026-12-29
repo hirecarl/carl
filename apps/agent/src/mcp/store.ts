@@ -196,8 +196,23 @@ export class McpStore {
         }
       });
     }
-    sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS mcp_connections_name ON mcp_connections
-      (name COLLATE NOCASE, (CASE visibility WHEN 'private' THEN owner_member_id ELSE '' END))`);
+    const index = schemaRow
+      .array()
+      .parse(
+        sql
+          .exec(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'mcp_connections_name'",
+          )
+          .toArray(),
+      )[0];
+    if (index && /\bpreset\s+IS\s+NULL\b/i.test(index.sql)) return;
+    // Keep the name so older versions skip rebuilding the index after a rollback.
+    this.storage.transactionSync(() => {
+      if (index) sql.exec("DROP INDEX mcp_connections_name");
+      sql.exec(`CREATE UNIQUE INDEX mcp_connections_name ON mcp_connections
+        (name COLLATE NOCASE, (preset IS NULL),
+         (CASE visibility WHEN 'private' THEN owner_member_id ELSE '' END))`);
+    });
   }
 
   private index(id: string, tool: Pick<McpToolRow, "name" | "description" | "input_schema">) {

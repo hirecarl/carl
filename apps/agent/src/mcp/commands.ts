@@ -6,6 +6,7 @@ import {
   findMcpPreset,
   mcpActor,
   mcpOwnApp,
+  mcpPresets,
   mcpPresetWords,
   toolAccess,
 } from "@carl/core";
@@ -57,6 +58,7 @@ export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connecti
 
 const reserved = new Set([
   ...mcpPresetWords,
+  ...Object.values(mcpPresets).map(({ name }) => name.toLowerCase()),
   "github",
   "api",
   "app",

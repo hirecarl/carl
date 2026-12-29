@@ -15,6 +15,8 @@ import { modeServices } from "./wiring/mode.js";
 import { slackPlatform } from "./wiring/slack.js";
 
 const noRetry = { "x-slack-no-retry": "1" };
+// Leave time for the fallback queue send before Slack's acknowledgement deadline.
+const slackScheduleLookupBudgetMs = 500;
 
 export const ingress = new Hono<{ Bindings: Env }>();
 ingress.route("/", setup);
@@ -146,13 +148,29 @@ ingress.post("/slack/events", async (context) => {
         ]);
         return true;
       };
+      const enqueueSlackSchedule = async () => {
+        if (!scheduleMessage) return;
+        try {
+          const active = await withinAckBudget(
+            async () => {
+              const workspace = await getAgentByName(context.env.WORKSPACE_AGENT, workspaceId);
+              return workspace.hasActiveSlackSchedule(workspaceId, scheduleMessage.channelId);
+            },
+            startedAt,
+            slackScheduleLookupBudgetMs,
+          );
+          if (!active) return;
+        } catch (error) {
+          logger.warn("schedule.slack.lookup_failed", {
+            workspaceId,
+            eventId,
+            code: errorCode(error),
+          });
+        }
+        await queue.send(queueJob.parse({ kind: "slack_schedule", ...scheduleMessage }));
+      };
       const [accepted] = await withinAckBudget(
-        () =>
-          Promise.all([
-            enqueueRepliesAndKnowledge(),
-            scheduleMessage &&
-              queue.send(queueJob.parse({ kind: "slack_schedule", ...scheduleMessage })),
-          ]),
+        () => Promise.all([enqueueRepliesAndKnowledge(), enqueueSlackSchedule()]),
         startedAt,
       );
       if (accepted)

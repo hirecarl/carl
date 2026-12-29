@@ -13,6 +13,7 @@ import {
   mcpPresets,
   mcpSearchRequest,
   mcpToolRequest,
+  mentionsMcpAlias,
   presetMention,
   presetNotSetUp,
   replyPrivately,
@@ -145,6 +146,68 @@ const oauthWindowMs = 10 * 60 * 1_000;
 const toolListTtlMs = 24 * 60 * 60 * 1_000;
 const searchCandidates = 50;
 const searchResults = 5;
+const ambiguousConnection =
+  "More than one connection matches. Use a connection ID from `connections`.";
+const connectionSeparator = /\s*,\s*(?:and\s+|&\s*)?|\s*&\s*|\s+and\s+/;
+const connectionWord = "[\\p{L}\\p{N}_-]+";
+const useConnectionWords = new RegExp(
+  `(?<![\\p{L}\\p{N}_-])use\\s+(${connectionWord}(?:(?:${connectionSeparator.source})${connectionWord})*)`,
+  "giu",
+);
+
+function namedConnections(name: string, rows: readonly McpConnection[]) {
+  const normalized = name.toLowerCase();
+  const preset = findMcpPreset(normalized);
+  return rows.filter(
+    (row) =>
+      row.id === normalized || row.name.toLowerCase() === normalized || row.preset === preset,
+  );
+}
+
+function preferActive(rows: readonly McpConnection[]) {
+  const active = rows.filter(({ status }) => status === "active");
+  return active.length ? active : rows;
+}
+
+function connectionMentions(text: string, visible: readonly McpConnection[]) {
+  const mentioned = new Set(selectConnections(text, visible));
+  const names = new Set(scheduleClauseNames(text));
+  for (const [, words = ""] of text.matchAll(useConnectionWords))
+    for (const word of words.toLowerCase().split(connectionSeparator)) names.add(word);
+  const byId = visible.filter(({ id }) => names.has(id));
+  const excluded = new Set<string>();
+  if (!mentioned.size && !byId.length) return { ids: [], ambiguous: false, excluded };
+
+  const namesToResolve = [];
+  let choseById = false;
+  for (const custom of visible) {
+    if (custom.preset) continue;
+    const clashes = namedConnections(custom.name, visible);
+    if (clashes.length < 2) continue;
+    if (clashes.some(({ id }) => names.has(id))) {
+      choseById = true;
+      for (const { id } of clashes) if (!names.has(id)) excluded.add(id);
+    } else {
+      namesToResolve.push({ custom, clashes });
+    }
+  }
+  for (const row of mentioned) if (excluded.has(row.id)) mentioned.delete(row);
+  if (choseById) for (const row of byId) mentioned.add(row);
+  for (const { custom, clashes } of namesToResolve) {
+    const candidates = clashes.filter(({ id }) => !excluded.has(id));
+    if (candidates.length < 2 || !candidates.some((row) => mentioned.has(row))) continue;
+    const sharedName =
+      mentioned.has(custom) || (findMcpPreset(custom.name) && mentionsMcpAlias(text, custom.name));
+    const matches = sharedName
+      ? preferActive(candidates)
+      : candidates.filter((row) => mentioned.has(row));
+    if (matches.length > 1) return { ambiguous: true, ids: [], excluded };
+    for (const row of matches) mentioned.add(row);
+    for (const row of candidates) if (!matches.includes(row)) excluded.add(row.id);
+  }
+  const ids = [...mentioned].filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
+  return { ids, ambiguous: false, excluded };
+}
 
 function reconnectNotice(id: string) {
   return `This connection needs authorization. Use \`reconnect ${id}\` in Slack for a new link.`;
@@ -173,11 +236,10 @@ export type RouteResult =
 /** The items of a leading `use ...:` clause. Prose such as `use bullets:` has them too. */
 export function scheduleClauseNames(text: string) {
   const clause = /^use\s+([^:\n]+):/i.exec(text)?.[1];
-  const separator = /\s*,\s*(?:(?:and\s+|&)\s*)?|\s*&\s*|\s+and\s+/;
   return (
     clause
       ?.toLowerCase()
-      .split(separator)
+      .split(connectionSeparator)
       .map((name) => name.trim()) ?? []
   );
 }
@@ -194,8 +256,10 @@ export interface McpSelection {
   readonly private: boolean;
   readonly notices: readonly string[];
   readonly unavailable?: { readonly id: string; readonly message: string } | undefined;
-  /** Every connection the actor may use, for the MCP task's connection list. */
+  /** Connections the actor may use in the task. */
   readonly catalog: readonly McpCatalogEntry[];
+  /** When resolving a clash narrows the catalog, search and calls stay within these IDs. */
+  readonly connectionIds?: readonly string[];
 }
 
 interface Services {
@@ -559,20 +623,21 @@ export class WorkspaceMcp {
 
   private namedScheduleConnectionIds(text: string, actor: McpActor) {
     const visible = this.visible(actor);
-    const mentioned = selectConnections(text, visible).map(({ id }) => id);
+    const mentioned = connectionMentions(text, visible);
+    if (mentioned.ambiguous) return ambiguousConnection;
+    const available = visible.filter(({ id }) => !mentioned.excluded.has(id));
     const named = scheduleClauseNames(text).map((name) => {
       const preset = findMcpPreset(name);
-      const rows = visible.filter((row) =>
-        preset ? row.preset === preset : row.name.toLowerCase() === name,
-      );
+      const rows = preferActive(namedConnections(name, available));
       return { name, preset, rows };
     });
+    if (named.some(({ rows }) => rows.length > 1)) return ambiguousConnection;
     // A clause that names nothing Carl knows is part of the prompt.
-    if (!named.some(({ preset, rows }) => preset ?? rows.length)) return mentioned;
+    if (!named.some(({ preset, rows }) => preset ?? rows.length)) return mentioned.ids;
     const unknown = named.find(({ rows }) => !rows.length);
     if (unknown)
       return `I couldn't find the ${escapeSlack(unknown.name)} connection. Use \`connections\` to see what's available.`;
-    return [...named.flatMap(({ rows }) => rows.map(({ id }) => id)), ...mentioned];
+    return [...named.flatMap(({ rows }) => rows.map(({ id }) => id)), ...mentioned.ids];
   }
 
   command(raw: Command) {
@@ -741,12 +806,13 @@ export class WorkspaceMcp {
   ): Promise<CommandReply> {
     if (!(await this.orgMatches(actor.orgId))) return { text: missing };
     const { name, preset, url, visibility } = connection;
-    // A private name is unique per owner: two members each connect their own Gmail. A workspace
-    // name is unique across every connection, so "use <name>" never means two things.
+    // Within presets or custom connections, a private name is unique per owner and a workspace
+    // name is unique across the workspace. Older custom names can overlap with a newer preset.
     const clashing = this.store
       .list()
       .filter(
         (row) =>
+          (row.preset === null) === (preset === null) &&
           row.name.toLowerCase() === name.toLowerCase() &&
           (visibility === "workspace" ||
             row.visibility === "workspace" ||
@@ -985,14 +1051,20 @@ export class WorkspaceMcp {
     };
     if (!(await this.orgMatches(actor.orgId))) return result;
     const visible = this.visible(actor);
-    const ids = connectionIds ?? selectConnections(text, visible).map(({ id }) => id);
-    result.selected = ids.length > 0;
+    const mentioned = connectionIds ? undefined : connectionMentions(text, visible);
+    const ids = connectionIds ?? mentioned?.ids ?? [];
+    result.selected = ids.length > 0 || mentioned?.ambiguous === true;
     if (!result.selected && !visible.some(({ status }) => status === "active")) return result;
     const role = await this.role(actor, taskId);
-    result.catalog.push(...this.catalog(this.usable(visible, actor, role)));
+    const available = visible.filter(({ id }) => !mentioned?.excluded.has(id));
+    result.catalog.push(...this.catalog(this.usable(available, actor, role)));
     if (!result.selected) return result;
     if (role === "ineligible") {
       result.notices.push(accessDenied);
+      return result;
+    }
+    if (mentioned?.ambiguous) {
+      result.notices.push(ambiguousConnection);
       return result;
     }
     let unavailableConnection: McpSelection["unavailable"];
@@ -1028,7 +1100,11 @@ export class WorkspaceMcp {
       }
     }
     if (!result.tools.length && !result.notices.length) result.notices.push(empty);
-    return { ...result, unavailable: unavailableConnection };
+    return {
+      ...result,
+      unavailable: unavailableConnection,
+      ...(mentioned?.excluded.size && { connectionIds: available.map(({ id }) => id) }),
+    };
   }
 
   /** This org's workspace connections and the actor's own private ones, in any state. */
@@ -1080,13 +1156,14 @@ export class WorkspaceMcp {
     if (!(await this.orgMatches(actor.orgId))) return { ok: false, message: missing };
     const role = await this.role(actor, task);
     if (role === "ineligible") return { ok: false, message: accessDenied };
-    let rows = this.usable(this.visible(actor), actor, role).filter(
+    const visible = this.visible(actor).filter(
       ({ id }) => !connectionIds || connectionIds.includes(id),
     );
+    let rows = this.usable(visible, actor, role);
     if (connection) {
-      const named = rows.filter(
-        ({ id, name }) => id === connection || name.toLowerCase() === connection.toLowerCase(),
-      );
+      const matches = preferActive(namedConnections(connection, visible));
+      if (matches.length > 1) return { ok: false, message: ambiguousConnection };
+      const named = rows.filter((row) => matches.some(({ id }) => row.id === id));
       if (!named.length) {
         const names = rows.map(({ name }) => name).join(", ") || "none";
         return {

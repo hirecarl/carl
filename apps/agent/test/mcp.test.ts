@@ -1313,6 +1313,245 @@ it("connects Plain with its required scopes and asks before opening customer con
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
 
+const oldConnectionNameIndex = `CREATE UNIQUE INDEX IF NOT EXISTS mcp_connections_name ON mcp_connections
+      (name COLLATE NOCASE, (CASE visibility WHEN 'private' THEN owner_member_id ELSE '' END))`;
+
+const customFramer = "c_aaaaaaaa";
+const presetFramer = "c_bbbbbbbb";
+const otherConnection = "c_cccccccc";
+const calendarConnection = "c_dddddddd";
+
+function connector(
+  workspace: string,
+  id: string,
+  name: string,
+  preset: keyof typeof mcpPresets | null,
+) {
+  return {
+    id,
+    workspace_id: workspaceId.parse(workspace),
+    org_id: null,
+    name,
+    preset,
+    url: preset ? mcpPresets[preset].url : "https://reports.example.test/mcp",
+    auth: "none",
+    visibility: "workspace",
+    owner_member_id: admin.memberId,
+    status: "active",
+    sdk_server_id: id,
+    origin_channel: anchor.channelId,
+    origin_thread_ts: anchor.threadTs,
+  } as const;
+}
+
+it("keeps the connection name index compatible with the old constructor", async () => {
+  const team = "T_MCP_INDEX_ROLLBACK";
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    store.create(connector(team, customFramer, "framer", null));
+    storage.sql.exec("DROP INDEX IF EXISTS mcp_connections_name");
+    storage.sql.exec("DROP INDEX IF EXISTS mcp_connections_name_kind");
+    storage.sql.exec(oldConnectionNameIndex);
+  });
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    store.create(connector(team, presetFramer, "Framer", "framer"));
+    storage.sql.exec(oldConnectionNameIndex);
+  });
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    expect(
+      new McpStore(storage)
+        .list()
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([customFramer, presetFramer]);
+  });
+});
+
+async function framerWorkspace(team: string) {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await runInDurableObject(stub, async (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    for (const row of [
+      connector(team, customFramer, "framer", null),
+      connector(team, presetFramer, "Framer", "framer"),
+      connector(team, otherConnection, "other", null),
+      connector(team, calendarConnection, "Google Calendar", "google-calendar"),
+    ]) {
+      store.create(row);
+      const name = "list_sites";
+      await store.replaceTools(
+        row.id,
+        new Map([
+          [
+            name,
+            {
+              name,
+              description: name,
+              input_schema: JSON.stringify(readArgs),
+              annotations: "{}",
+            },
+          ],
+        ]),
+      );
+    }
+  });
+  return stub;
+}
+
+it("keeps unrelated connections available when an ID disambiguates a connection", async () => {
+  const stub = await framerWorkspace("T_MCP_FRAMER_ROUTING");
+  for (const instruction of [
+    `use ${customFramer} and ${otherConnection} to compare`,
+    `use ${customFramer} and other to compare`,
+    `use ${customFramer} to list sites and add them to my Google Calendar`,
+  ]) {
+    const picked = await stub.mcpTools({ actor: admin, text: instruction });
+    const allowed = [customFramer, otherConnection, calendarConnection].sort();
+    expect(picked.catalog.map(({ connectionId: id }) => id).sort()).toEqual(allowed);
+    expect(picked.tools.map(({ connectionId: id }) => id)).toContain(customFramer);
+    const found = await stub.searchMcpTools({
+      actor: admin,
+      taskId: taskId.parse("framer-routing"),
+      query: "list sites",
+      ...(picked.connectionIds && { connectionIds: [...picked.connectionIds] }),
+    });
+    expect(found.ok && found.matches.map(({ name }) => name).sort()).toEqual(
+      allowed.map((id) => `${id}/list_sites`),
+    );
+  }
+  const both = await stub.mcpTools({
+    actor: admin,
+    text: `use ${customFramer} and ${presetFramer} to compare`,
+  });
+  expect(both.tools.map(({ connectionId: id }) => id).sort()).toEqual([customFramer, presetFramer]);
+  const unrelated = await stub.mcpTools({
+    actor: admin,
+    text: `use ${otherConnection} to compare`,
+  });
+  expect(unrelated.connectionIds).toBeUndefined();
+  expect(unrelated.catalog).toHaveLength(4);
+});
+
+it.each([
+  [customFramer, "disabled", presetFramer],
+  [presetFramer, "pending", customFramer],
+] as const)("uses the active Framer connection when %s is %s", async (inactive, status, active) => {
+  const stub = await framerWorkspace(`T_MCP_FRAMER_${status.toUpperCase()}`);
+  await runInDurableObject(
+    stub,
+    (agent) => agent.sql`UPDATE mcp_connections SET status = ${status} WHERE id = ${inactive}`,
+  );
+  for (const text of ["use framer", "List my Framer sites"]) {
+    await expect(stub.mcpTools({ actor: admin, text })).resolves.toMatchObject({
+      notices: [],
+      tools: [{ connectionId: active }],
+    });
+  }
+  await expect(
+    stub.mcpScheduleRoute({ actor: admin, text: "use framer: list sites" }),
+  ).resolves.toMatchObject({
+    kind: "connections",
+    connections: [{ id: active }],
+  });
+  await expect(
+    stub.searchMcpTools({
+      actor: admin,
+      taskId: taskId.parse("framer-active"),
+      query: "list sites",
+      connection: "Framer",
+    }),
+  ).resolves.toMatchObject({ ok: true, matches: [{ name: `${active}/list_sites` }] });
+});
+
+it.each([
+  ["framer", "Framer", "https://mcp.framer.com/mcp", ["mcp:project"], "none"],
+  ["make.com", "Make", "https://mcp.make.com/v2", undefined, "client_secret_post"],
+] as const)(
+  "connects %s alongside a legacy custom connection with the same name",
+  async (target, name, endpoint, scopes, tokenAuth) => {
+    const customEndpoint = "https://legacy.example.test/mcp";
+    const customName = name.toLowerCase();
+    mockMcp(customEndpoint, () => undefined, [{ name: "list_reports", inputSchema: readArgs }]);
+    const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_OAUTH");
+    const command = (action: Parameters<typeof stub.mcpCommand>[0]["action"]) =>
+      stub.mcpCommand({ actor: admin, ...anchor, action });
+    const custom = await command({ kind: "connect", target: customEndpoint, private: true });
+    expect((await browser(connectUrl(custom.text))).status).toBe(200);
+    const original = await stub.mcpTools({ actor: admin, text: "use legacy" });
+    const customId = connectionId.parse(original.tools[0]?.connectionId);
+    await runInDurableObject(
+      stub,
+      (agent) => agent.sql`UPDATE mcp_connections SET name = ${customName} WHERE id = ${customId}`,
+    );
+    expect((await stub.mcpTools({ actor: admin, text: `use ${name}` })).tools).toHaveLength(1);
+
+    const pkce = mockOAuthMcp(
+      endpoint,
+      [{ name: "preset_tool", inputSchema: readArgs }],
+      scopes,
+      tokenAuth === "client_secret_post",
+      tokenAuth,
+    );
+    const start = await command({ kind: "connect", target, private: false });
+    expect(start.text).toContain(`|Connect ${name}>`);
+    const url = connectUrl(start.text);
+    const claims = await new McpCrypto(env.MCP_TOKEN_ENCRYPTION_KEY).verify(tokenOf(url));
+    const presetId = connectionId.parse(claims?.connectionId);
+    const begin = await browser(url);
+    expect((await browser(approve(begin, pkce).href)).status).toBe(200);
+
+    expect(presetId).not.toBe(customId);
+    const listed = await command({ kind: "connections" });
+    expect(listed.text).toContain(`${customId} · ${customName} · legacy.example.test`);
+    expect(listed.text).toContain(`${presetId} · ${name} · ${new URL(endpoint).host}`);
+
+    const text = `use ${name}: list reports`;
+    const ambiguous = await stub.mcpTools({ actor: admin, text });
+    expect(ambiguous).toMatchObject({ selected: true, tools: [] });
+    expect(ambiguous.notices[0]).toContain("connection ID");
+    if (target === "framer") {
+      await expect(
+        stub.mcpTools({ actor: admin, text: "List my Framer sites" }),
+      ).resolves.toMatchObject({ selected: true, tools: [], notices: ambiguous.notices });
+    }
+    await expect(stub.mcpScheduleRoute({ actor: admin, text })).resolves.toMatchObject({
+      kind: "refused",
+      message: ambiguous.notices[0],
+    });
+    await expect(
+      stub.searchMcpTools({
+        actor: admin,
+        taskId: taskId.parse("legacy"),
+        query: "reports",
+        connection: name,
+      }),
+    ).resolves.toMatchObject({ ok: false, message: ambiguous.notices[0] });
+    for (const [id, tool] of [
+      [customId, "list_reports"],
+      [presetId, "preset_tool"],
+    ] as const) {
+      await expect(
+        stub.mcpTools({ actor: admin, text: `use ${id} to check ${target}` }),
+      ).resolves.toMatchObject({ connectionIds: [id], tools: [{ name: tool, connectionId: id }] });
+      await expect(
+        stub.mcpScheduleRoute({ actor: admin, text: `use ${id}: check ${target}` }),
+      ).resolves.toMatchObject({ kind: "connections", connections: [{ id }] });
+    }
+    expect((await command({ kind: "disconnect", id: customId })).text).toContain("Disconnected");
+    const remaining = await command({ kind: "connections" });
+    expect(remaining.text).toContain(presetId);
+    expect(remaining.text).not.toContain(customId);
+    expect(
+      (await command({ kind: "connect", target: customEndpoint, name: customName, private: true }))
+        .text,
+    ).toContain("Choose a distinct connection name");
+    await command({ kind: "disconnect", id: presetId });
+  },
+  25_000,
+);
+
 it.each([
   ["make.com", "Make", "https://mcp.make.com/v2", undefined, "client_secret_post"],
   ["framer", "Framer", "https://mcp.framer.com/mcp", ["mcp:project"], "none"],

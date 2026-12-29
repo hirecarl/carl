@@ -18,6 +18,7 @@ import worker from "../src/index.js";
 import { approvalJob, threadAgentName } from "../src/job.js";
 import type { ApprovalJob } from "../src/job.js";
 import { McpCrypto } from "../src/mcp/crypto.js";
+import { McpStore } from "../src/mcp/store.js";
 import { wireThread } from "../src/wiring/thread.js";
 
 const root = "https://carl.example.test";
@@ -1268,4 +1269,49 @@ it("queues a signed approval click from the interactivity route and acknowledges
     cardChannel: "C1",
     cardTs: "2.2",
   });
+});
+
+it("keeps unrelated tools and excludes the clashing account after an approval", async () => {
+  const team = workspaceId.parse("T_APPROVE_CONNECTION_CLASH");
+  const { stub, connectionId } = await connectMetrics(team);
+  const legacyId = "c_aaaaaaaa";
+  const otherId = "c_bbbbbbbb";
+  await runInDurableObject(stub, async (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    const row = store.get(connectionId);
+    if (!row) throw new Error("Expected the metrics connection");
+    const tools = new Map(store.tools(connectionId).map((tool) => [tool.name, tool]));
+    store.create({ ...row, id: otherId, sdk_server_id: otherId, name: "other" });
+    await store.replaceTools(otherId, tools);
+    store.setToolAccess(otherId, "get_report", admin, "allow");
+    storage.sql.exec(
+      "UPDATE mcp_connections SET name = 'Framer', preset = 'framer' WHERE id = ?",
+      connectionId,
+    );
+    store.create({ ...row, id: legacyId, sdk_server_id: legacyId, name: "framer" });
+    await store.replaceTools(legacyId, tools);
+  });
+  const search = toolStep("search_tools", { query: "get report" }, "search");
+  const model = scriptedModel([
+    search,
+    callTool(`${connectionId}/list_reports`, { query: "q4" }, "selected"),
+    toolStep("search_tools", { query: "get report" }, "resumed-search"),
+    callTool(`${legacyId}/get_report`, {}, "excluded"),
+    callTool(`${otherId}/get_report`, {}, "unrelated"),
+    textStep("Done."),
+  ]);
+  const thread = await ask(team, requester, `<@U_CARL> use ${connectionId} and other`, model);
+  const row = await onlyApproval(thread);
+  await thread.decideApproval(click(team, row, "approve", requester));
+
+  const prompt = (index: number) => JSON.stringify(model.doStreamCalls[index]?.prompt);
+  expect(prompt(0)).toContain(`other (${otherId})`);
+  expect(prompt(0)).not.toContain(`framer (${legacyId})`);
+  for (const index of [1, 3]) {
+    expect(prompt(index)).toContain(`${otherId}/get_report`);
+    expect(prompt(index)).not.toContain(`${legacyId}/get_report`);
+  }
+  expect(prompt(4)).toContain("Carl refused a tool outside this task's connections.");
+  expect(toolCalls.map(({ name }) => name)).toEqual(["list_reports", "get_report"]);
+  expect(await onlyApproval(thread)).toMatchObject({ status: "approved" });
 });

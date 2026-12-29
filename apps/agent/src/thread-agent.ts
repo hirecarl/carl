@@ -1338,7 +1338,7 @@ export class ThreadAgent extends Agent<Env> {
       if (selected) {
         if (selected.notices.length)
           await replyPrivately(deps.chat, ref, memberId, selected.notices.join("\n"));
-        const connectionIds = route?.connectionIds;
+        const connectionIds = route?.connectionIds ?? selected.connectionIds;
         const catalog = selected.catalog.filter(
           ({ connectionId }) => !connectionIds || connectionIds.includes(connectionId),
         );

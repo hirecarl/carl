@@ -57,7 +57,7 @@ export const mcpSearchRequest = z.object({
   /** A connection name or ID the model passed to narrow the search. */
   connection: z.string().min(1).max(64).optional(),
   /** A routed task's connections; search looks nowhere else. */
-  connectionIds: connectionId.array().max(24).optional(),
+  connectionIds: connectionId.array().optional(),
 });
 export type McpSearchRequest = z.input<typeof mcpSearchRequest>;
 

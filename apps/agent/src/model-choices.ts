@@ -1,9 +1,14 @@
 import type { ModelProvider, ModelSpec } from "@carl/core";
 import { DEFAULT_MODEL_ID, PRICED_MODELS } from "@carl/metering";
 
-// Opus 5.6 requires 30-day retention unless the provider account has an exemption.
+// These models require 30-day retention unless the provider account has an exemption.
 // https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements
-const requiresRetention = new Set(["claude-opus-5-6", "global.anthropic.claude-opus-5-6"]);
+const requiresRetention = new Set([
+  "claude-fable-5-2",
+  "claude-opus-5-6",
+  "global.anthropic.claude-fable-5-2",
+  "global.anthropic.claude-opus-5-6",
+]);
 
 /**
  * Models an admin may choose: priced, served by apps/agent and with a key.
