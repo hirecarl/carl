@@ -403,8 +403,6 @@ export class WorkspaceAgent extends Agent<Env> {
             return "Schedules that post to the owner's DM cannot be handed over.";
           if (!(await chat.isFullWorkspaceMember(account, member)))
             return "The recipient must be an active full member of this Slack workspace.";
-          if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
-            return "I couldn't verify that the recipient can access the destination channel.";
           if (schedule.connectionIds.length) {
             const selected = await this.mcpTools({
               actor: { memberId: member, orgId: schedule.orgId ?? undefined },
@@ -419,6 +417,8 @@ export class WorkspaceAgent extends Agent<Env> {
           }
           if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
             return "This schedule belongs to a different organization.";
+          if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
+            return "I couldn't verify that the recipient can access the destination channel.";
         } catch (error) {
           logger.warn("schedule.handover.validation_failed", { code: errorCode(error) });
           if (slackErrorCode(error) === "missing_scope")
@@ -426,11 +426,11 @@ export class WorkspaceAgent extends Agent<Env> {
           return "I couldn't verify the recipient's access. Try again later.";
         }
       },
-      sendOffer: async (schedule, member, offerId) => {
+      sendOffer: async (schedule, member, offerId, beforePost) => {
         const chosen = await this.threadModel(account);
         const model = schedule.model ??
           chosen.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
-        await chat.postHandoverOffer(
+        return chat.postHandoverOffer(
           account,
           member,
           handoverDetails(
@@ -442,6 +442,7 @@ export class WorkspaceAgent extends Agent<Env> {
           ),
           schedule.prompt,
           `${schedule.id}:${offerId}`,
+          beforePost,
         );
       },
       sendDm: (member, text) => chat.postDirectMessage(account, member, text),
@@ -1136,6 +1137,12 @@ export class WorkspaceAgent extends Agent<Env> {
     const parsed = slackScheduleMessage.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptSlack(parsed, () =>
       modeServices(this.env, this.config).scheduleSlackInstall(parsed.workspaceId),
+    );
+  }
+
+  hasActiveSlackSchedule(workspace: WorkspaceId, channelId: string) {
+    return this.schedulesFor(workspaceId.parse(workspace)).hasActiveSlackSchedule(
+      slackScheduleMessage.shape.channelId.parse(channelId),
     );
   }
 

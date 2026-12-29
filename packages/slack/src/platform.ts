@@ -222,9 +222,12 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     details: string,
     prompt: string,
     value: string,
+    beforePost: () => Promise<string | undefined>,
   ) {
     const client = await this.client(workspace);
     const channel = await openDm(client, member);
+    const failure = await beforePost();
+    if (failure) return failure;
     await slackCall("chat.postMessage", () =>
       client.chat.postMessage({
         channel,
