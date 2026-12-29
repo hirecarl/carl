@@ -168,6 +168,25 @@ describe("MCP presets", () => {
     }
   });
 
+  it("matches a domain alias as a host or subdomain, never inside a longer host", () => {
+    const connections = [{ name: "Make", preset: mcpPreset.enum["make-com"] }];
+    for (const request of [
+      "open <https://eu1.make.com/scenarios|eu1.make.com/scenarios>",
+      "check www.make.com.",
+      "use make.com",
+    ])
+      expect(selectConnections(request, connections)).toEqual(connections);
+    for (const request of [
+      "see how-to-make.com",
+      "read make.com.example.org",
+      "visit make.com-deals.example",
+      "go to remake.com",
+    ]) {
+      expect(couldSelectMcpConnection(request)).toBe(false);
+      expect(selectConnections(request, connections)).toEqual([]);
+    }
+  });
+
   it("uses private connections for Apollo, Superhuman Docs and Hex", () => {
     expect(findMcpPreset("Coda Docs")).toBe("coda-docs");
     expect(findMcpPreset("Superhuman Docs")).toBe("coda-docs");

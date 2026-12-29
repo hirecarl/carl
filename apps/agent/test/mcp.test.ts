@@ -1218,6 +1218,31 @@ it("connects monday.com by its key and asks before its GraphQL tool, which can w
   await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
 
+it("connects a preset under a numbered name when a custom connection holds its name", async () => {
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_NAMES");
+  const connect = (target: string, name?: string) =>
+    stub.mcpCommand({
+      actor: admin,
+      ...anchor,
+      action: { kind: "connect", target, private: false, ...(name && { name }) },
+    });
+  const list = async () =>
+    (await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "connections" } })).text;
+  // Added before Carl had a preset of this name.
+  await connect("https://other.example.test/mcp", "sitebuilder");
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec("UPDATE mcp_connections SET name = 'framer'");
+  });
+  for (const attempt of [1, 2]) {
+    const reply = await connect("framer");
+    expect(reply.text, String(attempt)).toContain("/mcp/connect/");
+    expect(
+      (await list()).split("\n").map((line) => line.split(" · ")[1]),
+      String(attempt),
+    ).toEqual(["framer", "Framer 2"]);
+  }
+});
+
 it("connects Close by its key and selects it by name with CRM, never the verb", async () => {
   const closeUrl = "https://mcp.close.com/mcp";
   const read: JSONSchema7 = { type: "object", properties: { query: { type: "string" } } };

@@ -340,7 +340,7 @@ export class WorkspaceMcp {
       .flatMap((row) => {
         const status = row.status.replace("_", " ");
         if (row.visibility === "workspace" || row.owner_member_id === member) {
-          return [{ name: row.name, status }];
+          return [{ name: row.name, preset: row.preset, status }];
         }
         return admin ? [{ name: "Private connection", status }] : [];
       });
@@ -732,18 +732,8 @@ export class WorkspaceMcp {
     );
   }
 
-  /** Runs in the connection name's lane, also used by `withConnection`. */
-  private async saveConnection(
-    connection: Pick<McpConnection, "name" | "preset" | "url" | "visibility">,
-    actor: McpActor,
-    ref: ConnectionOrigin,
-    app: McpOwnApp | undefined,
-  ): Promise<CommandReply> {
-    if (!(await this.orgMatches(actor.orgId))) return { text: missing };
-    const { name, preset, url, visibility } = connection;
-    // A private name is unique per owner: two members each connect their own Gmail. A workspace
-    // name is unique across every connection, so "use <name>" never means two things.
-    const clashing = this.store
+  private sharingName(name: string, visibility: McpConnection["visibility"], actor: McpActor) {
+    return this.store
       .list()
       .filter(
         (row) =>
@@ -752,6 +742,50 @@ export class WorkspaceMcp {
             row.visibility === "workspace" ||
             row.owner_member_id === actor.memberId),
       );
+  }
+
+  /**
+   * The name a preset connects under: the one it already has, else the vendor's, numbered when a
+   * connection added by URL holds it. Presets take no `as` name, so it could never connect.
+   */
+  private presetName(
+    { name, url, visibility }: Pick<McpConnection, "name" | "url" | "visibility">,
+    preset: McpPreset,
+    actor: McpActor,
+  ) {
+    const own = this.store
+      .list()
+      .find(
+        (row) =>
+          this.belongs(row, actor.orgId) &&
+          row.preset === preset &&
+          row.url === url &&
+          row.visibility === visibility &&
+          (visibility === "workspace" || this.owns(row, actor)),
+      );
+    if (own) return own.name;
+    const taken = (candidate: string) =>
+      this.sharingName(candidate, visibility, actor).some(
+        (row) => this.belongs(row, actor.orgId) && row.preset !== preset && row.url !== url,
+      );
+    let candidate = name;
+    for (let number = 2; taken(candidate); number++) candidate = `${name} ${String(number)}`;
+    return candidate;
+  }
+
+  /** Runs in the connection name's lane, also used by `withConnection`. */
+  private async saveConnection(
+    connection: Pick<McpConnection, "name" | "preset" | "url" | "visibility">,
+    actor: McpActor,
+    ref: ConnectionOrigin,
+    app: McpOwnApp | undefined,
+  ): Promise<CommandReply> {
+    if (!(await this.orgMatches(actor.orgId))) return { text: missing };
+    const { preset, url, visibility } = connection;
+    const name = preset ? this.presetName(connection, preset, actor) : connection.name;
+    // A private name is unique per owner: two members each connect their own Gmail. A workspace
+    // name is unique across every connection, so "use <name>" never means two things.
+    const clashing = this.sharingName(name, visibility, actor);
     const current = clashing.filter((row) => this.belongs(row, actor.orgId));
     const existing =
       current.find((row) => row.visibility === "workspace" || this.owns(row, actor)) ?? current[0];
@@ -789,6 +823,7 @@ export class WorkspaceMcp {
       workspace_id: this.services.workspace,
       org_id: actor.orgId ?? null,
       ...connection,
+      name,
       auth: preset ? mcpPresets[preset].auth : "oauth",
       owner_member_id: actor.memberId,
       status: "pending",

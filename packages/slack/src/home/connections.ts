@@ -9,26 +9,27 @@ import type { HomeSection } from "./view.js";
 const maxListed = 25;
 
 /**
- * The presets that no connection is named after yet, with their `connect` commands, personal
- * ones apart, then the ones this deployment can't sign in to.
+ * The words that `connect` takes for the presets not connected yet, personal ones apart, then the
+ * ones this deployment can't sign in to. Keys only: Slack limits this line to 3,000 characters.
  */
 function presetHint(
-  connected: readonly { readonly name: string }[],
+  connected: NonNullable<ConnectionsHome["mcp"]>,
   notSetUp: readonly McpPreset[],
 ) {
-  const names = new Set(connected.map(({ name }) => name.toLowerCase()));
+  // By preset, not name: a connection added by URL may be called what a preset is called.
   const open = mcpPreset.options.filter(
-    (preset) => !names.has(mcpPresets[preset].name.toLowerCase()),
+    (preset) => !connected.some((connection) => connection.preset === preset),
   );
   const ready = open.filter((preset) => !notSetUp.includes(preset));
   const missing = open.filter((preset) => notSetUp.includes(preset));
-  const command = (preset: McpPreset) => `${mcpPresets[preset].name} (\`connect ${preset}\`)`;
+  const words = (presets: readonly McpPreset[]) =>
+    presets.map((preset) => `\`${preset}\``).join(", ");
   // Personal presets such as Gmail: each member connects their own, so they're listed apart.
-  const listed = ready.filter((preset) => !mcpPresets[preset].private).map(command);
-  const personal = ready.filter((preset) => mcpPresets[preset].private).map(command);
+  const listed = ready.filter((preset) => !mcpPresets[preset].private);
+  const personal = ready.filter((preset) => mcpPresets[preset].private);
   return (
-    (listed.length ? ` Presets: ${listed.join(", ")}.` : "") +
-    (personal.length ? ` Connect your own: ${personal.join(", ")}.` : "") +
+    (listed.length ? ` Presets for \`connect\`: ${words(listed)}.` : "") +
+    (personal.length ? ` Connect your own: ${words(personal)}.` : "") +
     (missing.length
       ? ` Not set up on this deployment: ${missing.map((preset) => mcpPresets[preset].name).join(", ")}.`
       : "")

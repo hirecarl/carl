@@ -1353,8 +1353,12 @@ const explicitUse = new RegExp(usePrefix + "\\S", "iu");
 
 function mentionsAlias(text: string, alias: string, explicit: boolean) {
   const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const start = explicit ? usePrefix : "(?<![\\p{L}\\p{N}_])";
-  const end = explicit ? "(?![\\p{L}\\p{N}_-])" : "(?![\\p{L}\\p{N}_])";
+  // A domain names the vendor, its subdomains included, but never a longer or look-alike host.
+  const domain = alias.includes(".");
+  const wordStart = domain ? "(?<![\\p{L}\\p{N}_-])" : "(?<![\\p{L}\\p{N}_])";
+  const wordEnd = domain ? "(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])" : "(?![\\p{L}\\p{N}_])";
+  const start = explicit ? usePrefix : wordStart;
+  const end = explicit && !domain ? "(?![\\p{L}\\p{N}_-])" : wordEnd;
   return new RegExp(start + escaped + end, "iu").test(text);
 }
 
