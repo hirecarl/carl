@@ -479,7 +479,17 @@ hosted(
       role: "admin",
       connections: [],
       // No vendor OAuth apps are set in tests, so the presets that need one can't connect.
-      notSetUp: ["hubspot", "asana", "gmail", "google-calendar", "google-drive"],
+      notSetUp: [
+        "hubspot",
+        "asana",
+        "gmail",
+        "google-calendar",
+        "google-drive",
+        "google-docs",
+        "google-sheets",
+        "google-slides",
+        "bigquery",
+      ],
       ownAppRedirectUrl: `${env.CARL_AGENT_URL}/mcp/callback`,
     });
     const done = await startTavily(caller);

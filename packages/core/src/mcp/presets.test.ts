@@ -10,6 +10,39 @@ import {
   selectConnections,
 } from "./presets.js";
 
+/** Vendors that publish no tool names, or don't say which only read: every tool asks. */
+const unpublishedTools: ReadonlySet<string> = new Set([
+  "make-com",
+  "framer",
+  "webflow",
+  "wix",
+  "paypal",
+  "luma",
+  "instantly-ai",
+  "semrush",
+  "ahrefs",
+  "gusto-payroll",
+  "help-scout",
+  "clay-gtm",
+  "jotform",
+  "tally-forms",
+  "beehiiv",
+  "basecamp",
+  "fathom-notetaker",
+  "lucidchart",
+  "contentful",
+  "sanity-io",
+  "paddle-billing",
+  "resend-email",
+  "brevo",
+  "netlify",
+  "railway-app",
+  "prisma",
+  "postman-api",
+  "launchdarkly",
+  "shortcut-app",
+]);
+
 describe("MCP presets", () => {
   it.each(mcpPreset.options)(
     "%s points at a vendor HTTPS endpoint and uses the expected default Auto policy",
@@ -17,9 +50,8 @@ describe("MCP presets", () => {
       const { url, auth, key, docs, readOnly } = mcpPresets[preset];
       expect(new URL(url).protocol).toBe("https:");
       expect(new URL(docs).protocol).toBe("https:");
-      if (preset === "make-com" || preset === "framer") {
+      if (unpublishedTools.has(preset)) {
         expect(readOnly.size).toBe(0);
-        expect(mcpPresets[preset].private).toBe(true);
       } else {
         expect(readOnly.size).toBeGreaterThan(0);
       }
@@ -76,6 +108,52 @@ describe("MCP presets", () => {
       "hex-tech": ["oauth", "https://app.hex.tech/mcp"],
       "make-com": ["oauth", "https://mcp.make.com/v2"],
       framer: ["oauth", "https://mcp.framer.com/mcp"],
+      "google-docs": ["oauth", "https://docsmcp.googleapis.com/mcp/v1self"],
+      "google-sheets": ["oauth", "https://sheetsmcp.googleapis.com/mcp/v1self"],
+      "google-slides": ["oauth", "https://slidesmcp.googleapis.com/mcp/v1self"],
+      bigquery: ["oauth", "https://bigquery.googleapis.com/mcp"],
+      webflow: ["oauth", "https://mcp.webflow.com/mcp"],
+      wix: ["oauth", "https://mcp.wix.com/mcp"],
+      paypal: ["oauth", "https://mcp.paypal.com/mcp"],
+      typeform: ["oauth", "https://api.typeform.com/mcp"],
+      luma: ["oauth", "https://mcp.luma.com"],
+      "mercury-bank": ["oauth", "https://mcp.mercury.com/mcp"],
+      brex: ["oauth", "https://api.brex.com/mcp"],
+      slite: ["oauth", "https://api.slite.com/mcp"],
+      "customer-io": ["oauth", "https://mcp.customer.io/mcp"],
+      zapier: ["bearer", "https://mcp.zapier.com/api/v1/connect"],
+      "instantly-ai": ["oauth", "https://mcp.instantly.ai/mcp"],
+      "meta-ads": ["bearer", "https://mcp.facebook.com/ads"],
+      semrush: ["oauth", "https://mcp.semrush.com/v2/mcp"],
+      ahrefs: ["oauth", "https://api.ahrefs.com/mcp/mcp"],
+      "gusto-payroll": ["oauth", "https://mcp.api.gusto.com"],
+      "help-scout": ["oauth", "https://mcp.helpscout.net/mcp"],
+      "clay-gtm": ["oauth", "https://api.clay.com/v3/mcp"],
+      "pylon-support": ["oauth", "https://mcp.usepylon.com"],
+      jotform: ["oauth", "https://mcp.jotform.com"],
+      "tally-forms": ["oauth", "https://api.tally.so/mcp"],
+      beehiiv: ["oauth", "https://mcp.beehiiv.com/mcp"],
+      basecamp: ["oauth", "https://mcp.basecamp.com/mcp"],
+      "fathom-notetaker": ["oauth", "https://api.fathom.ai/mcp"],
+      lucidchart: ["oauth", "https://mcp.lucid.app/mcp"],
+      contentful: ["oauth", "https://mcp.contentful.com/mcp"],
+      "sanity-io": ["oauth", "https://mcp.sanity.io"],
+      "paddle-billing": ["oauth", "https://mcp.paddle.com/mcp"],
+      "resend-email": ["oauth", "https://mcp.resend.com/mcp"],
+      brevo: ["oauth", "https://mcp.brevo.com/v1/brevo/mcp"],
+      datadog: ["bearer", "https://mcp.datadoghq.com/v1/mcp"],
+      grafana: ["oauth", "https://mcp.grafana.com/mcp"],
+      netlify: ["oauth", "https://mcp.netlify.com/mcp"],
+      "railway-app": ["oauth", "https://mcp.railway.com"],
+      planetscale: ["oauth", "https://mcp.pscale.dev/mcp/planetscale"],
+      prisma: ["oauth", "https://mcp.prisma.io/mcp"],
+      buildkite: ["oauth", "https://mcp.buildkite.com/mcp"],
+      "honeycomb-io": ["oauth", "https://mcp.honeycomb.io/mcp"],
+      "axiom-co": ["oauth", "https://mcp.axiom.co/mcp"],
+      "better-stack": ["oauth", "https://mcp.betterstack.com"],
+      "postman-api": ["oauth", "https://mcp.postman.com/mcp"],
+      launchdarkly: ["oauth", "https://mcp.launchdarkly.com/mcp"],
+      "shortcut-app": ["oauth", "https://mcp.shortcut.com/mcp"],
     });
   });
 
@@ -85,6 +163,7 @@ describe("MCP presets", () => {
     expect(findMcpPreset("confluence")).toBe("atlassian");
     expect(findMcpPreset("GCal")).toBe("google-calendar");
     expect(findMcpPreset("salesforce")).toBeUndefined();
+    expect(findMcpPreset("Google Sheets")).toBe("google-sheets");
   });
 
   it("selects a preset connection when a request names the product it covers", () => {
@@ -187,6 +266,28 @@ describe("MCP presets", () => {
     }
   });
 
+  it.each([
+    "a shortcut",
+    "lumps of clay",
+    "resend that",
+    "instantly",
+    "with gusto",
+    "by the railway",
+  ])("does not read the everyday words in %s as a preset", (text) => {
+    expect(couldSelectMcpConnection(text)).toBe(false);
+  });
+
+  it("keeps sign-ins to bank, payment, payroll and Google accounts private", () => {
+    for (const preset of [
+      "paypal",
+      "mercury-bank",
+      "brex",
+      "gusto-payroll",
+      "google-docs",
+    ] as const)
+      expect(mcpPresets[preset].private).toBe(true);
+  });
+
   it("uses private connections for Apollo, Superhuman Docs and Hex", () => {
     expect(findMcpPreset("Coda Docs")).toBe("coda-docs");
     expect(findMcpPreset("Superhuman Docs")).toBe("coda-docs");
@@ -216,7 +317,15 @@ describe("presets with a pre-registered OAuth client", () => {
   });
 
   it("keep Google's personal data private and ask only for the documented scopes", () => {
-    for (const preset of ["gmail", "google-calendar", "google-drive"] as const) {
+    for (const preset of [
+      "gmail",
+      "google-calendar",
+      "google-drive",
+      "google-docs",
+      "google-sheets",
+      "google-slides",
+      "bigquery",
+    ] as const) {
       const { private: personal, oauthClient } = mcpPresets[preset];
       expect(personal).toBe(true);
       expect(oauthClient?.params).toEqual({ access_type: "offline", prompt: "consent" });
@@ -363,6 +472,45 @@ describe("preset tool policy defaults", () => {
     ["hex-tech", "search_projects", "auto"],
     ["hex-tech", "get_thread", "ask"],
     ["hex-tech", "run_notebook", "ask"],
+    ["google-docs", "read_doc", "auto"],
+    ["google-sheets", "get_spreadsheet", "auto"],
+    ["google-slides", "read_presentation", "auto"],
+    ["bigquery", "list_dataset_ids", "auto"],
+    ["typeform", "accounts-list_accounts", "auto"],
+    ["mercury-bank", "getCurrentDate", "auto"],
+    ["brex", "get_user_myself", "auto"],
+    ["slite", "get-note", "auto"],
+    ["customer-io", "cio_read_api", "auto"],
+    ["zapier", "inspect_zapier_actions", "auto"],
+    ["meta-ads", "ads_get_ad_accounts", "auto"],
+    ["pylon-support", "search_issues", "auto"],
+    ["datadog", "search_datadog_events", "auto"],
+    ["grafana", "search_dashboards", "auto"],
+    ["planetscale", "list_organizations", "auto"],
+    ["buildkite", "current_user", "auto"],
+    ["honeycomb-io", "get_workspace_context", "auto"],
+    ["axiom-co", "listDatasets", "auto"],
+    ["better-stack", "monitors", "auto"],
+    ["google-docs", "update_doc", "ask"],
+    ["google-sheets", "update_values", "ask"],
+    ["google-slides", "update_presentation", "ask"],
+    ["bigquery", "execute_sql", "ask"],
+    ["typeform", "forms-public_patch_form", "ask"],
+    ["mercury-bank", "requestSendMoney", "ask"],
+    ["brex", "create_spend_limit", "ask"],
+    ["slite", "create-note", "ask"],
+    ["customer-io", "cio_write_api", "ask"],
+    ["zapier", "execute_zapier_write_action", "ask"],
+    ["meta-ads", "ads_create_campaign", "ask"],
+    ["datadog", "create_datadog_monitor", "ask"],
+    ["grafana", "update_dashboard", "ask"],
+    ["planetscale", "execute_write_query", "ask"],
+    ["buildkite", "cancel_build", "ask"],
+    ["honeycomb-io", "create_board", "ask"],
+    ["axiom-co", "createMonitor", "ask"],
+    ["better-stack", "remove_monitor", "ask"],
+    ["pylon-support", "send_issue_reply", "ask"],
+    ["webflow", "any_tool", "ask"],
   ] as const)("%s %s is %s", (preset, name, expected) => {
     expect(decideToolPolicy({ ...tool, name }, { preset }, clean)).toBe(expected);
   });

@@ -64,3 +64,79 @@ All four use OAuth, and each tool outside its Auto list asks, as above.
 Carl requests `client_secret_post` when dynamically registering with Make and Superhuman Docs.
 
 Both connections are private to the member who signs in. Neither vendor publishes tool names, so both Auto lists are empty and every tool asks by default.
+
+## Addendum, 2026-12-29: 46 more presets
+
+A preset is added only where the vendor documents its own remote server and Carl has a way to sign in. Each endpoint passed `pnpm check:presets`. We registered no client and signed in to none of them, so a vendor that refuses Carl's redirect URL at registration or token exchange would show only on first use.
+
+| Preset | Endpoint | Sign-in | Visibility | Auto list | Source |
+| --- | --- | --- | --- | --- | --- |
+| Google Docs | `https://docsmcp.googleapis.com/mcp/v1self` | Operator’s Google client | private | 1 reads | [docs](https://developers.google.com/workspace/docs/api/guides/configure-mcp-server) |
+| Google Sheets | `https://sheetsmcp.googleapis.com/mcp/v1self` | Operator’s Google client | private | 2 reads | [docs](https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server) |
+| Google Slides | `https://slidesmcp.googleapis.com/mcp/v1self` | Operator’s Google client | private | 3 reads | [docs](https://developers.google.com/workspace/slides/api/guides/configure-mcp-server) |
+| BigQuery | `https://bigquery.googleapis.com/mcp` | Operator’s Google client | private | 5 reads | [docs](https://docs.cloud.google.com/bigquery/docs/use-bigquery-mcp) |
+| Webflow | `https://mcp.webflow.com/mcp` | DCR or client metadata document | private | empty | [docs](https://developers.webflow.com/mcp/reference/overview) |
+| Wix | `https://mcp.wix.com/mcp` | DCR or client metadata document | private | empty | [docs](https://dev.wix.com/docs/api-reference/articles/ai-tools/wix-mcp/about-the-wix-mcp) |
+| PayPal | `https://mcp.paypal.com/mcp` | DCR or client metadata document | private | empty | [docs](https://developer.paypal.com/ai-tools/mcp-server) |
+| Typeform | `https://api.typeform.com/mcp` | DCR or client metadata document | workspace | 13 reads | [docs](https://www.typeform.com/developers/mcp/) |
+| Luma | `https://mcp.luma.com` | DCR or client metadata document | private | empty | [docs](https://help.luma.com/p/mcp) |
+| Mercury | `https://mcp.mercury.com/mcp` | DCR or client metadata document | private | 14 reads | [docs](https://docs.mercury.com/docs/supported-tools-on-mercury-mcp) |
+| Brex | `https://api.brex.com/mcp` | DCR or client metadata document | private | 16 reads | [docs](https://developer.brex.com/docs/mcp) |
+| Slite | `https://api.slite.com/mcp` | DCR or client metadata document | workspace | 15 reads | [docs](https://slite.com/help/oXj1LxWD_9C16R/Slite-MCP-Tools) |
+| Customer.io | `https://mcp.customer.io/mcp` | DCR or client metadata document | workspace | 6 reads | [docs](https://docs.customer.io/ai/mcp/get-started/) |
+| Zapier | `https://mcp.zapier.com/api/v1/connect` | Bearer key | private | 6 reads | [docs](https://docs.zapier.com/mcp/get-started/authentication) |
+| Instantly | `https://mcp.instantly.ai/mcp` | DCR or client metadata document | workspace | empty | [docs](https://developer.instantly.ai/mcp/introduction) |
+| Meta Ads | `https://mcp.facebook.com/ads` | Bearer key | workspace | 15 reads | [docs](https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started) |
+| Semrush | `https://mcp.semrush.com/v2/mcp` | DCR or client metadata document | workspace | empty | [docs](https://developer.semrush.com/api/v4/semrush-mcp/server-setup) |
+| Ahrefs | `https://api.ahrefs.com/mcp/mcp` | DCR or client metadata document | workspace | empty | [docs](https://docs.ahrefs.com/mcp/docs/introduction) |
+| Gusto | `https://mcp.api.gusto.com` | DCR or client metadata document | private | empty | [docs](https://gusto.com/product/integrations/gusto-mcp) |
+| Help Scout | `https://mcp.helpscout.net/mcp` | DCR or client metadata document | private | empty | [docs](https://docs.helpscout.com/article/1779-connect-your-ai-agent-with-help-scout-to-search-conversations-and-pull-reports) |
+| Clay | `https://api.clay.com/v3/mcp` | DCR or client metadata document | workspace | empty | [docs](https://university.clay.com/docs/connect-to-clay-mcp) |
+| Pylon | `https://mcp.usepylon.com` | DCR or client metadata document | workspace | 15 reads | [docs](https://docs.usepylon.com/pylon-docs/integrations/pylon-mcp) |
+| Jotform | `https://mcp.jotform.com` | DCR or client metadata document | private | empty | [docs](https://www.jotform.com/developers/mcp/) |
+| Tally | `https://api.tally.so/mcp` | DCR or client metadata document | workspace | empty | [docs](https://developers.tally.so/api-reference/mcp) |
+| beehiiv | `https://mcp.beehiiv.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://www.beehiiv.com/support/article/39255979546263-getting-started-with-the-beehiiv-mcp) |
+| Basecamp | `https://mcp.basecamp.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://basecamp.com/agents) |
+| Fathom | `https://api.fathom.ai/mcp` | DCR or client metadata document | private | empty | [docs](https://developers.fathom.ai/mcp-docs) |
+| Lucid | `https://mcp.lucid.app/mcp` | DCR or client metadata document | private | empty | [docs](https://help.lucid.co/hc/en-us/articles/42578801807508-Integrate-Lucid-with-AI-tools-using-the-Lucid-MCP-server) |
+| Contentful | `https://mcp.contentful.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://www.contentful.com/developers/docs/tools/mcp-server/) |
+| Sanity | `https://mcp.sanity.io` | DCR or client metadata document | workspace | empty | [docs](https://www.sanity.io/docs/ai/mcp-server) |
+| Paddle | `https://mcp.paddle.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://developer.paddle.com/sdks/ai/paddle-mcp) |
+| Resend | `https://mcp.resend.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://resend.com/docs/mcp-server) |
+| Brevo | `https://mcp.brevo.com/v1/brevo/mcp` | DCR or client metadata document | workspace | empty | [docs](https://developers.brevo.com/docs/mcp-protocol) |
+| Datadog | `https://mcp.datadoghq.com/v1/mcp` | Bearer key | workspace | 16 reads | [docs](https://docs.datadoghq.com/mcp_server/setup/) |
+| Grafana Cloud | `https://mcp.grafana.com/mcp` | DCR or client metadata document | workspace | 19 reads | [docs](https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/) |
+| Netlify | `https://mcp.netlify.com/mcp` | DCR or client metadata document | private | empty | [docs](https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/) |
+| Railway | `https://mcp.railway.com` | DCR or client metadata document | private | empty | [docs](https://docs.railway.com/ai/mcp-server) |
+| PlanetScale | `https://mcp.pscale.dev/mcp/planetscale` | DCR or client metadata document | workspace | 15 reads | [docs](https://planetscale.com/docs/connect/mcp) |
+| Prisma | `https://mcp.prisma.io/mcp` | DCR or client metadata document | private | empty | [docs](https://www.prisma.io/docs/ai/mcp-tools) |
+| Buildkite | `https://mcp.buildkite.com/mcp` | DCR or client metadata document | workspace | 16 reads | [docs](https://buildkite.com/docs/apis/mcp-server/tools) |
+| Honeycomb | `https://mcp.honeycomb.io/mcp` | DCR or client metadata document | workspace | 15 reads | [docs](https://docs.honeycomb.io/integrations/mcp/tools) |
+| Axiom | `https://mcp.axiom.co/mcp` | DCR or client metadata document | workspace | 15 reads | [docs](https://axiom.co/docs/console/intelligence/mcp-server/tools) |
+| Better Stack | `https://mcp.betterstack.com` | DCR or client metadata document | workspace | 1 reads | [docs](https://betterstack.com/docs/mcp/tools/) |
+| Postman | `https://mcp.postman.com/mcp` | DCR or client metadata document | private | empty | [docs](https://learning.postman.com/docs/developer/postman-api/postman-mcp-server/overview/) |
+| LaunchDarkly | `https://mcp.launchdarkly.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://launchdarkly.com/docs/home/getting-started/mcp-hosted) |
+| Shortcut | `https://mcp.shortcut.com/mcp` | DCR or client metadata document | workspace | empty | [docs](https://www.shortcut.com/help/integrations/mcp-server/) |
+
+An Auto list is empty where the vendor publishes no tool names or doesn't say which only read. Sign-ins to personal, banking, payment, payroll and site-builder accounts are private to the member who connects them. Loom's tools are part of the Atlassian server, so the Atlassian preset covers them.
+
+Two fixes come with this. A preset whose name a connection added by URL already holds now connects as `<name> 2`, because a preset takes no `as` name. A domain alias such as `make.com` matches the domain and its subdomains, not a longer or look-alike host.
+
+With this many presets, listing every key in the `connect` help line and the model’s `connect` tool definition would cost more than all the other tool definitions together. Both now name only examples; an unknown target is answered with the full list.
+
+### Left out
+
+| Apps | Why |
+| --- | --- |
+| Figma, Canva, Square, Ramp, Gamma, Dropbox | Accept only clients or redirect URLs the vendor has approved. |
+| PagerDuty | No dynamic registration; client metadata documents only from listed clients. An admin's own OAuth app works by URL. |
+| SonarQube Cloud | OAuth only for approved clients; the token setup also sends a second header, which Carl can't. |
+| Salesforce, Box, Zoom, Gong, DocuSign, Xero, Wrike, Front | Need an app registered in the customer's account (and, for DocuSign production, Docusign's approval). Connect by URL with [your own OAuth app](0041-own-oauth-app-for-mcp.md). |
+| Microsoft 365 (Outlook, OneDrive, SharePoint) | Needs an Entra app and tenant settings. |
+| Rippling, Odoo, n8n, Snowflake, Databricks | Each customer has their own server URL. Connect by URL. |
+| QuickBooks, Shopify | No public official MCP endpoint we could confirm for store or company data. |
+| Zendesk, Mailchimp | The vendor's docs we read describe no account MCP server, though a host answers. |
+| Google Analytics, Google Ads, Search Console | No Google-hosted MCP server. |
+| Convex, Deepgram | No hosted MCP server documented. |
+| Triple Whale | Its help article could not be read; its documented key goes in an `x-api-key` header. |
+| Otter, Read.ai, tl;dv, SurveyMonkey, Ashby | A live host or a claim, but no vendor page we could read with an endpoint. |

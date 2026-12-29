@@ -64,7 +64,7 @@ MCP_HUBSPOT_CLIENT_SECRET=
 # Asana preset.
 MCP_ASANA_CLIENT_ID=
 MCP_ASANA_CLIENT_SECRET=
-# Gmail, Google Calendar and Google Drive presets.
+# Google presets: Gmail, Calendar, Drive, Docs, Sheets, Slides and BigQuery.
 MCP_GOOGLE_CLIENT_ID=
 MCP_GOOGLE_CLIENT_SECRET=
 # Optional, any vendor: MCP_<VENDOR>_WORKSPACES limits its presets to these Slack team IDs
