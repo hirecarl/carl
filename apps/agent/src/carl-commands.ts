@@ -113,7 +113,14 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
   }
 
   return {
-    connect: (input) => connection({ kind: "connect", ...input }),
+    connect: ({ target, ...input }) => {
+      const api = /^api\s+(\S+)$/i.exec(target.trim())?.[1];
+      return connection(
+        api
+          ? { kind: "connect-api", target: api, ...input }
+          : { kind: "connect", target, ...input },
+      );
+    },
     listConnections: () => connection({ kind: "connections" }),
     manageConnection: ({ id, action }) => connection({ kind: action, id }),
     setToolAccess: ({ id, tool, access }) => connection({ kind: access, id, tool }),

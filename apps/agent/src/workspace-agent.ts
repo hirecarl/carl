@@ -84,6 +84,7 @@ import {
   ownAppPurpose,
   preRegisteredSignIn,
 } from "./mcp/oauth.js";
+import { RestClient } from "./mcp/rest.js";
 import { McpStore } from "./mcp/store.js";
 import { WorkspaceMcp, mcpSetupRequired } from "./mcp/workspace.js";
 import type {
@@ -587,6 +588,7 @@ export class WorkspaceAgent extends Agent<Env> {
         chat,
         currentOrg,
         audit: this.audit.setting,
+        rest: new RestClient(store, cipher, allowPrivate),
         webUrl: config.CARL_MODE === "hosted" ? config.CARL_WEB_URL : undefined,
         client: new WorkspaceMcpClient(
           this.mcp,

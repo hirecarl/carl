@@ -838,6 +838,66 @@ it("asks before a custom read-only-hinted tool, then runs it once after the requ
   });
 }, 20_000);
 
+it("shows the request a REST API call sends, then sends it once after approval", async () => {
+  const team = workspaceId.parse("T_APPROVE_REST");
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const start = await stub.mcpCommand({
+    actor: { memberId: admin },
+    channelId: channel,
+    threadTs,
+    action: {
+      kind: "connect-api",
+      target: "https://api.shop.example.test/v2",
+      name: "shop",
+      private: false,
+    },
+  });
+  const url = z.url().parse(/<(https?:[^|>]+)\|/.exec(start.text)?.[1]);
+  const token = new URL(url).pathname.split("/").at(-1) ?? "";
+  const claims = await new McpCrypto(env.MCP_TOKEN_ENCRYPTION_KEY).verify(token);
+  const body = new FormData();
+  const fields = { token, type: "bearer", secret: "fixture-api-key", reads: "run" };
+  for (const [key, value] of Object.entries({
+    ...fields,
+    name: "",
+    username: "",
+    openapi_url: "",
+  }))
+    body.set(key, value);
+  const connected = await worker.fetch(
+    new Request(url, { method: "POST", body }),
+    env,
+    createExecutionContext(),
+  );
+  expect(connected.status).toBe(200);
+  const received: unknown[] = [];
+  network.use(
+    http.post("https://api.shop.example.test/v2/customers", async ({ request }) => {
+      received.push(await request.json());
+      return HttpResponse.json({ id: "cus_9" }, { status: 201 });
+    }),
+  );
+  const model = scriptedModel([
+    callTool(`${claims?.connectionId ?? ""}/send_request`, {
+      method: "POST",
+      path: "/customers",
+      body: { name: "Example" },
+    }),
+    textStep("Created."),
+  ]);
+  const thread = await ask(team, requester, "<@U_CARL> use shop to add a customer", model);
+  const row = await onlyApproval(thread);
+  const blocks = cardPosts()[0]?.fields.blocks ?? "";
+  expect(blocks).toContain("Sends POST api.shop.example.test/v2/customers");
+  expect(blocks).toContain('\\"name\\": \\"Example\\"');
+  expect(received).toEqual([]);
+
+  await thread.decideApproval(click(team, row, "approve", requester));
+  expect(received).toEqual([{ name: "Example" }]);
+  expect(JSON.stringify(model.doStreamCalls.at(-1)?.prompt)).toContain("cus_9");
+  expect(JSON.stringify([slack, model.doStreamCalls])).not.toContain("fixture-api-key");
+}, 20_000);
+
 it("runs nothing on reject, gives the model the rejection and deletes stored results", async () => {
   const team = workspaceId.parse("T_APPROVE_REJECT");
   const { model, thread, row } = await askForReports(team, "Okay, I didn't run it.");

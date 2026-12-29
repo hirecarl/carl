@@ -61,6 +61,7 @@ async function runMcpCall(
     tool: call.tool,
     args,
     approved: true,
+    ...(call.request && { request: call.request }),
     deadline: Date.now() + approvedMcpDeadlineMs,
   });
   logger.info("approval.call.finished", {
