@@ -20,6 +20,7 @@ function setup(untrusted = false) {
     listMemory: vi.fn<CarlCommands["listMemory"]>().mockResolvedValue("saved facts"),
     editMemory: vi.fn<CarlCommands["editMemory"]>().mockResolvedValue("fact updated"),
     deleteMemory: vi.fn<CarlCommands["deleteMemory"]>().mockResolvedValue("fact deleted"),
+    changeSkill: vi.fn<CarlCommands["changeSkill"]>().mockResolvedValue("skill saved"),
   };
   const gate = new ToolGate(true, untrusted);
   return { commands, gate, tools: carlTools(commands, gate) };
@@ -249,10 +250,47 @@ it("rejects a non-positive memory ID", () => {
   expect(schema.safeParse({ id: 0, action: "delete" }).success).toBe(false);
 });
 
-it("includes all twelve tool definitions in the estimate and stays under 4,500 bytes", () => {
+it("includes all thirteen tool definitions in the estimate and stays under 4,500 bytes", () => {
   const { tools } = setup();
   const definitions = JSON.parse(carlToolsEstimate) as { name: string }[];
-  expect(definitions).toHaveLength(12);
+  expect(definitions).toHaveLength(13);
   expect(definitions.map(({ name }) => name).sort()).toEqual(Object.keys(tools).sort());
   expect(new TextEncoder().encode(carlToolsEstimate).byteLength).toBeLessThan(4_500);
+});
+
+const skill = {
+  action: "save",
+  name: "weekly-report",
+  scope: "workspace",
+  description: "Writes the weekly report.",
+  instructions: "Do the work.",
+} as const;
+
+it("holds every skill change, so a member sees the exact text first", async () => {
+  for (const action of ["save", "delete", "add"] as const) {
+    const { commands, gate, tools } = setup();
+    const args = { ...skill, action };
+    expect(await executeTool(tools.change_skill.execute, args)).toBe(waiting);
+    expectNoCommandCalls(commands);
+    expect(gate.pending).toEqual({ kind: "carl", toolCallId: "t", tool: "change_skill", args });
+  }
+});
+
+it("warns on the approval when the task read text from outside", async () => {
+  const { commands, gate, tools } = setup(true);
+  await executeTool(tools.change_skill.execute, skill);
+  const call = gate.pending;
+  if (call?.kind !== "carl") throw new Error("Expected a held call");
+  expect(call.args).toEqual({ ...skill, warning: expect.stringContaining("other people") as string });
+  expect(await runApprovedCarlCall(commands, call)).toBe("skill saved");
+  expect(commands.changeSkill).toHaveBeenCalledWith(call.args);
+});
+
+it("shows the largest skill a chat can save on the approval, and refuses a larger one", async () => {
+  const { gate, tools } = setup(true);
+  const instructions = "\n".repeat(12_000);
+  await executeTool(tools.change_skill.execute, { ...skill, instructions });
+  expect(gate.pending).toMatchObject({ args: { instructions } });
+  const schema = zodSchema(tools.change_skill.inputSchema);
+  expect(schema.safeParse({ ...skill, instructions: `${instructions}x` }).success).toBe(false);
 });

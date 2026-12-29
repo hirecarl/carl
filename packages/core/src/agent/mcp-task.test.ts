@@ -344,6 +344,7 @@ function mockCommands() {
     listMemory: vi.fn<CarlCommands["listMemory"]>(),
     editMemory: vi.fn<CarlCommands["editMemory"]>(),
     deleteMemory: vi.fn<CarlCommands["deleteMemory"]>(),
+    changeSkill: vi.fn<CarlCommands["changeSkill"]>(),
   };
 }
 

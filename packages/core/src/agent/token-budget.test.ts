@@ -52,6 +52,7 @@ const task = {
     listMemory: done,
     editMemory: done,
     deleteMemory: done,
+    changeSkill: done,
   },
 } satisfies Parameters<typeof runMcpTask>[0];
 

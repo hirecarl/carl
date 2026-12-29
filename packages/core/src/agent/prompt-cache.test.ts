@@ -1,4 +1,4 @@
-import { tool } from "ai";
+import { asSchema, tool } from "ai";
 import type { ModelMessage, ToolSet } from "ai";
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -66,4 +66,18 @@ it("derives a stable session ID per thread without the Slack IDs", async () => {
   expect(session).toMatch(/^carl-[0-9a-f]{32}$/);
   expect(await threadSessionId(ref)).toBe(session);
   expect(await threadSessionId({ ...ref, threadTs: "1.2" })).not.toBe(session);
+});
+
+it("sends input schemas without the $schema line and still validates input", async () => {
+  const search = tool({ description: "Search", inputSchema: z.object({ query: z.string() }), execute: () => "" });
+  const tools: ToolSet = { search };
+  const schema = asSchema(request(tools).tools.search?.inputSchema);
+  expect(await schema.jsonSchema).toEqual({
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+    additionalProperties: false,
+  });
+  expect(await schema.validate?.({ query: 1 })).toMatchObject({ success: false });
+  expect(await schema.validate?.({ query: "a" })).toEqual({ success: true, value: { query: "a" } });
 });

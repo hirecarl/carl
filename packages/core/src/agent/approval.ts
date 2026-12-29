@@ -41,6 +41,8 @@ export interface SuspendedTask {
   readonly grantUntrusted?: boolean | undefined;
   readonly modelOverride?: ModelSpec | undefined;
   readonly scheduleModel?: ModelSpec | undefined;
+  /** The member's personal skills this task may load, by name (ADR 0047). */
+  readonly personalSkills?: readonly string[] | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
   readonly mcp?:
     | {
@@ -64,6 +66,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   grantUntrusted: z.boolean().optional(),
   modelOverride: modelSpec.optional(),
   scheduleModel: modelSpec.optional(),
+  personalSkills: z.array(z.string()).optional(),
   mcp: z
     .object({
       actor: mcpActor,
@@ -194,6 +197,7 @@ const subjects: Partial<Record<CarlToolName, string>> = {
   manage_schedule: "schedule",
   schedule_webhook: "the webhook of schedule",
   change_memory: "saved fact",
+  change_skill: "skill",
 };
 
 function plain(value: JSONValue | undefined) {
@@ -214,6 +218,6 @@ export function describePendingCall(call: PendingCall): {
   const verb = action.charAt(0).toUpperCase() + action.slice(1);
   return {
     tool: action,
-    description: `${verb} ${subject} ${plain(call.args.id) ?? ""}.`.replace(" .", "."),
+    description: `${verb} ${subject} ${plain(call.args.id ?? call.args.name) ?? ""}.`.replace(" .", "."),
   };
 }

@@ -6,6 +6,7 @@ import type { ModelKeyProvider, ModelSpec } from "../model.js";
 import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
 import type { CarlCommands } from "./carl-tools.js";
+import type { SkillSource } from "./skill-tools.js";
 import type { StoppedBilling } from "./stopped-spend.js";
 
 export interface TaskInput {
@@ -70,6 +71,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly recall?: (ref: ThreadRef, request: string) => Promise<readonly string[]>;
   /** What the workspace's admins told Carl to always follow, added to every task's prompt. */
   readonly workspaceInstructions?: string;
+  /** The workspace's skills and the member's own. Without it, no skill tool is offered. */
+  readonly skills?: SkillSource;
   /** Runs Python for analysis. Without it, the run_python tool is not offered. */
   readonly analysis?: AnalysisServices;
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
