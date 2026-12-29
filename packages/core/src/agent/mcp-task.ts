@@ -48,6 +48,7 @@ const instructions = [
   "To use a connected service, call search_tools to find a tool, then call_tool with the exact name from the results.",
   "Pass connection to search_tools when the member named a service.",
   "A search result marked approval required runs only after a member approves the call in Slack; call it only when the member asked for what it does.",
+  "To send separate copies of an email to several people with Gmail, keep the subject the same and make every call_tool call in the same step, so a member approves them together.",
   "If the answer needs no connected service, answer directly without tools.",
   "Give a concise answer. Cite each source with its title and bare URL from the tool results.",
   csvInstruction,

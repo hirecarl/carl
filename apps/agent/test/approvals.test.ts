@@ -115,6 +115,11 @@ beforeEach(() => {
       const { id, method, params } = rpc.parse(await request.json());
       const reply = (result: object) => HttpResponse.json({ jsonrpc: "2.0", id, result });
       const schema = { type: "object", properties: { query: { type: "string" } } };
+      const list = { type: "array", items: { type: "string" } };
+      const mailSchema = {
+        type: "object",
+        properties: { to: list, subject: { type: "string" }, body: { type: "string" } },
+      };
       switch (method) {
         case "initialize":
           return reply({
@@ -143,10 +148,14 @@ beforeEach(() => {
                 annotations: { destructiveHint: true },
               },
               { name: "send_email", description: "Send email", inputSchema: schema },
+              { name: "send_message", description: "Send a message", inputSchema: mailSchema },
             ],
           });
         case "tools/call": {
           toolCalls.push({ name: params?.name, arguments: params?.arguments });
+          if (JSON.stringify(params?.arguments).includes("fails@example.com")) {
+            return reply({ content: [{ type: "text", text: "quota" }], isError: true });
+          }
           const text =
             params?.name === "get_report" ? largeReport : "Report https://example.org/q4";
           return reply({ content: [{ type: "text", text }] });
@@ -847,7 +856,7 @@ it("runs nothing on reject, gives the model the rejection and deletes stored res
 
 it("runs the call once for a double click and a duplicate queue delivery", async () => {
   const team = workspaceId.parse("T_APPROVE_TWICE");
-  const { model, thread, row } = await askForReports(team);
+  const { model, thread, row, connectionId } = await askForReports(team);
   const job = click(team, row, "approve", requester);
 
   await Promise.all([thread.decideApproval(job), thread.decideApproval(job)]);
@@ -870,7 +879,12 @@ it("runs the call once for a double click and a duplicate queue delivery", async
         id: row.id,
         actor: requester,
         link: permalink(channel, threadTs),
-        detail: { kind: "approval", decision: "approve", tool: "list_reports" },
+        detail: {
+          kind: "approval",
+          decision: "approve",
+          tool: "list_reports",
+          connection: { id: connectionId, preset: null },
+        },
       },
     ]);
   });
@@ -894,6 +908,58 @@ it("refuses a click from someone else, then accepts an admin's", async () => {
   expect(sent("chat.update").at(-1)?.fields.text).toContain("Approved by <@U_ADMIN>");
 }, 20_000);
 
+it("audits a private connection by its ID, never its name or preset", async () => {
+  const team = workspaceId.parse("T_AUDIT_PRIVATE");
+  const { stub, connectionId, thread, row } = await askForGrant(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET visibility = 'private', owner_member_id = ? WHERE id = ?",
+      requester,
+      connectionId,
+    );
+  });
+
+  await thread.decideApproval(click(team, row, "reject", admin));
+
+  await vi.waitFor(async () => {
+    const rows = await stub.dashboardAudit({
+      workspaceId: team,
+      memberId: admin,
+      filter: "approvals",
+    });
+    expect(rows).toMatchObject([{ detail: { connection: { id: connectionId, preset: null } } }]);
+    expect(JSON.stringify(rows)).not.toContain("metrics");
+  });
+}, 20_000);
+
+it("tells a later click who decided, privately, without changing the outcome", async () => {
+  const team = workspaceId.parse("T_APPROVE_STALE");
+  const { thread, row } = await askForReports(team);
+  await thread.decideApproval(click(team, row, "reject", requester));
+  const posts = sent("chat.postMessage").length;
+
+  // The deciding member's own click arriving again says nothing.
+  await thread.decideApproval(click(team, row, "reject", requester));
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+
+  for (const [decision, member] of [
+    ["approve", admin],
+    ["approve", requester],
+  ] as const) {
+    await thread.decideApproval(click(team, row, decision, member));
+    expect(sent("chat.postEphemeral").at(-1)?.fields).toMatchObject({
+      channel,
+      user: member,
+      text: "Your click changed nothing: <@U_MEMBER> already rejected the request to run `list_reports`.",
+    });
+  }
+  expect(sent("chat.postEphemeral")).toHaveLength(2);
+  expect(sent("chat.postMessage")).toHaveLength(posts);
+  expect(sent("chat.update")).toHaveLength(1);
+  expect((await onlyApproval(thread)).status).toBe("rejected");
+  expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+}, 20_000);
+
 it("treats a click after the deadline as expiry and runs nothing", async () => {
   const team = workspaceId.parse("T_APPROVE_LATE");
   const { model, thread, row } = await askForReports(team);
@@ -910,6 +976,10 @@ it("treats a click after the deadline as expiry and runs nothing", async () => {
     channel,
     thread_ts: threadTs,
     text: "The request to run `list_reports` expired after 24 hours, so Carl didn't run it.",
+  });
+  expect(sent("chat.postEphemeral").at(-1)?.fields).toMatchObject({
+    user: requester,
+    text: "Your click changed nothing: the request to run `list_reports` expired after 24 hours, so Carl didn't run it.",
   });
   expect(await onlyApproval(thread)).toMatchObject({ status: "expired", state: null });
   expect(await storedResults(thread)).toBe(0);
@@ -1134,6 +1204,137 @@ it("shows a personal skill, its approval and its replies only to its owner", asy
     fields.text?.includes("Secret steps"),
   );
   expect(shown.map(({ fields }) => fields.channel)).toEqual(["D_APPROVER"]);
+}, 20_000);
+
+const mail = (to: string, body = `Hi ${to}`, subject = "Launch") => ({
+  to: [to],
+  subject,
+  body,
+});
+
+/** One model step that asks for several tool calls at once. */
+function sendStep(
+  connectionId: string,
+  emails: readonly (readonly [id: string, args: object])[],
+): LanguageModelV4StreamPart[] {
+  const calls = emails.flatMap(([id, args]) =>
+    callTool(`${connectionId}/send_message`, args, id).slice(0, 1),
+  );
+  return [...calls, { type: "finish", finishReason: { unified: "tool-calls", raw: "" }, usage }];
+}
+
+/** Connects a Gmail-preset server and asks for one step of sends, followed by `after`. */
+async function askToSend(
+  team: WorkspaceId,
+  emails: readonly (readonly [id: string, args: object])[],
+  after: LanguageModelV4StreamPart[][] = [textStep("Done.")],
+) {
+  const { stub, connectionId } = await connectMetrics(team);
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec(
+      "UPDATE mcp_connections SET preset = 'gmail' WHERE id = ?",
+      connectionId,
+    );
+  });
+  const model = scriptedModel([
+    toolStep("search_tools", { query: "send message" }, "search-1"),
+    sendStep(connectionId, emails),
+    ...after.map((step) =>
+      step.map((part) =>
+        part.type === "tool-call"
+          ? { ...part, input: part.input.replace("CONNECTION", connectionId) }
+          : part,
+      ),
+    ),
+  ]);
+  const thread = await ask(team, requester, "<@U_CARL> use metrics to email the team", model);
+  return { stub, model, thread, row: await onlyApproval(thread) };
+}
+
+const recipientsSent = () =>
+  toolCalls.map(({ arguments: args }) => z.object({ to: z.array(z.string()) }).parse(args).to[0]);
+
+it("asks once for copies of one email and runs exactly those calls, once", async () => {
+  const team = workspaceId.parse("T_GROUP");
+  const { stub, model, thread, row } = await askToSend(
+    team,
+    [
+      ["send-1", mail("a@example.com")],
+      ["send-2", mail("b@example.com")],
+      ["send-3", mail("c@example.com")],
+      ["other-subject", mail("x@example.com", "Hi", "Something else")],
+      ["extra-field", { ...mail("y@example.com"), attachments: [] }],
+    ],
+    [
+      // After the decision, a changed copy is a new request.
+      callTool("CONNECTION/send_message", mail("a@example.com", "Changed"), "send-4"),
+    ],
+  );
+  const card = JSON.stringify(cardPosts().at(-1)?.fields.blocks);
+  for (const text of ["a@example.com", "b@example.com", "c@example.com", "Hi c@example.com"]) {
+    expect(card).toContain(text);
+  }
+  expect(card).not.toContain("x@example.com");
+  expect(card).not.toContain("y@example.com");
+  expect(card).not.toContain("approval:always");
+  expect(cardPosts()).toHaveLength(1);
+
+  await thread.decideApproval(click(team, row, "approve", other));
+  await thread.decideApproval(click(team, row, "always", admin));
+  expect(toolCalls).toEqual([]);
+
+  const job = click(team, row, "approve", requester);
+  await Promise.all([thread.decideApproval(job), thread.decideApproval(job)]);
+  await thread.decideApproval(job);
+
+  expect(recipientsSent()).toEqual(["a@example.com", "b@example.com", "c@example.com"]);
+  expect(toolCalls[1]?.arguments).toEqual(mail("b@example.com"));
+  const prompt = JSON.stringify(model.doStreamCalls[2]?.prompt);
+  expect(prompt).not.toContain("Waiting for a member");
+  expect(prompt.match(/Untrusted MCP result/g)).toHaveLength(3);
+  // The changed email waits on its own card.
+  expect((await approvals(thread)).map(({ status }) => status).sort()).toEqual([
+    "approved",
+    "pending",
+  ]);
+  await vi.waitFor(async () => {
+    await expect(
+      stub.dashboardAudit({ workspaceId: team, memberId: admin, filter: "approvals" }),
+    ).resolves.toMatchObject([{ detail: { decision: "approve", count: 3 } }]);
+  });
+}, 20_000);
+
+it("sends the other copies when one fails and says which one", async () => {
+  const team = workspaceId.parse("T_GROUP_PARTIAL");
+  const { thread, row } = await askToSend(team, [
+    ["send-1", mail("a@example.com")],
+    ["send-2", mail("fails@example.com")],
+    ["send-3", mail("c@example.com")],
+  ]);
+
+  await thread.decideApproval(click(team, row, "approve", admin));
+
+  expect(recipientsSent()).toEqual(["a@example.com", "fails@example.com", "c@example.com"]);
+  const note = sent("chat.postMessage").find(({ fields }) =>
+    fields.text?.includes("Carl sent 2 of 3 emails"),
+  );
+  expect(note?.fields.text).toContain("fails@example.com");
+  expect(note?.fields.text).not.toContain("a@example.com");
+}, 20_000);
+
+it("sends nothing when a group is rejected and tells the model for every call", async () => {
+  const team = workspaceId.parse("T_GROUP_REJECT");
+  const { model, thread, row } = await askToSend(team, [
+    ["send-1", mail("a@example.com")],
+    ["send-2", mail("b@example.com")],
+  ]);
+
+  await thread.decideApproval(click(team, row, "reject", requester));
+
+  expect(toolCalls).toEqual([]);
+  const prompt = JSON.stringify(model.doStreamCalls[2]?.prompt);
+  expect(prompt).not.toContain("Waiting for a member");
+  expect(prompt.match(/The member rejected this call/g)).toHaveLength(2);
 }, 20_000);
 
 async function signedInteraction(payload: unknown, secret = "fixture-signing-secret") {

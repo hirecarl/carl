@@ -69,6 +69,10 @@ function loopProject(mode: "hosted" | "selfhost") {
 
 export default defineConfig({
   test: {
+    // With this cache on, Vitest sends a test file's whole module graph to workerd in one
+    // WebSocket message. workerd closes the socket above 32 MiB, which shows up as "Worker
+    // exited unexpectedly". Without it, each module travels in its own message.
+    fsModuleCache: false,
     projects: [
       defineProject({
         test: { name: "config", include: ["test/wrangler-config.test.ts"] },

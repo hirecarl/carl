@@ -52,3 +52,5 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0045](0045-reset-grants-on-new-sign-in.md) | Reset granted tools when a connection signs in again | Proposed |
 | [0046](0046-outside-runs-cannot-write-notes.md) | Runs started by outside content can't write schedule notes | Proposed |
 | [0047](0047-skills.md) | Workspace and personal skills | Proposed |
+| [0048](0048-office-files-in-the-analysis-sandbox.md) | Make and edit Office files in the analysis sandbox | Proposed |
+| [0049](0049-closer-approvals.md) | Grouped email approvals, stale clicks, connection in the audit trail and spreadsheet previews | Proposed |

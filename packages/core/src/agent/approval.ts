@@ -3,6 +3,7 @@ import type { JSONValue, ModelMessage } from "ai";
 import { z } from "zod";
 import { carlToolName } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
+import { approvedCalls, isEmailCopy, isRepeatedCall, maxEmailCopies } from "./email-group.js";
 import { connectionId, mcpActor, mcpCatalogEntry } from "../mcp/contracts.js";
 import type { McpActor, McpCatalogEntry } from "../mcp/contracts.js";
 import { mcpPreset } from "../mcp/presets.js";
@@ -13,7 +14,10 @@ import type { PolicyTaskState } from "../tool-policy.js";
 const toolArguments = z.record(z.string(), z.json());
 const toolCallId = z.string().min(1).max(256);
 
-/** The one call a paused task waits on, with the exact arguments a member approves. */
+/**
+ * The call a paused task waits on, with the exact arguments a member approves. A matching email to
+ * several people also lists the other calls (ADR 0049), which the same decision covers.
+ */
 export const pendingCall = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("carl"), toolCallId, tool: carlToolName, args: toolArguments }),
   z.object({
@@ -24,6 +28,10 @@ export const pendingCall = z.discriminatedUnion("kind", [
     connectionName: z.string().min(1),
     tool: z.string().min(1).max(128),
     args: toolArguments,
+    copies: z
+      .array(z.object({ toolCallId, args: toolArguments }))
+      .max(maxEmailCopies - 1)
+      .optional(),
   }),
 ]);
 export type PendingCall = z.output<typeof pendingCall>;
@@ -87,6 +95,8 @@ export interface ApprovalRequester {
 export interface TaskResume {
   readonly state: SuspendedTask;
   readonly result: string;
+  /** The results of a grouped approval's other calls, by tool call ID. */
+  readonly copyResults?: Readonly<Record<string, string>> | undefined;
 }
 
 const waiting = "Waiting for a member to approve this call.";
@@ -94,10 +104,15 @@ const oneAtATime =
   "Carl can wait for only one approval at a time. Ask for this after the first is decided.";
 const unavailable = "This action needs approval, which isn't available here.";
 const tooLarge = "The arguments are too large to show for approval.";
+const tooMany = `One approval covers at most ${String(maxEmailCopies)} emails. Send the rest after this is decided.`;
+const groupTooLarge =
+  "These emails are too large to show in one approval. Send the rest after this is decided.";
+const repeated = "This exact email is already waiting for approval, so Carl didn't add it again.";
 
 /**
- * Holds the first Ask call of one task run. Tool executors decide a call's policy, then call
- * `hold` for an Ask call and return its text to the model as the tool result.
+ * Holds the first Ask call of one task run, plus later copies of the same email. Tool executors
+ * decide a call's policy, then call `hold` for an Ask call and return its text to the model as the
+ * tool result.
  */
 export class ToolGate implements PolicyTaskState {
   private held: PendingCall | undefined;
@@ -122,9 +137,21 @@ export class ToolGate implements PolicyTaskState {
 
   hold(call: PendingCall): string {
     if (!this.canWait) return unavailable;
-    if (this.held) return oneAtATime;
+    if (this.held) return this.join(this.held, call);
     if (!approvalArgumentChunks(call.args)) return tooLarge;
     this.held = call;
+    return waiting;
+  }
+
+  private join(held: PendingCall, next: PendingCall) {
+    if (held.kind !== "mcp" || next.kind !== "mcp" || !isEmailCopy(held, next)) return oneAtATime;
+    if (isRepeatedCall(held, next)) return repeated;
+    const calls = approvedCalls(held);
+    if (calls.length >= maxEmailCopies) return tooMany;
+    const emails = [...calls.map(({ args }) => args), next.args];
+    if (!approvalArgumentChunks({ emails })) return groupTooLarge;
+    const { toolCallId: id, args } = next;
+    this.held = { ...held, copies: [...(held.copies ?? []), { toolCallId: id, args }] };
     return waiting;
   }
 }
@@ -145,15 +172,20 @@ export async function requestApproval(
   return true;
 }
 
-/** The paused task's messages with the decided call's placeholder result replaced. */
-export function resumedMessages({ messages, toolCallId: id }: SuspendedTask, result: string) {
+/** The paused task's messages with each decided call's placeholder result replaced. */
+export function resumedMessages(
+  { messages, toolCallId: id }: SuspendedTask,
+  result: string,
+  copyResults: Readonly<Record<string, string>> = {},
+) {
+  const results = new Map([...Object.entries(copyResults), [id, result]]);
   return messages.map((message): ModelMessage => {
     if (message.role !== "tool") return message;
-    const content = message.content.map((part): typeof part =>
-      part.type === "tool-result" && part.toolCallId === id
-        ? { ...part, output: { type: "text", value: result } }
-        : part,
-    );
+    const content = message.content.map((part): typeof part => {
+      if (part.type !== "tool-result") return part;
+      const value = results.get(part.toolCallId);
+      return value === undefined ? part : { ...part, output: { type: "text", value } };
+    });
     return { ...message, content };
   });
 }
