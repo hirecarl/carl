@@ -67,7 +67,7 @@ Both connections are private to the member who signs in. Neither vendor publishe
 
 ## Addendum, 2026-12-29: 46 more presets
 
-A preset is added only where the vendor documents its own remote server and Carl has a way to sign in. Each endpoint passed `pnpm check:presets`. We registered no client and signed in to none of them, so a vendor that refuses Carl's redirect URL at registration or token exchange would show only on first use.
+A preset is added only where the vendor documents its own remote server and Carl has a way to sign in. Each endpoint passed `pnpm check:presets`. We registered no client and signed in to none of them, so a vendor that refuses Carl's redirect URL at registration or token exchange would show only on first use. The four Google servers answer `tools/list` anonymously, and every name in their Auto lists is there and marked read-only; other tool names come from the vendors’ docs.
 
 | Preset | Endpoint | Sign-in | Visibility | Auto list | Source |
 | --- | --- | --- | --- | --- | --- |

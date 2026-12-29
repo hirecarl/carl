@@ -27,8 +27,7 @@ export const googlePresets = {
   "google-sheets": {
     name: "Google Sheets",
     // Google's endpoint for MCP clients without form elicitation (see Gmail). The guide lists
-    // these two
-    // as reads; its appends, updates and copies ask.
+    // these two as reads; its appends, updates and copies ask.
     url: "https://sheetsmcp.googleapis.com/mcp/v1self",
     auth: "oauth",
     oauthClient: {
@@ -74,8 +73,7 @@ export const googlePresets = {
   bigquery: {
     name: "BigQuery",
     // The guide says `execute_sql` is the only tool that writes, so it asks. Members also need
-    // the
-    // IAM roles the guide lists.
+    // the IAM roles the guide lists.
     url: "https://bigquery.googleapis.com/mcp",
     auth: "oauth",
     oauthClient: {
