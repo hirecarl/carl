@@ -3943,6 +3943,10 @@ it("stores the offer before delivery and allows a reply during the DM request", 
     const schedules = new WorkspaceSchedules(agent.sql.bind(agent), state.storage, f.team, {
       logger: createLogger(vi.fn()),
       audit: vi.fn(),
+      unread: {
+        read: () => Promise.reject(new Error("Unexpected unread lookup")),
+        send: () => Promise.reject(new Error("Unexpected unread DM")),
+      },
       followers: {
         connectionError: () => undefined,
         check: () => Promise.reject(new Error("Unexpected follower lookup")),
@@ -3996,3 +4000,711 @@ it.each(["done", "deleted"] as const)(
     expect(latestPost()).toContain("schedule is no longer available");
   },
 );
+
+const unreadDay = 24 * 60 * 60_000;
+const unreadWeek = 7 * unreadDay;
+const unreadReply = "Nobody has replied or reacted to its last 14 runs";
+
+function unreadNotices() {
+  return creatorNotices().filter((text) => textOf(text).includes(unreadReply));
+}
+
+async function unreadSchedule(
+  f: Fixture,
+  threadTs: string | null = null,
+  destination = channel,
+  days = [1],
+) {
+  const result = await f.workspace.createSchedule({
+    workspaceId: f.team,
+    orgId: f.org,
+    memberId: creator,
+    channelId: destination,
+    prompt: threadTs === null ? "post the weekly report" : "post the weekly report in this thread",
+    rule: { kind: "weekly", days, time: "09:00" },
+    tz: "UTC",
+  });
+  if (result.kind !== "saved") throw new Error("Expected a saved unread schedule");
+  if (threadTs !== null) {
+    await runInDurableObject(
+      f.workspace,
+      (agent) =>
+        agent.sql`UPDATE schedules SET thread_ts = ${threadTs} WHERE id = ${result.schedule.id}`,
+    );
+  }
+  return result.schedule.id;
+}
+
+function unreadTs(ms: number, micros = "000001") {
+  return `${String(Math.floor(ms / 1_000))}.${micros}`;
+}
+
+async function unreadRun(
+  f: Fixture,
+  id: string,
+  occurrence: number,
+  options: {
+    trigger?: "timer" | "manual" | "webhook" | "github" | "slack";
+    outcome?: "failed" | "limited";
+    waiting?: true;
+    inThread?: boolean;
+  } = {},
+) {
+  const scope = { workspaceId: f.team, scheduleId: id, occurrence };
+  await runInDurableObject(
+    f.workspace,
+    (agent) =>
+      agent.sql`INSERT INTO schedule_runs (schedule_id, occurrence, state, attempts, updated_at, trigger, owner)
+      SELECT id, ${occurrence}, 'queued', 0, ${occurrence}, ${options.trigger ?? "timer"}, creator
+      FROM schedules WHERE id = ${id}`,
+  );
+  const clock = vi.spyOn(Date, "now").mockReturnValue(occurrence);
+  try {
+    const run = await f.workspace.startScheduleRun(scope);
+    if (run.kind !== "run") throw new Error("Expected an unread run claim");
+    const attempt = { ...scope, attempt: run.attempt };
+    const ts = unreadTs(occurrence);
+    if (!options.inThread) await f.workspace.recordScheduleAnchor({ ...attempt, anchorTs: ts });
+    await f.workspace.finishScheduleRun({
+      ...attempt,
+      outcome: options.outcome ?? "done",
+      waiting: options.waiting,
+      messageTs: options.inThread ? ts : undefined,
+    });
+    return ts;
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+async function unreadSeries(
+  f: Fixture,
+  id: string,
+  options?: Parameters<typeof unreadRun>[3],
+  newest = Date.now() - 2 * unreadDay,
+) {
+  const anchors: string[] = [];
+  for (let i = 13; i >= 0; i--)
+    anchors.push(await unreadRun(f, id, newest - i * unreadWeek, options));
+  return anchors;
+}
+
+function trackedUnread(f: Fixture, id: string) {
+  return runInDurableObject(
+    f.workspace,
+    (agent) =>
+      agent.sql`SELECT message_ts, thread_ts FROM schedule_unread_runs
+      WHERE schedule_id = ${id} ORDER BY occurrence DESC`,
+  );
+}
+
+const unreadBot = env.DB ? "U_CARL" : "U_carl";
+function unreadLookups(f: Fixture, response?: (body: FormData) => object) {
+  const calls: FormData[] = [];
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: unreadBot,
+        bot_id: "B_carl",
+        url: "https://example.slack.com",
+      }),
+    ),
+    http.post("https://slack.com/api/conversations.replies", async ({ request }) => {
+      const body = await request.formData();
+      calls.push(body);
+      const result = response?.(body);
+      if (result instanceof Response) return result;
+      return HttpResponse.json(
+        result ?? {
+          ok: true,
+          messages: [{ ts: body.get("ts"), user: unreadBot, reply_count: 0 }],
+        },
+      );
+    }),
+  );
+  return calls;
+}
+
+async function unreadPasses(f: Fixture, count = 3) {
+  for (let i = 0; i < count; i++) await f.workspace.cleanupClaims();
+}
+
+it("keeps 14 weekly posts past normal run retention and checks 5 per pass before one DM", async () => {
+  const f = await fixture("unread-weekly");
+  const id = await unreadSchedule(f);
+  const calls = unreadLookups(f);
+  const anchors = await unreadSeries(f, id);
+  expect(calls).toHaveLength(0);
+  await unreadPasses(f, 1);
+  expect(calls.map((body) => body.get("ts"))).toEqual(anchors.slice(-5).reverse());
+  const remainingRuns = await runInDurableObject(
+    f.workspace,
+    (agent) => agent.sql`SELECT occurrence FROM schedule_runs WHERE schedule_id = ${id}`,
+  );
+  expect(remainingRuns.length).toBeLessThan(14);
+  expect(await trackedUnread(f, id)).toHaveLength(14);
+
+  await unreadPasses(f, 1);
+  expect(calls).toHaveLength(10);
+  expect(unreadNotices()).toHaveLength(0);
+  await unreadPasses(f, 2);
+  expect(calls).toHaveLength(15);
+  expect(calls.at(-1)?.get("ts")).toBe(anchors.at(-1));
+  expect(unreadNotices()).toEqual([expect.stringContaining(`schedule pause ${id}`)]);
+  expect(unreadNotices()[0]).toContain(`schedule delete ${id}`);
+  expect(unreadNotices()[0]).toContain("post the weekly report");
+  expect((await f.list())[0]?.status).toBe("active");
+  expect(await trackedUnread(f, id)).toEqual([]);
+  await unreadRun(f, id, Date.now());
+  expect(await trackedUnread(f, id)).toEqual([]);
+  await runInDurableObject(
+    f.workspace,
+    (agent) => agent.sql`UPDATE schedules SET creator = ${admin} WHERE id = ${id}`,
+  );
+  await unreadRun(f, id, Date.now() + 1_000);
+  expect(await trackedUnread(f, id)).toHaveLength(1);
+});
+
+it.each([
+  { cadence: "daily", days: [0, 1, 2, 3, 4, 5, 6], weeks: false },
+  { cadence: "weekday", days: [1, 2, 3, 4, 5], weeks: true },
+])(
+  "checks 14 aged $cadence runs while the timer keeps firing",
+  async ({ cadence, days, weeks }) => {
+    const f = await fixture(`unread-${cadence}`);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 28, 8));
+    try {
+      const id = await unreadSchedule(f, null, channel, days);
+      const calls = unreadLookups(f);
+      const occurrences: number[] = [];
+      for (let i = 0; i < 15; i++) {
+        const [saved] = await f.list();
+        if (saved?.nextFireAt == null) throw new Error("Schedule is not armed");
+        const occurrence = saved.nextFireAt;
+        occurrences.push(occurrence);
+        clock.mockReturnValue(occurrence);
+        const run = await startNextRun(f);
+        await f.workspace.recordScheduleAnchor({ ...run, anchorTs: unreadTs(occurrence) });
+        await f.workspace.finishScheduleRun({ ...run, outcome: "done" });
+        if (i === 13) {
+          clock.mockReturnValue(occurrence + unreadDay - 1);
+          await unreadPasses(f, 1);
+          expect(calls).toHaveLength(0);
+        }
+      }
+      const gaps = occurrences.slice(1).map((ts, i) => ts - (occurrences[i] ?? ts));
+      expect(gaps.includes(3 * unreadDay)).toBe(weeks);
+      expect(await trackedUnread(f, id)).toHaveLength(15);
+      await unreadPasses(f, 4);
+      expect(new Set(calls.map((body) => body.get("ts")))).toEqual(
+        new Set(occurrences.map((ts) => unreadTs(ts))),
+      );
+      expect(unreadNotices()).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it("retains 14 aged runs when several newer timer runs land on the same day", async () => {
+  const f = await fixture("unread-busy");
+  const id = await unreadSchedule(f);
+  const now = Date.now();
+  const occurrences = Array.from({ length: 18 }, (_, i) => now - (18 - i) * 5 * 60 * 60_000);
+  const anchors = [];
+  // Weekly rules support one time per day. Exercise denser timer completions at the run boundary.
+  for (const occurrence of occurrences) anchors.push(await unreadRun(f, id, occurrence));
+  const calls = unreadLookups(f);
+  expect(await trackedUnread(f, id)).toHaveLength(18);
+  await unreadPasses(f, 4);
+  expect(new Set(calls.map((body) => body.get("ts")))).toEqual(new Set(anchors));
+  expect(unreadNotices()).toHaveLength(1);
+});
+
+it.each(["reply", "reaction"])("clears the aged window on a newer run's %s", async (signal) => {
+  const f = await fixture(`unread-young-${signal}`);
+  const id = await unreadSchedule(f);
+  await unreadSeries(f, id);
+  const recent = await unreadRun(f, id, Date.now());
+  const calls = unreadLookups(f, () => ({
+    ok: true,
+    messages: [
+      {
+        ts: recent,
+        user: unreadBot,
+        ...(signal === "reaction" && { reactions: [{ count: 1, users: [creator] }] }),
+      },
+      ...(signal === "reply" ? [{ ts: recent.replace("000001", "000002"), user: creator }] : []),
+    ],
+  }));
+  await unreadPasses(f);
+  expect(calls.map((body) => body.get("ts"))).toEqual([recent]);
+  expect(await trackedUnread(f, id)).toEqual([]);
+  expect(unreadNotices()).toEqual([]);
+});
+
+it("keeps finished lookups when a new timer run lands between passes", async () => {
+  const f = await fixture("unread-existing-checks");
+  const id = await unreadSchedule(f);
+  const anchors = await unreadSeries(f, id);
+  const calls = unreadLookups(f);
+  await unreadPasses(f, 1);
+  const recent = await unreadRun(f, id, Date.now());
+  await unreadPasses(f, 1);
+  expect(calls.slice(5).map((body) => body.get("ts"))).toEqual([
+    recent,
+    ...anchors.slice(-9, -5).reverse(),
+  ]);
+  await unreadPasses(f, 2);
+  expect(unreadNotices()).toHaveLength(1);
+});
+
+it("rereads the newest post before asking and catches its late reaction", async () => {
+  const f = await fixture("unread-late-reaction");
+  const id = await unreadSchedule(f);
+  const newest = (await unreadSeries(f, id)).at(-1);
+  let reacted = false;
+  const calls = unreadLookups(f, (body) => {
+    const ts = body.get("ts");
+    return {
+      ok: true,
+      messages: [
+        {
+          ts,
+          user: unreadBot,
+          ...(reacted && ts === newest && { reactions: [{ users: [creator], count: 1 }] }),
+        },
+      ],
+    };
+  });
+  await unreadPasses(f, 1);
+  reacted = true;
+  await unreadPasses(f, 2);
+  expect(calls).toHaveLength(15);
+  expect(calls.at(-1)?.get("ts")).toBe(newest);
+  expect(await trackedUnread(f, id)).toEqual([]);
+  expect(unreadNotices()).toEqual([]);
+});
+
+it("checks again after 48 hours and catches a reaction on a previously checked older post", async () => {
+  const f = await fixture("unread-stale-checks");
+  const id = await unreadSchedule(f);
+  const anchors = await unreadSeries(f, id);
+  const target = anchors.at(-2);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  let reacted = false;
+  unreadLookups(f, (body) => {
+    const ts = body.get("ts");
+    return {
+      ok: true,
+      messages: [
+        {
+          ts,
+          user: unreadBot,
+          ...(reacted && ts === target && { reactions: [{ users: [creator], count: 1 }] }),
+        },
+      ],
+    };
+  });
+  try {
+    await unreadPasses(f, 1);
+    clock.mockReturnValue(now + 2 * unreadDay + 1);
+    reacted = true;
+    await unreadPasses(f);
+    expect(await trackedUnread(f, id)).toEqual([{ message_ts: anchors.at(-1), thread_ts: null }]);
+    expect(unreadNotices()).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("keeps counting while a subscriber follows the schedule by DM", async () => {
+  const f = await fixture("followers-unread");
+  const id = await unreadSchedule(f);
+  await post(f.team, { user: owner, dm: true, text: `schedule follow ${id}` });
+  expect((await f.list())[0]?.followerCount).toBe(1);
+  await unreadSeries(f, id);
+  const calls = unreadLookups(f);
+  await unreadPasses(f, 4);
+  expect(calls).toEqual([]);
+  expect(unreadNotices()).toEqual([]);
+  expect(await trackedUnread(f, id)).toHaveLength(14);
+  await post(f.team, { user: owner, dm: true, text: `schedule unfollow ${id}` });
+  await unreadPasses(f);
+  expect(unreadNotices()).toHaveLength(1);
+});
+
+it("ignores manual, test, event, failed and waiting runs and counts a completed approval", async () => {
+  const f = await fixture("unread-eligibility");
+  const id = await unreadSchedule(f);
+  const now = Date.now();
+  await unreadRun(f, id, now - 100);
+  for (const [i, trigger] of (["manual", "webhook", "github", "slack"] as const).entries())
+    await unreadRun(f, id, now + i, { trigger });
+  await f.workspace.recordScheduleTest({
+    workspaceId: f.team,
+    scheduleId: id,
+    occurrence: now + 5,
+    outcome: "done",
+  });
+  await unreadRun(f, id, now + 6, { outcome: "failed" });
+  await unreadRun(f, id, now + 7, { waiting: true });
+  expect(await trackedUnread(f, id)).toHaveLength(1);
+  await f.workspace.completeScheduleApproval({
+    workspaceId: f.team,
+    scheduleId: id,
+    occurrence: now + 7,
+    memberId: creator,
+    orgId: f.org,
+  });
+  expect(await trackedUnread(f, id)).toHaveLength(2);
+  await unreadRun(f, id, now + 8, { outcome: "limited" });
+  expect(await trackedUnread(f, id)).toEqual([]);
+  expect((await f.list())[0]?.status).toBe("paused");
+});
+
+it("records the actual reply timestamp when a timer posts into an existing thread", async () => {
+  const f = await fixture("unread-run-post");
+  const id = await unreadSchedule(f, parent);
+  const saved = (await f.list()).find((schedule) => schedule.id === id);
+  const job = scheduleJob.parse({
+    kind: "schedule",
+    workspaceId: f.team,
+    scheduleId: id,
+    occurrence: saved?.nextFireAt,
+  });
+  await observeSchedule(job, { channelId: channel, threadTs: parent });
+  await f.workspace.fireSchedule(job);
+  expect((await deliver(job, "unread-timer")).explicitAcks).toEqual(["unread-timer"]);
+  expect(await trackedUnread(f, id)).toEqual([{ message_ts: anchor, thread_ts: parent }]);
+});
+
+it("excludes one-time and event-only schedule rules from unread tracking", async () => {
+  const f = await fixture("unread-event-only");
+  const id = await unreadSchedule(f);
+  const rules = [
+    { kind: "once", date: "2027-01-01", time: "09:00" },
+    { kind: "webhook" },
+    { kind: "github", repo: "owner/repo", event: "issue_opened" },
+    { kind: "slack", channelId: "CSCHEDULE", keyword: "hello" },
+  ];
+  for (const [i, rule] of rules.entries()) {
+    const json = JSON.stringify(rule);
+    await runInDurableObject(
+      f.workspace,
+      (agent) => agent.sql`UPDATE schedules SET rule = ${json} WHERE id = ${id}`,
+    );
+    await unreadRun(f, id, Date.now() + i);
+  }
+  expect(await trackedUnread(f, id)).toEqual([]);
+});
+
+it.each(["person", "reaction", "bot", "carl-reaction"] as const)(
+  "handles %s engagement signals in a run's thread",
+  async (signal) => {
+    const f = await fixture(`unread-signal-${signal}`);
+    const id = await unreadSchedule(f);
+    const anchors = await unreadSeries(f, id);
+    const target = anchors.at(-3);
+    unreadLookups(f, (body) => {
+      const ts = textOf(body.get("ts"));
+      const targetPost = ts === target;
+      const reply = targetPost && signal !== "carl-reaction";
+      return {
+        ok: true,
+        messages: [
+          {
+            ts,
+            user: unreadBot,
+            reply_count: Number(reply),
+            ...(targetPost &&
+              signal === "carl-reaction" && {
+                reactions: [{ count: 1, users: [unreadBot] }],
+              }),
+          },
+          ...(reply
+            ? [
+                {
+                  ts: ts.replace("000001", "000002"),
+                  ...(signal !== "reaction" && { user: admin }),
+                  ...(signal === "bot" && { bot_id: "B_OTHER", subtype: "bot_message" }),
+                  ...(signal === "reaction" && {
+                    bot_id: "B_carl",
+                    reactions: [{ count: 2, users: [unreadBot] }],
+                  }),
+                },
+              ]
+            : []),
+        ],
+      };
+    });
+    await unreadPasses(f);
+    const read = signal === "person" || signal === "reaction";
+    expect(unreadNotices()).toHaveLength(read ? 0 : 1);
+    expect(await trackedUnread(f, id)).toHaveLength(read ? 2 : 0);
+  },
+);
+
+it.each(["reply", "reaction"] as const)(
+  "uses the oldest run as the shared-thread cutoff for a %s",
+  async (signal) => {
+    const f = await fixture(`unread-shared-${signal}`);
+    const id = await unreadSchedule(f, parent);
+    const posts = await unreadSeries(f, id, { inThread: true });
+    const calls = unreadLookups(f, () => ({
+      ok: true,
+      messages: [
+        { ts: parent, user: creator },
+        ...posts.map((ts, i) => ({
+          ts,
+          user: unreadBot,
+          ...(i === 11 && signal === "reaction" && { reactions: [{ count: 1, users: [creator] }] }),
+        })),
+        ...(signal === "reply"
+          ? [{ ts: posts[11]?.replace("000001", "000002"), user: creator }]
+          : []),
+      ],
+    }));
+    await unreadPasses(f);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.get("ts")).toBe(parent);
+    expect(calls[0]?.get("oldest")).toBe(posts[0]);
+    expect(await trackedUnread(f, id)).toHaveLength(2);
+    expect(unreadNotices()).toEqual([]);
+  },
+);
+
+it("checks the shared thread once for all 14 runs before asking", async () => {
+  const f = await fixture("unread-shared-quiet");
+  const id = await unreadSchedule(f, parent);
+  const posts = await unreadSeries(f, id, { inThread: true });
+  const calls = unreadLookups(f, () => ({
+    ok: true,
+    messages: posts.map((ts) => ({ ts, user: unreadBot })),
+  }));
+  await unreadPasses(f);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.get("oldest")).toBe(posts[0]);
+  expect(unreadNotices()).toHaveLength(1);
+});
+
+it("follows pagination within the cap and stops at the first Slack error", async () => {
+  const f = await fixture("unread-pages");
+  const id = await unreadSchedule(f);
+  const anchors = await unreadSeries(f, id);
+  const newest = anchors.at(-1);
+  let fail = true;
+  const calls = unreadLookups(f, (body) => {
+    const ts = textOf(body.get("ts"));
+    if (ts === newest && !body.has("oldest"))
+      return {
+        ok: true,
+        messages: [{ ts, user: unreadBot, reply_count: 1 }],
+        has_more: true,
+        response_metadata: { next_cursor: "page-2" },
+      };
+    if (ts === newest && fail) return { ok: false, error: "not_in_channel" };
+    if (ts === newest)
+      return {
+        ok: true,
+        messages: [{ ts: ts.replace("000001", "000002"), user: creator }],
+      };
+    return { ok: true, messages: [{ ts, user: unreadBot }] };
+  });
+  await f.workspace.cleanupClaims();
+  expect(calls).toHaveLength(2);
+  expect(unreadNotices()).toEqual([]);
+  fail = false;
+  await f.workspace.cleanupClaims();
+  expect(calls).toHaveLength(3);
+  expect(calls[2]?.get("oldest")).toBe(newest);
+  expect(calls[2]?.get("inclusive")).toBe("false");
+  expect(await trackedUnread(f, id)).toEqual([]);
+  expect(unreadNotices()).toEqual([]);
+});
+
+it.each([200, 429])(
+  "finishes the schedule in progress through Slack rate limits (HTTP %s)",
+  async (status) => {
+    const f = await fixture(`unread-rate-${String(status)}`);
+    const first = await unreadSchedule(f);
+    const firstPosts = await unreadSeries(f, first);
+    let remaining = 1;
+    const calls = unreadLookups(f, (body) =>
+      remaining-- > 0
+        ? { ok: true, messages: [{ ts: body.get("ts"), user: unreadBot }] }
+        : HttpResponse.json({ ok: false, error: "ratelimited" }, { status }),
+    );
+    await unreadPasses(f, 1);
+    expect(calls.map((body) => body.get("ts"))).toEqual(firstPosts.slice(-2).reverse());
+    const other = await unreadSchedule(f, null, "C_OTHER");
+    await unreadSeries(f, other, undefined, Date.now() - unreadDay - 60_000);
+    for (let i = 0; i < 14; i++) {
+      remaining = 1;
+      await unreadPasses(f, 1);
+    }
+    expect(unreadNotices()).toEqual([expect.stringContaining(`schedule ${first} `)]);
+    expect(await trackedUnread(f, other)).toHaveLength(14);
+    expect(calls.slice(0, 29).every((body) => firstPosts.includes(textOf(body.get("ts"))))).toBe(
+      true,
+    );
+  },
+);
+
+it("clears the previous lookup failure after Slack accepts a request", async () => {
+  const f = await fixture("unread-recovered");
+  const id = await unreadSchedule(f);
+  await unreadSeries(f, id);
+  let remaining = 0;
+  let error = "not_in_channel";
+  unreadLookups(f, (body) =>
+    remaining-- > 0
+      ? { ok: true, messages: [{ ts: body.get("ts"), user: unreadBot }] }
+      : { ok: false, error },
+  );
+  const failures = () =>
+    runInDurableObject(
+      f.workspace,
+      (agent) =>
+        agent.sql`SELECT lookup_failed_at FROM schedule_unread_runs WHERE lookup_failed_at IS NOT NULL`,
+    );
+  await unreadPasses(f, 1);
+  expect(await failures()).toHaveLength(1);
+  remaining = 1;
+  error = "ratelimited";
+  await unreadPasses(f, 1);
+  expect(await failures()).toEqual([]);
+  expect(unreadNotices()).toEqual([]);
+});
+
+it("checks other schedules next hour when the newest unread thread is inaccessible", async () => {
+  const f = await fixture("unread-inaccessible");
+  const blocked = await unreadSchedule(f, null, "CBLOCKED");
+  const readable = await unreadSchedule(f);
+  await unreadSeries(f, readable, undefined, Date.now() - 3 * unreadDay);
+  await unreadSeries(f, blocked);
+  const calls = unreadLookups(f, (body) =>
+    body.get("channel") === "CBLOCKED"
+      ? { ok: false, error: "no_permission" }
+      : { ok: true, messages: [{ ts: body.get("ts"), user: unreadBot }] },
+  );
+  await unreadPasses(f, 1);
+  expect(calls.map((body) => body.get("channel"))).toEqual(["CBLOCKED"]);
+  await unreadPasses(f);
+  expect(unreadNotices()).toEqual([expect.stringContaining(`schedule ${readable} `)]);
+  expect(await trackedUnread(f, blocked)).toHaveLength(14);
+});
+
+it("gives up after two definite DM retries and keeps ambiguous posts claimed", async () => {
+  const f = await fixture("unread-dm-retry");
+  const id = await unreadSchedule(f);
+  const ambiguous = await unreadSchedule(f, parent);
+  const posts = await unreadSeries(f, ambiguous, { inThread: true });
+  await unreadSeries(f, id);
+  unreadLookups(f, (body) => ({
+    ok: true,
+    messages:
+      body.get("ts") === parent
+        ? posts.map((ts) => ({ ts, user: unreadBot }))
+        : [{ ts: body.get("ts"), user: unreadBot }],
+  }));
+  const sends: FormData[] = [];
+  network.use(
+    http.post("https://slack.com/api/chat.postMessage", async ({ request }) => {
+      const body = await request.formData();
+      sends.push(body);
+      if (textOf(body.get("text")).includes(`schedule ${ambiguous} `)) return HttpResponse.error();
+      return HttpResponse.json({ ok: false, error: "channel_not_found" });
+    }),
+  );
+  await unreadPasses(f, 8);
+  expect(sends.filter((body) => textOf(body.get("text")).includes(`schedule ${id} `))).toHaveLength(
+    3,
+  );
+  expect(
+    sends.filter((body) => textOf(body.get("text")).includes(`schedule ${ambiguous} `)),
+  ).toHaveLength(1);
+});
+
+it.each(["prompt", "rule", "destination", "pause", "done", "delete"] as const)(
+  "clears unread tracking on %s",
+  async (change) => {
+    const f = await fixture(`unread-reset-${change}`);
+    const id = await unreadSchedule(f);
+    await unreadRun(f, id, Date.now() - unreadWeek);
+    expect(await trackedUnread(f, id)).toHaveLength(1);
+    await runInDurableObject(f.workspace, (agent) => {
+      if (change === "prompt")
+        return agent.sql`UPDATE schedules SET prompt = 'new report' WHERE id = ${id}`;
+      if (change === "rule")
+        return agent.sql`UPDATE schedules SET tz = 'Europe/London' WHERE id = ${id}`;
+      if (change === "destination")
+        return agent.sql`UPDATE schedules SET channel_id = 'C_OTHER' WHERE id = ${id}`;
+      const status = change === "pause" ? "paused" : change === "delete" ? "deleted" : "done";
+      return agent.sql`UPDATE schedules SET status = ${status} WHERE id = ${id}`;
+    });
+    expect(await trackedUnread(f, id)).toEqual([]);
+  },
+);
+
+it("rechecks the owner after opening the DM and starts a new count on handover", async () => {
+  const f = await fixture("unread-handover");
+  const id = await unreadSchedule(f);
+  await unreadSeries(f, id);
+  unreadLookups(f);
+  let signalOpen: (() => void) | undefined;
+  let releaseOpen: (() => void) | undefined;
+  const opened = new Promise<void>((resolve) => {
+    signalOpen = resolve;
+  });
+  const release = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  network.use(
+    http.post("https://slack.com/api/conversations.open", async () => {
+      signalOpen?.();
+      await release;
+      return HttpResponse.json({ ok: true, channel: { id: "D_PRIVATE" } });
+    }),
+  );
+  await unreadPasses(f, 2);
+  await runInDurableObject(f.workspace, async (agent) => {
+    const finishing = agent.cleanupClaims();
+    try {
+      expect(await Promise.race([opened.then(() => true), finishing.then(() => false)])).toBe(true);
+      const updated = agent.sql`UPDATE schedules SET creator = ${admin}
+        WHERE id = ${id} RETURNING id`;
+      expect(updated).toHaveLength(1);
+    } finally {
+      releaseOpen?.();
+      await finishing;
+    }
+  });
+  expect(unreadNotices()).toEqual([]);
+  expect(await trackedUnread(f, id)).toEqual([]);
+  const now = Date.now();
+  await unreadRun(f, id, now);
+  expect(await trackedUnread(f, id)).toHaveLength(1);
+});
+
+it("keeps unread runs and lookups scoped to each workspace and clears them on uninstall", async () => {
+  const f = await fixture("unread-tenant-a");
+  const other = await fixture("unread-tenant-b");
+  const id = await unreadSchedule(f);
+  const otherId = await unreadSchedule(other);
+  await unreadSeries(f, id);
+  await unreadRun(other, otherId, Date.now() - unreadDay * 2);
+  const calls = unreadLookups(f);
+  await other.workspace.cleanupClaims();
+  expect(calls).toHaveLength(0);
+  await f.workspace.cleanupClaims();
+  expect(calls).toHaveLength(5);
+  await f.workspace.clearKnowledge(f.team, Date.now(), f.org);
+  await unreadPasses(f);
+  expect(unreadNotices()).toEqual([]);
+  expect(await trackedUnread(f, id)).toEqual([]);
+  expect(await trackedUnread(other, otherId)).toHaveLength(1);
+});

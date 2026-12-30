@@ -41,3 +41,11 @@ Members see a real result before the first timer, at the cost of one extra run. 
 - Per-app HMAC signatures (Linear, GitHub) need a secret and format per app; one secret URL works for any sender.
 - Carrying the payload in the queue message would lose it if the send failed, so recovery could not resend it.
 - Notes as channel memory facts would mix schedule state with what members saved, and other runs could read it.
+
+## 2026-12-30: Unread recurring schedules
+
+Carl counts the last 14 successful timer runs that each finished at least 24 hours ago. SQLite keeps their IDs and timestamps separately from the 30-day run history, along with up to 48 newer runs. A run that waits for approval counts when it finishes. If that tracking fails, followers still get the approval result.
+
+Hourly cleanup reads up to five Slack thread pages per workspace and starts with the schedule that has made the most progress. It checks standalone threads newest first and scans a shared thread once from the oldest post due for a check. Completed checks survive new runs and expire after 48 hours. Cleanup stops at the first Slack error. A rate limit preserves the schedule's place. Other lookup failures move it behind the others until a lookup succeeds.
+
+A person's reply or a reaction from someone other than Carl clears that run and earlier runs, even when the run is less than 24 hours old. For shared threads, Carl uses the timestamp of the reacted-to post. Before asking, Carl checks the newest run again if it was not part of the final scan. With no followers and no signs of a reader, Carl asks the creator once by DM. The schedule keeps running. A handover or a change to the prompt, timing rule, or destination starts a new count. Carl clears the tracked posts when the schedule stops or the workspace uninstalls him.

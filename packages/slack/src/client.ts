@@ -1,6 +1,6 @@
 import { UpstreamError, withAbort, workspaceId } from "@carl/core";
 import type { MemberId, WorkspaceId } from "@carl/core";
-import { SlackAPIClient, SlackAPIError } from "slack-web-api-client";
+import { SlackAPIClient, SlackAPIConnectionError, SlackAPIError } from "slack-web-api-client";
 import { z } from "zod";
 
 export interface TokenProvider {
@@ -30,6 +30,7 @@ export function slackErrorCode(error: unknown): string {
   if (cause instanceof SlackAPIError) {
     return slackCode.safeParse(cause.error).data ?? "slack_api_error";
   }
+  if (cause instanceof SlackAPIConnectionError && cause.status === 429) return "ratelimited";
   if (cause instanceof Error && cause.name === "TimeoutError") return "timeout";
   return "upstream";
 }

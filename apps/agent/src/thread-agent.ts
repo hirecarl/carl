@@ -436,6 +436,11 @@ export class ThreadAgent extends Agent<Env> {
           await workspace.recordScheduleAnchor({ ...attempt, anchorTs: threadTs });
         }
         const ref = { workspaceId, channelId, threadTs };
+        let messageTs: string | undefined;
+        if (destination.threadTs !== null && run.trigger === "timer" && rule.kind === "weekly")
+          chat.observePosts(ref, (ts) => {
+            messageTs ??= ts;
+          });
         const schedule = scheduledRun(
           thread,
           { workspaceId, scheduleId },
@@ -487,10 +492,15 @@ export class ThreadAgent extends Agent<Env> {
               : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
           );
         } else {
-          // A run waiting for its creator's approval counts as finished.
+          // Release the run claim while the approval waits to resume in Slack.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
           const outcome = result.outcome === "failed" ? "failed" : "done";
-          const { state } = await workspace.finishScheduleRun({ ...report, outcome, ...waiting });
+          const { state } = await workspace.finishScheduleRun({
+            ...report,
+            outcome,
+            ...waiting,
+            ...(messageTs && { messageTs }),
+          });
           if (state === "done" && result.outcome === "done") {
             const summary =
               destination.threadTs === null && rule.kind !== "once" && !result.publicReplyFormat
@@ -951,6 +961,11 @@ export class ThreadAgent extends Agent<Env> {
     const task = { id: row.task_id, ref: row.thread, memberId: row.requester };
     const modelOverride = state.modelOverride ?? state.scheduleModel;
     let running: AbortSignal | undefined;
+    let messageTs: string | undefined;
+    if (row.schedule_id !== null)
+      wiring.chat.observePosts(row.thread, (ts) => {
+        messageTs ??= ts;
+      });
     const outcome = await this.activity.track(
       task,
       wiring,
@@ -1008,6 +1023,24 @@ export class ThreadAgent extends Agent<Env> {
         occurrence: /^\d+$/.test(occurrence) ? Number(occurrence) : undefined,
       });
       if (run.success) {
+        if (outcome.outcome === "done") {
+          try {
+            await (
+              await wiring.workspace()
+            ).completeScheduleApproval({
+              ...run.data,
+              memberId: row.requester,
+              orgId: row.org_id ?? undefined,
+              messageTs,
+            });
+          } catch (error) {
+            agentLogger().warn("schedule.unread.approval_failed", {
+              ...run.data,
+              approvalId: row.id,
+              code: errorCode(error),
+            });
+          }
+        }
         await this.deliverScheduleFollowers(
           wiring,
           { ...run.data, orgId: row.org_id ?? undefined, channelId },

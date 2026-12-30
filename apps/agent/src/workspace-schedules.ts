@@ -17,6 +17,8 @@ import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
 import { ScheduleFollowers } from "./schedule-followers.js";
 import type { FollowerServices } from "./schedule-followers.js";
+import { ScheduleUnread } from "./schedule-unread.js";
+import type { UnreadServices } from "./schedule-unread.js";
 import { scheduleModelError } from "./model-policy.js";
 import type { ScheduleModelPolicy } from "./model-policy.js";
 import type { RecordSetting } from "./workspace-audit.js";
@@ -220,6 +222,7 @@ export type WebhookAcceptance =
 
 interface ScheduleServices {
   followers: FollowerServices;
+  unread: UnreadServices;
   logger: Logger;
   audit: RecordSetting;
   slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
@@ -277,6 +280,7 @@ function eventOccurrence(after: number) {
 
 export class WorkspaceSchedules {
   readonly followers: ScheduleFollowers;
+  readonly unread: ScheduleUnread;
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
   private readonly pendingFailureNotices = new Map<string, number>();
@@ -419,6 +423,15 @@ export class WorkspaceSchedules {
       sql,
       (id) => this.get(id),
       services.followers,
+      services.logger,
+    );
+    this.unread = new ScheduleUnread(
+      sql,
+      storage,
+      workspaceId,
+      (id) => this.get(id),
+      (schedule) => this.followers.count(schedule) > 0,
+      services.unread,
       services.logger,
     );
   }
@@ -1256,6 +1269,8 @@ export class WorkspaceSchedules {
     const { scheduleId, occurrence, outcome, pause } = request;
     const attempt = "attempt" in request ? request.attempt : null;
     const approvalOwner = "memberId" in request ? request.memberId : null;
+    const messageTs = "messageTs" in request ? (request.messageTs ?? null) : null;
+    const waiting = "waiting" in request && request.waiting;
     const state = outcome === "queued" && (attempt ?? 0) >= maxRunAttempts ? "failed" : outcome;
     const reason = request.unavailableConnectionId
       ? `Connection ${request.unavailableConnectionId} is unavailable. ${request.reason ?? ""}`.trimEnd()
@@ -1264,6 +1279,9 @@ export class WorkspaceSchedules {
       const finished = this.storage.transactionSync(() => {
         const [row] = this
           .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
+            unread_ts = CASE WHEN ${Number(Boolean(waiting))} = 1 AND ${state} = 'done'
+              AND unread_epoch = (SELECT unread_epoch FROM schedules WHERE id = ${scheduleId}
+                AND status = 'active' AND unread_notice <= 0) THEN ${messageTs} ELSE NULL END,
             payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END,
             failure_reason = ${reason}
           WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
@@ -1273,13 +1291,14 @@ export class WorkspaceSchedules {
         if (!row || state === "queued") return;
         const { trigger, anchorTs, owner } = finishedRow.parse(row);
         const runOwner = owner ?? approvalOwner;
-        const result =
-          "waiting" in request && request.waiting && state === "done" ? "waiting" : state;
+        const result = waiting && state === "done" ? "waiting" : state;
         if (approvalOwner) {
           this.sql`UPDATE schedule_history SET outcome = 'failed'
             WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
               AND trigger = ${trigger} AND outcome = 'waiting'`;
         } else this.recordHistory({ ...request, outcome: result }, trigger);
+        if (result === "done" && trigger === "timer" && pause === undefined)
+          this.unread.record(scheduleId, occurrence, messageTs);
         const schedule = this.get(scheduleId);
         // After a handover, an old run's outcome belongs to its owner, not to the schedule.
         const current =

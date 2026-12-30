@@ -101,6 +101,7 @@ import {
   handoverDecision,
   handoverRequest,
   scheduleAnchor,
+  scheduleApprovalCompletion,
   scheduleApprovalFailure,
   scheduleChange,
   scheduleEndDateChange,
@@ -301,9 +302,40 @@ export class WorkspaceAgent extends Agent<Env> {
       audit: this.audit.setting,
       logger,
     });
+    let unreadIdentity:
+      { token: string; value: Awaited<ReturnType<SlackChannels["identity"]>> } | undefined;
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      unread: {
+        read: async (schedule, ref, oldest, inclusive) => {
+          const { token, orgId } = await mode.credentials(account);
+          if ((orgId ?? null) !== schedule.orgId) throw new NotInstalledError();
+          if (unreadIdentity?.token !== token) {
+            const value = await new SlackChannels(token).identity();
+            if (value.team_id !== account) throw new NotInstalledError();
+            unreadIdentity = { token, value };
+          }
+          const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
+          const page = await slack.readThreadSignals(ref, oldest, inclusive);
+          return {
+            botUserId: unreadIdentity.value.user_id,
+            botId: unreadIdentity.value.bot_id,
+            page,
+          };
+        },
+        send: async (schedule, text, claim) => {
+          const { token, orgId } = await mode.credentials(account);
+          if ((orgId ?? null) !== schedule.orgId) throw new NotInstalledError();
+          const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
+          await slack.postScheduleCheckIn(account, schedule.creator, text, async () => {
+            const current = await mode.credentials(account);
+            if ((current.orgId ?? null) !== schedule.orgId || current.token !== token)
+              throw new NotInstalledError();
+            return claim();
+          });
+        },
+      },
       followers: {
         connectionError: ({ channelId, connectionIds, orgId: org }) => {
           const orgId = org ?? undefined;
@@ -888,14 +920,16 @@ export class WorkspaceAgent extends Agent<Env> {
     this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}`;
   }
 
-  cleanupClaims() {
+  async cleanupClaims() {
     const now = Date.now();
     this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - claimTtlMs}`;
     this.viewed?.cleanup();
     this.activity?.cleanup();
     this.audit.cleanup();
     this.skills?.cleanup();
-    return this.schedulesFor().cleanup(now);
+    const schedules = this.schedulesFor();
+    await schedules.cleanup(now);
+    await schedules.unread.cleanup(now);
   }
 
   saveScheduleDraft(owner: DraftOwner, draft: z.input<typeof draftSchedule>) {
@@ -1123,6 +1157,15 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.schedulesFor(parsed.workspaceId).finish(parsed);
   }
 
+  completeScheduleApproval(request: z.input<typeof scheduleApprovalCompletion>) {
+    const { workspaceId, scheduleId, occurrence, memberId, orgId, messageTs } =
+      scheduleApprovalCompletion.parse(request);
+    const schedules = this.schedulesFor(workspaceId);
+    this.ctx.storage.transactionSync(() => {
+      schedules.unread.completeApproval(scheduleId, occurrence, memberId, orgId ?? null, messageTs);
+    });
+  }
+
   /** Adds a test run to its schedule's history. A test run changes no schedule state. */
   recordScheduleTest(report: ScheduleTestReport) {
     const { workspaceId, ...parsed } = scheduleTestReport.parse(report);
@@ -1307,6 +1350,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
+    this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }
 
