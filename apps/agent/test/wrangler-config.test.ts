@@ -9,18 +9,22 @@ import { expect, it } from "vitest";
 import { z } from "zod";
 
 const migrations = z.array(z.object({ tag: z.string(), new_sqlite_classes: z.array(z.string()) }));
+const observability = z.object({ enabled: z.boolean(), redact_query_string: z.boolean() });
 const config = z.looseObject({
   assets: z.looseObject({ directory: z.string() }),
   name: z.string(),
   migrations,
   queues: z.unknown(),
+  observability,
   vars: z.record(z.string(), z.json()),
   env: z
     .object({
+      hosted: z.looseObject({ observability }),
       sandbox: z.looseObject({
         name: z.string(),
         migrations,
         queues: z.unknown(),
+        observability,
         vars: z.unknown(),
       }),
     })
@@ -61,6 +65,14 @@ it("adds the sandbox to the same self-host Worker with the same migrations, vars
   expect(agent.env?.sandbox.migrations).toEqual(agent.migrations);
   expect(agent.env?.sandbox.queues).toEqual(agent.queues);
   expect(agent.env?.sandbox.vars).toEqual(agent.vars);
+});
+
+it("keeps query strings out of the logs in every environment", () => {
+  const { observability, env } = loadConfig("../wrangler.jsonc");
+  const redacted = { enabled: true, redact_query_string: true };
+  expect(observability).toEqual(redacted);
+  expect(env?.hosted.observability).toEqual(redacted);
+  expect(env?.sandbox.observability).toEqual(redacted);
 });
 
 it.each([{}, { MODEL_PROVIDER: "openrouter" }])(
