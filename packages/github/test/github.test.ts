@@ -80,6 +80,23 @@ it("refuses another org's installation without minting a token", async () => {
   });
 });
 
+it("reports whether a delivery timestamp changed a linked installation", async () => {
+  const installationId = 43;
+  const first = 1_000_000;
+  await expect(store.recordEvent(installationId, first)).resolves.toBe(false);
+  await store.link({
+    installationId,
+    orgId: a,
+    accountLogin: "acme",
+    accountType: "Organization",
+    linkedBy: "user-a",
+    linkedAt: 10,
+  });
+  await expect(store.recordEvent(installationId, first)).resolves.toBe(true);
+  await expect(store.recordEvent(installationId, first + 299_999)).resolves.toBe(false);
+  await expect(store.recordEvent(installationId, first + 300_000)).resolves.toBe(true);
+});
+
 it("trusts the self-host app's installations and checks repository access again before minting", async () => {
   const fetcher = vi
     .fn<typeof fetch>()

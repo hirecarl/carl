@@ -90,6 +90,28 @@ it("tells the model how to write a PDF report for attachment", () => {
   expect(description).toContain("report.save('out/report.pdf')");
 });
 
+it("names the Office helpers and keeps the definition small", () => {
+  const { analysis } = setup();
+  const { description } = analysis.tools.run_python;
+  for (const name of ["docx", "pptx", "carl_docx", "carl_deck", "carl_edit", "carl_check"])
+    expect(description).toContain(name);
+  const { estimate } = taskAnalysis(
+    {
+      analysis: { sandbox: { run: vi.fn(), dispose: vi.fn() }, quote: () => microUsd(1) },
+      billing: { reserve: vi.fn(), settle: vi.fn(), release: vi.fn() },
+      clock: () => 0,
+      logger: createLogger(vi.fn()),
+    },
+    {
+      attachments: new Attachments(),
+      task,
+      deadline: 1,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(new TextEncoder().encode(estimate).byteLength).toBeLessThan(2_800);
+});
+
 it("runs code with content and handle inputs, bills the run and attaches its files", async () => {
   const { sandbox, billing, attachments, run } = setup();
   const result = await run({
@@ -173,7 +195,7 @@ it("reports output files beyond the attachment limits", async () => {
   sandbox.run.mockResolvedValueOnce(
     ran({
       files: [
-        { name: "big.pdf", bytes: bytes(1024 * 1024 + 1) },
+        { name: "big.pdf", bytes: bytes(4 * 1024 * 1024 + 1) },
         ...Array.from({ length: 6 }, (_, index) => ({
           name: `chart-${String(index)}.png`,
           bytes: bytes(10),
@@ -191,7 +213,7 @@ it("reports output files beyond the attachment limits", async () => {
     "chart-4.png",
   ]);
   expect(content).toContain(
-    "Not attached: run.sh: .sh files are not attached; big.pdf: big.pdf is larger than 1 MiB.; chart-5.png: Carl can attach up to 5 files per reply.",
+    "Not attached: run.sh: .sh files are not attached; big.pdf: big.pdf is larger than 4 MiB.; chart-5.png: Carl can attach up to 5 files per reply.",
   );
 });
 

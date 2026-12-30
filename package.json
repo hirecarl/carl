@@ -12,18 +12,19 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
     "test": "turbo run test",
+    "test:container": "docker build -t carl-sandbox-test apps/agent/container && docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v \"$PWD/apps/agent/container/tests:/tests:ro\" -w /tests carl-sandbox-test python3 -m unittest -v",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "dup": "jscpd",
     "knip": "knip --include files,dependencies,unlisted,unresolved,exports,types,duplicates",
     "adr": "node --test scripts/check-adr-index.test.mjs && node scripts/check-adr-index.mjs",
     "deps": "depcruise --config .dependency-cruiser.cjs apps packages eslint.config.js",
-    "check": "node --test scripts/check-presets.test.mjs && pnpm format:check && turbo run typecheck lint test && pnpm dup && pnpm knip && pnpm deps && pnpm adr",
+    "check": "node --import ./scripts/resolve-ts.mjs --test scripts/check-presets.test.mjs && pnpm format:check && turbo run typecheck lint test && pnpm dup && pnpm knip && pnpm deps && pnpm adr",
     "changeset": "changeset",
     "deploy": "wrangler deploy",
     "deploy:sandbox": "pnpm --filter @carl/agent deploy:sandbox",
     "deploy:hosted": "node scripts/deploy-hosted.mjs",
-    "check:presets": "node scripts/check-presets.mjs"
+    "check:presets": "node --import ./scripts/resolve-ts.mjs scripts/check-presets.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

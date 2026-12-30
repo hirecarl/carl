@@ -11,7 +11,7 @@ import {
 import type { CarlToolName } from "../commands.js";
 import { memberId } from "../ids.js";
 import { connectionId } from "../mcp/contracts.js";
-import { mcpPreset } from "../mcp/presets.js";
+import { skillDescription, skillLimits, skillName, skillScope } from "../skills/skill.js";
 import { decideCarlToolPolicy } from "../tool-policy.js";
 import type { PendingCall, ToolGate } from "./approval.js";
 import { toolsEstimate } from "./tool-estimate.js";
@@ -43,6 +43,8 @@ export interface CarlCommands {
   listMemory(): Promise<string>;
   editMemory(input: { id: number; fact: string }): Promise<string>;
   deleteMemory(input: { id: number }): Promise<string>;
+  /** Runs only after the member approved the exact text. */
+  changeSkill(input: z.output<typeof approvedSkillChange>): Promise<string>;
 }
 
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
@@ -54,6 +56,17 @@ const scheduleManagement = z.object({
 });
 const factId = z.int().positive();
 const fact = z.string().min(1).max(1_000);
+const skillChange = z.object({
+  action: z.enum(["save", "delete", "add"]),
+  name: skillName,
+  scope: skillScope,
+  description: skillDescription.optional(),
+  instructions: z.string().min(1).max(skillLimits.chatInstructions).optional(),
+});
+/** `warning` is Carl's own note on the approval message, never the model's: its input drops it. */
+const approvedSkillChange = skillChange.extend({ warning: z.string().optional() });
+const outsideText =
+  "Carl read text from other people or services before writing this. Check that every instruction is one you want Carl to follow.";
 const none = z.object({});
 const same = (usage: string) => `Same as \`${usage}\`.`;
 
@@ -63,7 +76,8 @@ const inputs = {
       .string()
       .min(1)
       .max(2_048)
-      .describe(`${mcpPreset.options.join(", ")} or a URL`),
+      // Examples only: every preset would cost each task more than all the other tools.
+      .describe("An app's preset key, such as linear, github or google-sheets, or a URL"),
     name: z.string().max(32).optional(),
     private: z.boolean().optional(),
   }),
@@ -85,6 +99,7 @@ const inputs = {
   remember: z.object({ fact }),
   list_memory: none,
   change_memory: z.object({ id: factId, action: memoryAction, fact: fact.optional() }),
+  change_skill: skillChange,
 } satisfies Record<CarlToolName, z.ZodType>;
 
 const descriptions: Record<CarlToolName, string> = {
@@ -102,6 +117,8 @@ const descriptions: Record<CarlToolName, string> = {
   remember: `Save a fact for this conversation. ${same(commandUsage.remember)}`,
   list_memory: `List saved facts and IDs. ${same(commandUsage.memory)}`,
   change_memory: `Same as \`${commandUsage.editMemory}\` or \`${commandUsage.deleteMemory}\`. A member approves delete first.`,
+  change_skill:
+    "Save (create or replace), delete or add a starter skill when asked. A member approves the text first. personal: only for this member. Save needs instructions and a description of what it does and when to use it.",
 };
 
 /** Runs one Carl tool call. The input is parsed again with the tool's own schema. */
@@ -137,6 +154,8 @@ function runCarlTool(commands: CarlCommands, name: CarlToolName, input: unknown)
       if (!text) return Promise.resolve("Give the new text of the fact to edit it.");
       return commands.editMemory({ id, fact: text });
     }
+    case "change_skill":
+      return commands.changeSkill(approvedSkillChange.parse(input));
   }
 }
 
@@ -167,7 +186,11 @@ export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideConte
         const action =
           "action" in input && typeof input.action === "string" ? input.action : undefined;
         if (decideCarlToolPolicy(name, action, gate) === "ask") {
-          const args = toolArguments(input);
+          const args = toolArguments(
+            name === "change_skill" && gate.readUntrusted
+              ? { warning: outsideText, ...input }
+              : input,
+          );
           return Promise.resolve(gate.hold({ kind: "carl", toolCallId, tool: name, args }));
         }
         if (name === "list_schedules" || name === "list_memory") onOutsideContent?.();
@@ -187,6 +210,7 @@ export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideConte
     remember: gated("remember", inputs.remember),
     list_memory: gated("list_memory", inputs.list_memory),
     change_memory: gated("change_memory", inputs.change_memory),
+    change_skill: gated("change_skill", inputs.change_skill),
   } satisfies Record<CarlToolName, ToolSet[string]>;
 }
 

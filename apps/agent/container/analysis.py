@@ -5,6 +5,7 @@ unprivileged carl user in a container without network access (ADR 0030).
 """
 
 import base64
+import io
 import json
 import os
 import re
@@ -13,11 +14,19 @@ import shutil
 import signal
 import subprocess
 import sys
+import zipfile
 
 ROOT = "/workspace/analysis"
-OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".xlsx", ".csv", ".txt", ".json", ".md"}
+# The part each Office format must hold, so a renamed or half-written file is not sent.
+OFFICE_PARTS = {
+    ".docx": "word/document.xml",
+    ".xlsx": "xl/workbook.xml",
+    ".pptx": "ppt/presentation.xml",
+}
+OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".csv", ".txt", ".json", ".md"}
+OUTPUT_TYPES.update(OFFICE_PARTS)
 MAX_FILES = 5
-MAX_FILE_BYTES = 1024 * 1024
+MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_STREAM_BYTES = 16 * 1024
 MIB = 1024 * 1024
@@ -144,6 +153,15 @@ def run(cwd, code, seconds):
     }
 
 
+def is_office_file(data, part):
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+    except (zipfile.BadZipFile, NotImplementedError):
+        return False
+    return part in names and "[Content_Types].xml" in names
+
+
 def collect(cwd):
     files, skipped, total = [], [], 0
     folder = os.path.join(cwd, "out")
@@ -162,7 +180,7 @@ def collect(cwd):
             if size == 0:
                 skipped.append(f"{name}: the file is empty")
             elif size > MAX_FILE_BYTES:
-                skipped.append(f"{name}: files can be up to 1 MiB")
+                skipped.append(f"{name}: files can be up to 4 MiB")
             elif total + size > MAX_TOTAL_BYTES:
                 skipped.append(f"{name}: files can be up to 4 MiB in total")
             else:
@@ -170,7 +188,10 @@ def collect(cwd):
                 with os.fdopen(descriptor, "rb") as file:
                     data = file.read(MAX_FILE_BYTES + 1)
                 if len(data) > MAX_FILE_BYTES:
-                    skipped.append(f"{name}: files can be up to 1 MiB")
+                    skipped.append(f"{name}: files can be up to 4 MiB")
+                    continue
+                if extension in OFFICE_PARTS and not is_office_file(data, OFFICE_PARTS[extension]):
+                    skipped.append(f"{name}: not a valid {extension} file")
                     continue
                 total += len(data)
                 files.append({"name": name, "base64": base64.b64encode(data).decode("ascii")})

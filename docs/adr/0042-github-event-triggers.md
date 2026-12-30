@@ -29,7 +29,7 @@ New apps registered through setup subscribe to Issues and Pull requests. Existin
 
 ## Amendment (2026-12-22)
 
-The hosted dashboard shows when Carl last received a signed Issues or Pull requests event for each linked installation, even if no schedule matched. Hosted pings are acknowledged without storing anything. Self-hosted App Home shows the last event time or whether a signed ping verified the webhook. Carl stores only timestamps, updates each at most once every five minutes, and records status in the background so schedule dispatch can proceed independently.
+The hosted dashboard shows when Carl last received a signed Issues or Pull requests event for each linked installation, even if no schedule matched. Hosted pings are acknowledged without storing anything. Self-hosted App Home shows when Carl last received a signed event with valid JSON, or whether a signed ping verified the webhook. Carl stores only timestamps, updates each at most once every five minutes, and records status in the background so schedule dispatch can proceed independently.
 
 ## Slack message triggers (2026-12-22)
 

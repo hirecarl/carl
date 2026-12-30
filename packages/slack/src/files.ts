@@ -13,8 +13,17 @@ const uploadComplete = z.object({ files: z.array(z.object({ id: z.string().min(1
 
 export function validateFileSize(bytes: Uint8Array): void {
   if (!bytes.byteLength) throw new ValidationError("Slack requires a nonempty file.");
-  if (bytes.byteLength > 1024 * 1024) throw new ValidationError("Slack files can be up to 1 MiB.");
+  if (bytes.byteLength > 4 * 1024 * 1024)
+    throw new ValidationError("Slack files can be up to 4 MiB.");
 }
+
+const officeType = "application/vnd.openxmlformats-officedocument";
+const contentTypes = new Map([
+  ["pdf", "application/pdf"],
+  ["docx", `${officeType}.wordprocessingml.document`],
+  ["pptx", `${officeType}.presentationml.presentation`],
+  ["xlsx", `${officeType}.spreadsheetml.sheet`],
+]);
 
 async function sendBytes(url: string, bytes: Uint8Array, contentType: string): Promise<void> {
   // source: https://docs.slack.dev/messaging/working-with-files/
@@ -48,9 +57,8 @@ export async function uploadSlackFile(
       () => client.files.getUploadURLExternal({ filename, length: bytes.byteLength }),
       uploadTicket,
     );
-    const contentType = filename.toLowerCase().endsWith(".pdf")
-      ? "application/pdf"
-      : "application/octet-stream";
+    const extension = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
+    const contentType = contentTypes.get(extension) ?? "application/octet-stream";
     await sendBytes(upload_url, bytes, contentType);
     // source: https://docs.slack.dev/reference/methods/files.completeUploadExternal/
     await slackCall(

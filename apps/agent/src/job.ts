@@ -1,5 +1,11 @@
 import { SLACK_ACK_BUDGET_MS } from "@carl/config";
-import { UpstreamError, inboundMessage, memberId, workspaceId } from "@carl/core";
+import {
+  UpstreamError,
+  inboundMessage,
+  memberId,
+  parseSkillCommand,
+  workspaceId,
+} from "@carl/core";
 import type { InboundMessage, ThreadRef } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { channelObservation, slackScheduleMessage } from "@carl/slack";
@@ -50,10 +56,13 @@ export const queueJob = z.union([
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
 
-/** Runs `run` within Slack's three-second acknowledgement budget, or throws. */
-export async function withinAckBudget<Result>(run: () => Promise<Result>, startedAt: number) {
-  // Reserve time for a retryable response if the queue binding stalls.
-  const remainingMs = SLACK_ACK_BUDGET_MS - (Date.now() - startedAt) - 200;
+/** Runs `run` before the acknowledgement deadline, reserving time for a retryable response. */
+export async function withinAckBudget<Result>(
+  run: () => Promise<Result>,
+  startedAt: number,
+  budgetMs = SLACK_ACK_BUDGET_MS - 200,
+) {
+  const remainingMs = budgetMs - (Date.now() - startedAt);
   if (remainingMs <= 0) throw new UpstreamError("Slack acknowledgement budget exceeded");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -101,6 +110,8 @@ export function startsCodingTask(task: {
     task.prompt !== undefined ||
     task.trigger?.trigger === "mention" ||
     task.trigger?.trigger === "direct";
+  // A skill the member names is what runs, even when its request holds a GitHub link.
+  if (parseSkillCommand(task.text)?.kind === "run") return false;
   return addressed && codingIntent.test(task.text);
 }
 

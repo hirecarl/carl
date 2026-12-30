@@ -38,6 +38,7 @@ import {
 import { startingMessages, stoppedMessage } from "./run-task.js";
 import { scheduleTools, scheduleToolsEstimate, startedOutside } from "./schedule-tools.js";
 import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
+import { taskSkills } from "./skill-tools.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
 import type { ResultReadOptions, ResultStore } from "./task-results.js";
@@ -50,6 +51,7 @@ const instructions = [
   "To use a connected service, call search_tools to find a tool, then call_tool with the exact name from the results.",
   "Pass connection to search_tools when the member named a service.",
   "A search result marked approval required runs only after a member approves the call in Slack; call it only when the member asked for what it does.",
+  "To send separate copies of an email to several people with Gmail, keep the subject the same and make every call_tool call in the same step, so a member approves them together.",
   "If the answer needs no connected service, answer directly without tools.",
   "Give a concise answer. Cite each source with its title and bare URL from the tool results.",
   csvInstruction,
@@ -270,6 +272,7 @@ export async function runMcpTask(
     ...(results ? { readResult: fullResult } : {}),
   });
 
+  const skills = await taskSkills(task, deps);
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
     ...(task.commands
@@ -277,6 +280,7 @@ export async function runMcpTask(
           grantUntrusted = true;
         })
       : {}),
+    ...skills.tools,
     ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
     ...fileTools(attachments),
     ...analysis.tools,
@@ -284,6 +288,7 @@ export async function runMcpTask(
   const toolEstimate = [
     connectionToolsEstimate(Boolean(results)),
     task.commands ? carlToolsEstimate : "",
+    skills.estimate,
     task.schedule ? scheduleToolsEstimate : "",
     fileToolEstimate,
     analysis.estimate,
@@ -312,6 +317,7 @@ export async function runMcpTask(
     // Prior thread replies can quote outside content without provenance.
     if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
+    messages.push(...skills.messages);
     // In the user turn, not the system prompt, so the prefix is the same for every task.
     if (task.hint?.length && !task.resume)
       messages.push({
@@ -326,6 +332,7 @@ export async function runMcpTask(
           summaryInstruction,
           ...analysis.instructions,
           ...(task.commands ? [commandInstruction] : []),
+          ...(skills.instructions ? [skills.instructions] : []),
           connectionList(catalog),
         ].join(" "),
         tools: { ...tools, ...readers },
@@ -374,6 +381,7 @@ export async function runMcpTask(
         messages,
         stepsUsed: progress.stepsUsed,
         calls,
+        personalSkills: skills.personal,
         ...(files.length && { fileReads: reader.reads }),
         mcp,
         ...outsideTrigger,

@@ -1,6 +1,7 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 import type { ThreadRef } from "../ids.js";
 import type { ModelSpec } from "../model.js";
+import { providerSchema } from "./tool-estimate.js";
 
 // Five-minute TTL, which is what metering prices cache writes at.
 // @ai-sdk/anthropic, its Bedrock wrapper and @openrouter/ai-sdk-provider read
@@ -61,7 +62,12 @@ export function cachedRequest(
   tools: ToolSet,
   messages: readonly ModelMessage[],
 ) {
-  const sorted = sortedTools(tools);
+  const sorted = Object.fromEntries(
+    Object.entries(sortedTools(tools)).map(([name, tool]): [string, ToolSet[string]] => [
+      name,
+      { ...tool, inputSchema: providerSchema(tool.inputSchema) },
+    ]),
+  );
   if (!cache.breakpoints) {
     return { instructions, tools: sorted, messages: [...messages] };
   }

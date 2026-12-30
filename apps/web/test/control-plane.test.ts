@@ -25,6 +25,7 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { createElement } from "react";
+import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server";
 import {
   createStaticHandler,
@@ -41,6 +42,8 @@ import ConnectionDetail from "../app/routes/connection.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import Schedules from "../app/routes/schedules.js";
 import { loader as modelLoader } from "../app/routes/model.js";
+import Skill from "../app/routes/skill.js";
+import Skills from "../app/routes/skills.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
@@ -57,6 +60,7 @@ import { newTaskAction, newTaskPage, readyMadePage } from "../src/new-task.js";
 import { appPage, overviewPage, usagePage } from "../src/page-data.js";
 import { usageCsv } from "../src/usage-csv.js";
 import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
+import { skillPage, skillsAction, skillsPage } from "../src/skills.js";
 import { webServices } from "../src/services.js";
 
 const origin = "https://example.test";
@@ -1915,6 +1919,145 @@ it("lists and starts connections for the signed-in Slack member through the agen
   });
 });
 
+it("creates and uploads skills from the dashboard, and refuses files that aren't a skill", async () => {
+  const owner = await signIn("WebSkills");
+  mockSlackInstall("TSKILLS", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  expect((await installCallback(install.cookie, install.state)).status).toBe(302);
+  const binding = dashboardBinding();
+  const change = vi
+    .spyOn(binding, "changeSkill")
+    .mockResolvedValue({ notice: "Saved `a &lt; b`." });
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const submit = (fields: Record<string, string>, files: File[] = [], from = origin) => {
+    const body = new FormData();
+    for (const [name, value] of Object.entries({ team: "TSKILLS", ...fields }))
+      body.set(name, value);
+    for (const file of files) body.append("files", file);
+    const headers = { Cookie: owner.cookie, Origin: from };
+    const url = `${origin}/app/skills`;
+    return skillsAction(new Request(url, { method: "POST", headers, body }), services);
+  };
+  const saved = () => change.mock.lastCall?.[0].change;
+  const written = { scope: "personal", name: "my-notes", description: "Notes" };
+
+  await expect(
+    submit({ kind: "create", ...written }, [], "https://evil.example"),
+  ).resolves.toMatchObject({
+    status: 403,
+  });
+  expect(change).not.toHaveBeenCalled();
+  await expect(submit({ kind: "create", ...written, instructions: "One\r\nTwo" })).resolves.toEqual(
+    { notice: "Saved a < b." },
+  );
+  expect(saved()).toEqual({
+    kind: "save",
+    scope: "personal",
+    skill: { name: "my-notes", description: "Notes", instructions: "One\nTwo" },
+    create: true,
+  });
+
+  const main = "---\nname: weekly-report\ndescription: Writes it.\nallowed-tools: all\n---\nSteps.";
+  const upload = { kind: "upload", scope: "workspace" };
+  await submit({ ...upload, replace: "yes" }, [
+    new File(["Plain words."], "report/refs/tone.md"),
+    new File([main], "report/SKILL.md"),
+  ]);
+  const skill = { name: "weekly-report", description: "Writes it.", instructions: "Steps." };
+  expect(saved()).toEqual({
+    kind: "save",
+    scope: "workspace",
+    skill: { ...skill, files: { "refs/tone.md": "Plain words." } },
+    create: false,
+  });
+  await submit(upload, [new File([main], "weekly.md")]);
+  expect(saved()).toMatchObject({ skill: { ...skill, files: {} }, create: true });
+
+  change.mockClear();
+  for (const files of [
+    [],
+    [new File(["No header"], "SKILL.md")],
+    [new File([main], "a.md"), new File([main], "b.md")],
+    [new File([main], "a/SKILL.md"), new File([main], "b/SKILL.md")],
+    [new File([main], "SKILL.md"), new File([new Uint8Array([0xff, 0xfe, 0])], "logo.png")],
+    [new File([main], "SKILL.md"), new File(["x".repeat(32 * 1024 + 1)], "large.md")],
+    [
+      new File([main], "SKILL.md"),
+      ...Array.from({ length: 21 }, (_, i) => new File(["x"], `${String(i)}.md`)),
+    ],
+  ]) {
+    await expect(submit(upload, files)).resolves.toMatchObject({
+      notice: expect.any(String) as string,
+    });
+  }
+  await submit({ kind: "delete", scope: "workspace", name: "weekly-report" });
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("shows a proposal's author to admins and only the caller's own skills to members", async () => {
+  const owner = await signIn("WebSkillRead");
+  mockSlackInstall("TSKILLREAD", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  expect((await installCallback(install.cookie, install.state)).status).toBe(302);
+  const binding = dashboardBinding();
+  const author = memberId.parse("UAUTHOR");
+  const about = { name: "launch", description: "Launch steps" };
+  const proposal = { ...about, id: "abc234", proposedBy: author, outside: true, createdAt: 1 };
+  const lists = { workspace: [], personal: [], starters: [about], proposals: [proposal] };
+  vi.spyOn(binding, "skills").mockResolvedValue({ role: "admin", ...lists });
+  vi.spyOn(binding, "directory").mockResolvedValue({
+    names: [{ id: author, name: "Ada" }],
+    partial: false,
+  });
+  const read = vi.spyOn(binding, "skill").mockResolvedValue({
+    role: "admin",
+    skill: { ...proposal, instructions: "Steps\u202e", files: {}, replaces: false },
+  });
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const request = new Request(`${origin}/app/skills`, { headers: { Cookie: owner.cookie } });
+  const list = await skillsPage(request, services);
+  if (list instanceof Response) throw new Error("Expected the list of skills");
+  expect(list).toMatchObject({ skills: { admin: true, proposals: [{ proposedBy: "Ada" }] } });
+  const page = await skillPage(request, services, { scope: "proposal", name: "abc234" });
+  if (page instanceof Response) throw new Error("Expected a proposal");
+  expect(page).toMatchObject({ page: { by: "Ada", skill: { name: "launch" } } });
+
+  const listed = await renderPage(createElement(Skills, { loaderData: list }));
+  expect(listed).toContain("Waiting for your review");
+  expect(listed).toContain("Check with care");
+  expect(listed).toContain('href="/app/skills/proposal/abc234?team=TSKILLREAD"');
+  const review = await renderPage(createElement(Skill, { loaderData: page }));
+  expect(review).toContain("Carl had read text from other people");
+  expect(review).toContain("Steps\uFFFD");
+  expect(review).toMatch(/<button[^>]*value="approve"/);
+  // A member who proposed it can only withdraw it.
+  if (!page.page) throw new Error("Expected a proposal");
+  const own = { ...page, page: { ...page.page, admin: false } };
+  const waiting = await renderPage(createElement(Skill, { loaderData: own }));
+  expect(waiting).not.toContain('value="approve"');
+  expect(waiting).toMatch(/value="reject"[^>]*>Withdraw/);
+  read.mockClear();
+  for (const params of [
+    { scope: "proposal", name: "../x" },
+    { scope: "someone-else", name: "launch" },
+  ]) {
+    await expect(skillPage(request, services, params)).resolves.toMatchObject({
+      notice: expect.stringContaining("isn’t available") as string,
+    });
+  }
+  expect(read).not.toHaveBeenCalled();
+});
+
+async function renderPage(element: ReactNode) {
+  const handler = createStaticHandler([{ path: "/app/skills", element }]);
+  const context = await handler.query(new Request(`${origin}/app/skills`));
+  if (context instanceof Response) throw new Error("Expected a page");
+  const router = createStaticRouter(handler.dataRoutes, context);
+  return new Response(
+    await renderToReadableStream(createElement(StaticRouterProvider, { router, context })),
+  ).text();
+}
+
 function dashboardBinding(): ConnectionsBinding {
   return {
     list: () => Promise.resolve({ role: "ineligible", connections: [], notSetUp: [] }),
@@ -1923,6 +2066,9 @@ function dashboardBinding(): ConnectionsBinding {
     settings: () => Promise.resolve({ role: "ineligible" }),
     directory: () => Promise.resolve(undefined),
     changeSettings: () => Promise.resolve({ notice: "Unavailable" }),
+    skills: () => Promise.resolve({ role: "ineligible" }),
+    skill: () => Promise.resolve({ role: "ineligible" }),
+    changeSkill: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
     activity: () => Promise.resolve({ role: "ineligible" }),
     audit: () => Promise.resolve({ role: "ineligible" }),
@@ -1953,6 +2099,8 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
   const list = vi.spyOn(binding, "list");
   const detail = vi.spyOn(binding, "detail");
   const defaults = vi.spyOn(binding, "taskDefaults");
+  const skills = vi.spyOn(binding, "skills");
+  const skill = vi.spyOn(binding, "skill");
   const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
   const request = new Request(`${origin}/app?team=TSCOPEA&installed=1&org=${a.org}`, {
     headers: { Cookie: b.cookie },
@@ -1972,12 +2120,18 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
   await connectionsPage(request, services);
   await connectionPage(request, services, id);
   await newTaskPage(request, services, "own");
-  for (const read of [settings, activity, schedules, list, defaults]) {
+  await skillsPage(request, services);
+  await skillPage(request, services, { scope: "personal", name: "my-notes" });
+  for (const read of [settings, activity, schedules, list, defaults, skills]) {
     expect(read).toHaveBeenCalled();
     for (const args of read.mock.calls) expect(args).toEqual([caller]);
   }
   expect(audit).toHaveBeenCalledExactlyOnceWith({ ...caller, filter: "all" });
   expect(detail).toHaveBeenCalledExactlyOnceWith({ ...caller, id });
+  expect(skill).toHaveBeenCalledExactlyOnceWith({
+    ...caller,
+    target: { scope: "personal", name: "my-notes" },
+  });
 
   const writes = [
     [settingsAction, "changeSettings", { kind: "instructions", text: "Foreign instructions" }],
@@ -1993,6 +2147,7 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
     ],
     [schedulesAction, "changeSchedule", { action: "delete", scheduleId: "abc234", confirm: "yes" }],
     [connectionsAction, "run", { intent: "disconnect", id, confirm: "yes" }],
+    [skillsAction, "changeSkill", { kind: "add", scope: "workspace", name: "weekly-report" }],
     [
       newTaskAction,
       "createSchedule",
@@ -2855,6 +3010,22 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
           channelId: "C_AUDIT",
         },
       },
+      ...[
+        { id: "c_linear", preset: "linear" as const },
+        { id: "c_private1", preset: null },
+      ].map((connection): AuditRow => ({
+        id: connection.id,
+        at: 1,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: {
+          kind: "approval",
+          decision: "reject",
+          tool: "save_issue",
+          channelId: "C_AUDIT",
+          connection,
+        },
+      })),
       ...webhookActions.map((action): AuditRow => ({
         id: action,
         at: 2,
@@ -2886,6 +3057,13 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
         },
       },
       {
+        id: "skill",
+        at: 2,
+        actor: memberId.parse("UAUDITOR"),
+        link: null,
+        detail: { kind: "skill", action: "approved", name: "weekly-report" },
+      },
+      {
         id: "settled",
         at: 3,
         actor: memberId.parse("UAUDITOR"),
@@ -2915,6 +3093,8 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
     filter: "all",
     rows: [
       { link, summary: "Ada approved create_issue in #eng." },
+      { link: null, summary: "Ada rejected save_issue on Linear in #eng." },
+      { link: null, summary: "Ada rejected save_issue on connection c_private1 in #eng." },
       { link: null, summary: "Ada created the webhook for scheduled task abc234." },
       { link: null, summary: "Ada rotated the webhook secret for scheduled task abc234." },
       { link: null, summary: "Ada removed the webhook for scheduled task abc234." },
@@ -2924,6 +3104,7 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
         summary:
           "A sign-in link Ada requested was used to reconnect the mcp-123 connection. Reset to Ask: add_note, add_row and 1 more.",
       },
+      { link: null, summary: "Ada approved the workspace skill weekly-report." },
       { link: null, summary: "Ada spent $0.24 on a task." },
     ],
   });

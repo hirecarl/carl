@@ -72,9 +72,11 @@ Start your request with `fast:`, `deep:`, or `model=provider:id` to choose the m
 
 You can also [schedule a reminder or recurring task](apps/agent/README.md#scheduled-tasks).
 
+Save how your team does a job as a [skill](apps/agent/README.md#skills), and Carl follows it whenever it fits. Try `@Carl skill add weekly-report`.
+
 Attach a text file, CSV, TSV, PDF, Excel workbook or image when you message Carl. PDF and Excel need the analysis sandbox. Image input depends on the workspace model.
 
-With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report with tables and charts. Carl attaches the PDF in the thread.
+With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report, a Word document or a slide deck with tables and charts. Carl attaches the file in the thread.
 
 ## Try it
 
@@ -128,9 +130,10 @@ Needs a [Tavily connection](apps/agent/README.md#connect-services-with-mcp) with
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/hirecarl/carl)
 
 - **Self-host on Cloudflare.** Use your own model key. Follow the [agent setup guide](apps/agent/README.md) to create your Slack app, deploy Carl, and optionally enable coding.
+- **Upgrade a self-hosted install.** Follow the [upgrade steps](apps/agent/README.md#upgrade-carl).
 - **Develop the hosted version.** Run the [web control plane](apps/web/README.md) alongside the [Slack agent](apps/agent/README.md) to work on sign-in, prepaid credits, or usage history.
 
-Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain and Klaviyo. Members can connect their own Granola, Apollo, Superhuman Docs, Hex, Make and Framer accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp).
+Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain, Klaviyo, Datadog, Grafana Cloud, Customer.io and Meta Ads. Members can connect their own Gmail, Google Docs and Sheets, Granola, Apollo, Superhuman Docs, Hex, Make, Framer, Webflow and Mercury accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp).
 
 ## Contribute
 

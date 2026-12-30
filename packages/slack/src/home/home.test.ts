@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { autoTopUpModal } from "./auto-top-up.js";
 import { HOME_ACTIONS, HOME_INPUTS, HOME_MODALS } from "./ids.js";
 import { instructionsModal } from "./instructions.js";
+import { connectionsSection } from "./connections.js";
 import { memorySection } from "./memory.js";
 import { receiptText } from "../receipt-lines.js";
 import {
@@ -206,33 +207,35 @@ it("trims the memory list first to stay within Slack's block limit", () => {
 });
 
 it("lists the presets that aren't connected yet with their connect commands", () => {
+  // A connection added by URL may share a preset's name, and must not hide that preset.
   const connected = state({
-    connections: { mcp: [{ name: "Notion", status: "active" }], github: false },
+    connections: {
+      mcp: [
+        { name: "Notion", preset: "notion", status: "active" },
+        { name: "Framer", preset: null, status: "active" },
+      ],
+      github: false,
+    },
   });
   const text = json(view(connected).blocks);
-  expect(text).toContain("Presets: Linear (`connect linear`), Tavily (`connect tavily`)");
-  expect(text).toContain("Atlassian (`connect atlassian`), Sentry (`connect sentry`)");
-  expect(text).toContain("monday.com (`connect monday-com`), Airtable (`connect airtable`)");
-  expect(text).toContain(
-    "Amplitude (`connect amplitude`), Mixpanel (`connect mixpanel`), Supabase",
-  );
-  expect(text).toContain(
-    "Close (`connect close-crm`), Pipedrive (`connect pipedrive`), Cloudflare (`connect cloudflare`)",
-  );
-  expect(text).toContain(
-    "GitLab (`connect gitlab`), incident.io (`connect incident-io`), Plain (`connect plain-support`), Klaviyo (`connect klaviyo`).",
-  );
-  // Each member connects their own personal presets, so those are offered apart.
-  expect(text).toContain(
-    ". Connect your own: Granola (`connect granola`), Gmail (`connect gmail`), Google Calendar (`connect google-calendar`), Google Drive (`connect google-drive`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`),",
-  );
-  expect(text).toContain(
-    "Apollo (`connect apollo-io`), Superhuman Docs (`connect coda-docs`), Hex (`connect hex-tech`), Make (`connect make-com`), Framer (`connect framer`).",
-  );
-  expect(text).not.toContain("connect notion");
+  expect(text).toContain("Presets for `connect`: `linear`, `tavily`, `github`, `stripe`");
+  expect(text).toContain(". Connect your own: `granola`, `gmail`, `google-calendar`");
+  expect(text).toContain("`framer`");
+  expect(text).not.toContain("`notion`");
   expect(text).not.toContain("Not set up on this deployment");
   const unconfigured = state({ connections: { mcp: undefined, github: false } });
-  expect(json(view(unconfigured).blocks)).not.toContain("Presets:");
+  expect(json(view(unconfigured).blocks)).not.toContain("Presets for");
+});
+
+it("keeps the preset list within Slack's limit for one context element", () => {
+  const [, ...blocks] = connectionsSection(
+    { mcp: [], notSetUp: ["hubspot", "asana", "gmail"], github: false },
+    true,
+  );
+  for (const block of blocks)
+    if (block.type === "context")
+      for (const element of block.elements)
+        expect("text" in element ? element.text.length : 0).toBeLessThanOrEqual(3_000);
 });
 
 it("says which presets this deployment hasn't set up instead of offering them", () => {
@@ -240,7 +243,7 @@ it("says which presets this deployment hasn't set up instead of offering them", 
     view(
       state({
         connections: {
-          mcp: [{ name: "Gmail", status: "active" }],
+          mcp: [{ name: "Gmail", preset: "gmail", status: "active" }],
           notSetUp: ["hubspot", "gmail", "google-drive"],
           github: false,
         },
@@ -248,11 +251,11 @@ it("says which presets this deployment hasn't set up instead of offering them", 
     ).blocks,
   );
   expect(text).toContain(
-    ". Connect your own: Granola (`connect granola`), Google Calendar (`connect google-calendar`), Todoist (`connect todoist`), Fireflies (`connect fireflies`), Calendly (`connect calendly`),",
+    ". Connect your own: `granola`, `google-calendar`, `todoist`, `fireflies`, `calendly`,",
   );
   expect(text).toContain("Not set up on this deployment: HubSpot, Google Drive.");
-  expect(text).not.toContain("connect hubspot");
-  expect(text).not.toContain("connect google-drive");
+  expect(text).not.toContain("`hubspot`");
+  expect(text).not.toContain("`google-drive`");
 });
 
 it("lists no facts as an empty memory and an unconfigured MCP plainly", () => {

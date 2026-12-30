@@ -116,6 +116,7 @@ function mockCommands() {
     listMemory: vi.fn<CarlCommands["listMemory"]>(),
     editMemory: vi.fn<CarlCommands["editMemory"]>(),
     deleteMemory: vi.fn<CarlCommands["deleteMemory"]>(),
+    changeSkill: vi.fn<CarlCommands["changeSkill"]>(),
   };
 }
 
@@ -198,7 +199,7 @@ it("offers Carl's command tools, bills both steps, and returns the model's reply
   expect(deps.billing.reserve).toHaveBeenCalledTimes(2);
   expect(deps.billing.settle).toHaveBeenCalledTimes(2);
   const [firstCall, secondCall] = model.doStreamCalls;
-  expect(firstCall?.tools).toHaveLength(13);
+  expect(firstCall?.tools).toHaveLength(14);
   expect(firstCall?.tools).toContainEqual(expect.objectContaining({ name: "connect" }));
   expect(firstCall?.prompt[0]?.content).toContain("Carl has no slash commands");
   expect(secondCall?.prompt.find((message) => message.role === "tool")?.content).toMatchObject([
@@ -245,7 +246,7 @@ it("keeps the tools and the prompt prefix stable across steps, with three breakp
     expect(JSON.stringify(step.tools)).toBe(JSON.stringify(first?.tools));
     // Last tool, end of the system block and the last message only.
     expect(step.tools?.map((tool) => cached(tool))).toEqual([
-      ...Array<boolean>(12).fill(false),
+      ...Array<boolean>(13).fill(false),
       true,
     ]);
     expect(step.tools?.at(-1)?.name).toBe("set_tool_access");

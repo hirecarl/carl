@@ -31,6 +31,7 @@ import {
   scheduleWebhookBodyLimit,
   startedOutside,
 } from "./schedule-tools.js";
+import { taskSkills } from "./skill-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
 import type { ScheduledRun, TaskDependencies, TaskInput, TaskOutcome } from "./task.js";
 import { summaryInstruction } from "./reply-summary.js";
@@ -191,15 +192,15 @@ export async function startingMessages(
   addImages?: (messages: ModelMessage[], thread: readonly ChatMessage[]) => Promise<void>,
 ): Promise<ModelMessage[]> {
   if (task.resume) {
-    if (files && task.trigger && task.resume.state.fileReads !== undefined) {
+    const { state, result, copyResults } = task.resume;
+    const messages = resumedMessages(state, result, copyResults);
+    if (files && task.trigger && state.fileReads !== undefined) {
       const thread = await deps.chat.fetchThread(task.ref, task.trigger).catch(() => []);
       files.push(...threadAttachments(thread));
       // The stored conversation holds no images, so they are attached again.
-      const messages = resumedMessages(task.resume.state, task.resume.result);
       await addImages?.(messages, thread);
-      return messages;
     }
-    return resumedMessages(task.resume.state, task.resume.result);
+    return messages;
   }
   const conversation = await conversationMessages(task, deps);
   const { messages, untrusted } = conversation;
@@ -270,12 +271,6 @@ async function runChatTask(
   const pending = attachments.files;
   const { resume } = task;
   const outside = startedOutside(task.schedule, resume?.state);
-  const tools = {
-    ...(commands ? carlTools(commands, gate) : {}),
-    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
-    ...fileTools(attachments),
-    ...analysis.tools,
-  };
   const progress = { stepsUsed: resume?.state.stepsUsed ?? 0 };
   let publicReply = "";
   let finalStepText: string | undefined;
@@ -293,9 +288,20 @@ async function runChatTask(
 
   try {
     await chat.setStatus(ref, "thinking");
-    const messages = await startingMessages(task, deps, gate, files, (messages, thread) =>
-      attachThreadImages(messages, thread, task.model, reader, signal),
-    );
+    const [messages, skills] = await Promise.all([
+      startingMessages(task, deps, gate, files, (messages, thread) =>
+        attachThreadImages(messages, thread, task.model, reader, signal),
+      ),
+      taskSkills(task, deps),
+    ]);
+    messages.push(...skills.messages);
+    const tools = {
+      ...(commands ? carlTools(commands, gate) : {}),
+      ...skills.tools,
+      ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
+      ...fileTools(attachments),
+      ...analysis.tools,
+    };
     const readers = reader.tools(signal, analysis.parseFile, deps.analysisUnavailable);
     stop?.throwIfAborted();
     const startedAt = clock();
@@ -305,10 +311,12 @@ async function runChatTask(
         csvInstruction,
         ...analysis.instructions,
         ...(commands ? [commandInstruction] : []),
+        ...(skills.instructions ? [skills.instructions] : []),
       ].join(" "),
       tools: { ...tools, ...readers },
       toolEstimate: [
         commands ? carlToolsEstimate : "",
+        skills.estimate,
         task.schedule ? scheduleToolsEstimate : "",
         fileToolEstimate,
         readers.read_file ? readFileEstimate : "",
@@ -345,6 +353,7 @@ async function runChatTask(
         messages,
         stepsUsed: progress.stepsUsed,
         calls: 0,
+        personalSkills: skills.personal,
         ...(files.length && { fileReads: reader.reads }),
         ...(outside && { outsideTrigger: true as const }),
       };

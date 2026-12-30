@@ -1,14 +1,25 @@
 import type { ModelProvider, ModelSpec } from "@carl/core";
 import { DEFAULT_MODEL_ID, PRICED_MODELS } from "@carl/metering";
 
+// These models require 30-day retention unless the provider account has an exemption.
+// https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements
+const requiresRetention = new Set([
+  "claude-fable-5-2",
+  "claude-opus-5-6",
+  "global.anthropic.claude-fable-5-2",
+  "global.anthropic.claude-opus-5-6",
+]);
+
 /**
  * Models an admin may choose: priced, served by apps/agent and with a key.
- * Hosted workspaces pay for usage, so free models are left out, and hosted Carl never routes
- * through OpenRouter.
+ * Carl's hosted credits exclude free models, OpenRouter and models that require prompt retention.
  */
 export function modelChoices(hosted: boolean, hasKey: (provider: ModelProvider) => boolean) {
   return PRICED_MODELS.flatMap(({ spec, free }) =>
-    hasKey(spec.provider) && !(hosted && (free || spec.provider === "openrouter")) ? [spec] : [],
+    hasKey(spec.provider) &&
+    !(hosted && (free || spec.provider === "openrouter" || requiresRetention.has(spec.id)))
+      ? [spec]
+      : [],
   );
 }
 

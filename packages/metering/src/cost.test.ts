@@ -42,6 +42,22 @@ it("quotes capped output and the most expensive input rate", () => {
 });
 
 it.each([
+  ["anthropic", "claude-opus-5-6", [4, 5, 8, 0.2, 20]],
+  ["anthropic", "claude-sonnet-5-6", [2, 2.5, 4, 0.1, 10]],
+  ["bedrock", "global.anthropic.claude-opus-5-6", [4, 5, 8, 0.2, 20]],
+  ["bedrock", "global.anthropic.claude-sonnet-5-6", [2, 2.5, 4, 0.1, 10]],
+] as const)("prices %s %s at global rates across the full context window", (provider, id, usd) => {
+  const [input, cacheWrite, cacheWrite1h, cacheRead, output] = usd.map((rate) => rate * 1e6);
+  expect(modelPrice({ provider, id })).toStrictEqual({
+    input,
+    cacheWrite,
+    cacheWrite1h,
+    cacheRead,
+    output,
+  });
+});
+
+it.each([
   "google/gemma-4-31b-it:free",
   "google/gemma-4-26b-a4b-it:free",
   "nvidia/nemotron-3-ultra-550b-a55b:free",

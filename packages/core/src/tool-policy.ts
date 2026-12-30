@@ -122,6 +122,8 @@ export function decideCarlToolPolicy(
   task: PolicyTaskState,
 ): ToolPolicy {
   if (carlReads.has(tool)) return "auto";
+  // Later tasks follow a skill's text, so a member always sees it before it is saved (ADR 0047).
+  if (tool === "change_skill") return "ask";
   if (action !== undefined && carlDestructive[tool] === action) return "ask";
   return task.readUntrusted ? "ask" : "auto";
 }

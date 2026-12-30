@@ -15,6 +15,7 @@ import {
   scheduleRuns,
 } from "./schedule-commands.js";
 import type { ScheduleCommands } from "./schedule-commands.js";
+import { changeSkillText } from "./skill-commands.js";
 import { errorCode } from "./wiring/config.js";
 import type { wireThread } from "./wiring/thread.js";
 
@@ -166,5 +167,9 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
       run("change_memory", () => changeMemory(memory, { kind: "edit", id, text: fact })),
     deleteMemory: ({ id }) =>
       run("change_memory", () => changeMemory(memory, { kind: "delete", id })),
+    changeSkill: (input) =>
+      run("change_skill", async () =>
+        changeSkillText(await workspace(), { workspaceId, orgId, memberId }, input),
+      ),
   };
 }

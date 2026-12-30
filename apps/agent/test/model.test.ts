@@ -1,6 +1,6 @@
 import { workspaceId } from "@carl/core";
 import { DEFAULT_MODEL_ID } from "@carl/metering";
-import { generateText, streamText, tool } from "ai";
+import { generateText, Output, streamText, tool } from "ai";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -20,6 +20,7 @@ it("resolves the default Anthropic model with the Anthropic key", async () => {
   );
   const { deps, model } = await wireThread(env, workspace, { modelFetch: fetcher });
   const resolved = await deps.models.resolve(workspace, model);
+  expect(DEFAULT_MODEL_ID).toBe("claude-sonnet-5-5");
   expect(resolved.spec).toEqual({ provider: "anthropic", id: DEFAULT_MODEL_ID });
   expect(fetcher).not.toHaveBeenCalled();
   const result = await generateText({ model: resolved.model, prompt: "Hello", maxRetries: 0 });
@@ -354,6 +355,64 @@ it("calls Claude on Bedrock's Anthropic Messages API with SigV4 or a Bedrock API
     expect(JSON.parse(init.body)).toMatchObject({ anthropic_version: "bedrock-2023-05-31" });
   }
 });
+
+it.each([
+  ["anthropic", "claude-opus-5-6"],
+  ["anthropic", "claude-sonnet-5-6"],
+  ["bedrock", "global.anthropic.claude-opus-5-6"],
+  ["bedrock", "global.anthropic.claude-sonnet-5-6"],
+] as const)(
+  "uses native structured output and prefix mismatch recovery for %s %s",
+  async (provider, id) => {
+    const answer = { reply: "Hello" };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        type: "message",
+        content: [{ type: "text", text: JSON.stringify(answer) }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 4, output_tokens: 3 },
+      }),
+    );
+    const { deps, model } = await wireThread(
+      {
+        ...env,
+        MODEL_PROVIDER: provider,
+        MODEL_ID: id,
+        AWS_BEARER_TOKEN_BEDROCK: "fixture-bedrock-key",
+      },
+      workspace,
+      { modelFetch: fetcher },
+    );
+    const resolved = await deps.models.resolve(workspace, model);
+    expect(resolved.spec).toEqual({ provider, id });
+    const output = Output.object({ schema: z.object({ reply: z.string() }) });
+    const maxOutputTokens = 9_000;
+    const result = await generateText({
+      model: resolved.model,
+      prompt: "Hello",
+      output,
+      maxOutputTokens,
+      maxRetries: 0,
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const [, init] = fetcher.mock.calls[0] ?? [];
+    if (typeof init?.body !== "string") throw new Error("Expected a JSON request body");
+    const body: unknown = JSON.parse(init.body);
+    expect(body).toMatchObject({
+      max_tokens: maxOutputTokens,
+      output_config: { format: { type: "json_schema" } },
+      thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+    });
+    expect(body).not.toHaveProperty("tool_choice");
+    const beta = "thinking-binding-controls-2026-08-01";
+    if (provider === "bedrock") {
+      expect(body).toHaveProperty("anthropic_beta", expect.arrayContaining([beta]));
+    } else {
+      expect(new Headers(init.headers).get("anthropic-beta")).toContain(beta);
+    }
+    expect(result.output).toEqual(answer);
+  },
+);
 
 it("calls Gemini on the Gemini API with the Google key", async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(

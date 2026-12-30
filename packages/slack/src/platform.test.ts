@@ -508,3 +508,125 @@ it("splits a private answer longer than Slack's Markdown limit", async () => {
   await platform.postPrivateMessage(dm, recipient, "a".repeat(12_001), "", "markdown");
   expect(requests.map(({ body }) => body.get("markdown_text")?.length)).toEqual([12_000, 1]);
 });
+
+it.each([true, false])(
+  "keeps long code blocks intact with streaming enabled = %s",
+  async (streaming) => {
+    let posted = 20;
+    const { platform, requests } = setup({
+      "chat.startStream": streaming
+        ? { ok: true, ts: "19.000000" }
+        : { ok: false, error: "not_allowed" },
+      "chat.postMessage": () => ({ ok: true, ts: String(posted++) + ".000000" }),
+    });
+    const opener = "~~~python title=sample\n";
+    const body = ("x".repeat(477) + "😀\n").repeat(65);
+    const closer = "~~~~";
+    const reply = await platform.openReplyStream(ref, recipient);
+    await reply.append("~");
+    await reply.append("~~python title=");
+    await reply.append("sample\n");
+    for (let index = 0; index < body.length; index += 163) {
+      await reply.append(body.slice(index, index + 163));
+    }
+    await reply.append("~~");
+    await reply.finish("~~");
+
+    const messages = new Map<string, string>();
+    let postTs = 20;
+    for (const { method, body: fields } of requests) {
+      if (method === "chat.appendStream" || method === "chat.stopStream") {
+        const ts = fields.get("ts") ?? "";
+        messages.set(ts, (messages.get(ts) ?? "") + (fields.get("markdown_text") ?? ""));
+      } else if (method === "chat.postMessage") {
+        messages.set(String(postTs++) + ".000000", fields.get("text") ?? "");
+      } else if (method === "chat.update") {
+        const text = fields.get("text") ?? "";
+        expect(text.length).toBeLessThanOrEqual(12_000);
+        messages.set(fields.get("ts") ?? "", text);
+      }
+    }
+    const parts = [...messages.values()];
+    expect(parts).toHaveLength(3);
+    let restored = "";
+    for (const [index, part] of parts.entries()) {
+      expect(part.length).toBeLessThanOrEqual(12_000);
+      expect(part.startsWith(opener)).toBe(true);
+      const marker = index === parts.length - 1 ? closer : "~~~";
+      expect(part.endsWith("\n" + marker)).toBe(true);
+      const content = part.slice(opener.length, -marker.length);
+      restored += body.slice(restored.length).startsWith(content) ? content : content.slice(0, -1);
+    }
+    expect(restored).toBe(body);
+  },
+);
+
+it.each([true, false])(
+  "reopens an interrupted code block when the clock expires = %s",
+  async (expired) => {
+    let finalized = false;
+    const { platform, requests, advance } = setup({
+      "chat.appendStream": () =>
+        finalized ? { ok: false, error: "message_not_in_streaming_state" } : { ok: true },
+    });
+    const reply = await platform.openReplyStream(ref, recipient);
+    await reply.append("   ````js demo\nfirst()");
+    if (expired) advance(600_000);
+    else finalized = true;
+    await reply.append("\nsecond()\n");
+    await reply.finish("````");
+    if (expired) {
+      expect(
+        requests.find(({ method }) => method === "chat.stopStream")?.body.get("markdown_text"),
+      ).toBe("\n````");
+    }
+    expect(requests.find(({ method }) => method === "chat.update")?.body.get("text")).toBe(
+      "   ````js demo\n\nsecond()\n````",
+    );
+  },
+);
+
+it("repeats headers for a streamed table whose delimiter arrives across appends", async () => {
+  const { platform, requests } = setup();
+  const reply = await platform.openReplyStream(ref, recipient);
+  const header = "| Name | Value |\n| --- | --- |\n";
+  const row = "| a | " + "x".repeat(990) + " |\n";
+  await reply.append("| Name | Value |\n| --");
+  await reply.append("- | --- |\n");
+  await reply.append(row.repeat(11) + row.slice(0, 500));
+  await reply.finish(row.slice(500) + row.repeat(2));
+  const stream = requests
+    .filter(({ method }) => method === "chat.appendStream" || method === "chat.stopStream")
+    .map(({ body }) => body.get("markdown_text"))
+    .join("");
+  expect(stream).toBe(header + row.repeat(11));
+  expect(requests.find(({ method }) => method === "chat.postMessage")?.body.get("text")).toBe(
+    header + row.repeat(3),
+  );
+});
+
+it("sends every part privately when Slack cannot open a DM", async () => {
+  const { platform, requests } = setup({
+    "conversations.open": { ok: false, error: "cannot_dm_user" },
+  });
+  const header = "| Name | Value |\n| --- | --- |\n";
+  const row = "| a | " + "x".repeat(990) + " |\n";
+  await platform.postPrivateMessage(ref, recipient, header + row.repeat(25), "", "markdown");
+  expect(
+    requests
+      .slice(1)
+      .map(({ method, body }) => [
+        method,
+        body.get("channel"),
+        body.get("user"),
+        body.get("markdown_text"),
+      ]),
+  ).toEqual(
+    [11, 11, 3].map((rows) => [
+      "chat.postEphemeral",
+      ref.channelId,
+      recipient,
+      header + row.repeat(rows),
+    ]),
+  );
+});

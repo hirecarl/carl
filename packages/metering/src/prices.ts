@@ -3,7 +3,7 @@ import type { ModelSpec, PriceQuote } from "@carl/core";
 import { actualModelCost, maxModelCost, sandboxMaxCost } from "./cost.js";
 import type { ModelPrice, TokenRates } from "./cost.js";
 
-export const PRICE_TABLE_VERSION = "2026-12-08.3";
+export const PRICE_TABLE_VERSION = "2026-12-28.1";
 export const DEFAULT_MODEL_ID = "claude-sonnet-5-5";
 
 function rates(
@@ -36,7 +36,7 @@ const google = (id: string): ModelSpec => ({ provider: "google", id });
 const gpt61Sol = rates(2_000_000, 2_000_000, 2_000_000, 100_000, 10_000_000);
 
 // source: https://platform.claude.com/docs/en/about-claude/pricing
-// Standard global inference, verified 2026-12-02.
+// Standard global inference, verified 2026-12-28.
 const opus = rates(4_000_000, 5_000_000, 8_000_000, 200_000, 20_000_000);
 const sonnet = rates(2_000_000, 2_500_000, 4_000_000, 100_000, 10_000_000);
 const haiku: ModelPrice = {
@@ -53,19 +53,23 @@ const geminiHydrogen = rates(1_500_000, 1_500_000, 1_500_000, 75_000, 7_500_000)
 
 const priced: readonly (readonly [ModelSpec, ModelPrice])[] = [
   [anthropic("claude-opus-5-5"), opus],
+  [anthropic("claude-opus-5-6"), opus],
   [anthropic(DEFAULT_MODEL_ID), sonnet],
+  [anthropic("claude-sonnet-5-6"), sonnet],
   [anthropic("claude-haiku-5-5"), haiku],
   [anthropic("claude-fable-5-2"), fable],
   // source: https://aws.amazon.com/bedrock/pricing/ (Anthropic, Standard tier, Global cross-Region
-  // inference), verified 2026-12-08 in the AWS Price List API
+  // inference), verified 2026-12-28 in the AWS Price List API
   // (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json).
   // Global rates equal Anthropic's list prices. Geo (us., eu.) and in-Region IDs cost 10% more,
   // so only global inference profiles are priced.
   [bedrock("global.anthropic.claude-opus-5-5"), opus],
+  [bedrock("global.anthropic.claude-opus-5-6"), opus],
   [bedrock("global.anthropic.claude-sonnet-5-5"), sonnet],
+  [bedrock("global.anthropic.claude-sonnet-5-6"), sonnet],
   [bedrock("global.anthropic.claude-haiku-5-5"), haiku],
   [bedrock("global.anthropic.claude-fable-5-2"), fable],
-  // source: https://openrouter.ai/api/v1/models (read 2026-12-07), same as https://platform.claude.com/docs/en/about-claude/pricing
+  // source: https://openrouter.ai/api/v1/models (read 2026-12-28), same as https://platform.claude.com/docs/en/about-claude/pricing
   [openrouter("anthropic/claude-opus-5.5"), opus],
   [openrouter("anthropic/claude-sonnet-5.5"), sonnet],
   [openrouter("anthropic/claude-haiku-5.5"), haiku],

@@ -177,6 +177,14 @@ import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory
 import { handoverDetails } from "./schedule-handover-card.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
+import {
+  WorkspaceSkills,
+  savedSkill,
+  skillActor,
+  skillChange,
+  skillTarget,
+} from "./workspace-skills.js";
+import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
 const spendRequest = z.object({
@@ -258,6 +266,7 @@ export class WorkspaceAgent extends Agent<Env> {
     currentOrg: () => Promise<OrgId | undefined>;
   };
   private autoTopUp?: WorkspaceAutoTopUp;
+  private skills?: WorkspaceSkills;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -282,6 +291,14 @@ export class WorkspaceAgent extends Agent<Env> {
       workspaceId: account,
       chat,
       installer: () => mode.installer(account),
+      logger,
+    });
+    this.skills = new WorkspaceSkills({
+      storage: this.ctx.storage,
+      isAdmin: (member) => admins.isAdmin(member),
+      admins: () => admins.list(),
+      notify: (member, text) => chat.postDirectMessage(account, member, text),
+      audit: this.audit.setting,
       logger,
     });
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
@@ -403,8 +420,6 @@ export class WorkspaceAgent extends Agent<Env> {
             return "Schedules that post to the owner's DM cannot be handed over.";
           if (!(await chat.isFullWorkspaceMember(account, member)))
             return "The recipient must be an active full member of this Slack workspace.";
-          if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
-            return "I couldn't verify that the recipient can access the destination channel.";
           if (schedule.connectionIds.length) {
             const selected = await this.mcpTools({
               actor: { memberId: member, orgId: schedule.orgId ?? undefined },
@@ -419,6 +434,8 @@ export class WorkspaceAgent extends Agent<Env> {
           }
           if (((await mode.credentials(account)).orgId ?? null) !== schedule.orgId)
             return "This schedule belongs to a different organization.";
+          if (!(await chat.canAccessChannel(account, schedule.channelId, member)))
+            return "I couldn't verify that the recipient can access the destination channel.";
         } catch (error) {
           logger.warn("schedule.handover.validation_failed", { code: errorCode(error) });
           if (slackErrorCode(error) === "missing_scope")
@@ -426,11 +443,11 @@ export class WorkspaceAgent extends Agent<Env> {
           return "I couldn't verify the recipient's access. Try again later.";
         }
       },
-      sendOffer: async (schedule, member, offerId) => {
+      sendOffer: async (schedule, member, offerId, beforePost) => {
         const chosen = await this.threadModel(account);
         const model = schedule.model ??
           chosen.model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
-        await chat.postHandoverOffer(
+        return chat.postHandoverOffer(
           account,
           member,
           handoverDetails(
@@ -442,6 +459,7 @@ export class WorkspaceAgent extends Agent<Env> {
           ),
           schedule.prompt,
           `${schedule.id}:${offerId}`,
+          beforePost,
         );
       },
       sendDm: (member, text) => chat.postDirectMessage(account, member, text),
@@ -876,6 +894,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.viewed?.cleanup();
     this.activity?.cleanup();
     this.audit.cleanup();
+    this.skills?.cleanup();
     return this.schedulesFor().cleanup(now);
   }
 
@@ -1030,9 +1049,13 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   recordApprovalAudit(raw: ApprovalAudit) {
-    const { workspaceId, orgId, ...event } = approvalAudit.parse(raw);
+    const { workspaceId, orgId, connectionId, detail, ...event } = approvalAudit.parse(raw);
     this.settingsFor(workspaceId);
-    this.audit.record(orgId, event);
+    const connection = connectionId && this.integrations?.auditConnectionFor(connectionId, orgId);
+    this.audit.record(orgId, {
+      ...event,
+      detail: { ...detail, ...(connection && { connection }) },
+    });
   }
 
   async dashboardAudit(raw: z.input<typeof auditRequest>): Promise<AuditRow[] | undefined> {
@@ -1136,6 +1159,12 @@ export class WorkspaceAgent extends Agent<Env> {
     const parsed = slackScheduleMessage.parse(call);
     return this.schedulesFor(parsed.workspaceId).acceptSlack(parsed, () =>
       modeServices(this.env, this.config).scheduleSlackInstall(parsed.workspaceId),
+    );
+  }
+
+  hasActiveSlackSchedule(workspace: WorkspaceId, channelId: string) {
+    return this.schedulesFor(workspaceId.parse(workspace)).hasActiveSlackSchedule(
+      slackScheduleMessage.shape.channelId.parse(channelId),
     );
   }
 
@@ -1277,6 +1306,7 @@ export class WorkspaceAgent extends Agent<Env> {
     knowledge.clear(removedOrg, z.int().nonnegative().parse(occurredAt), generation);
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
+    this.skills?.clear(removedOrg, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }
 
@@ -1648,6 +1678,37 @@ export class WorkspaceAgent extends Agent<Env> {
   deleteMemoryFact(deletion: z.input<typeof memoryDeletion>) {
     const parsed = memoryDeletion.parse(deletion);
     return this.settingsFor(parsed.workspaceId).home.deleteFact(parsed);
+  }
+
+  /** Names and descriptions of the skills one member's task can use. */
+  skillCatalog(raw: SkillActor) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).catalog(actor);
+  }
+
+  loadSkill(raw: SkillActor, target: z.input<typeof savedSkill>, file?: string) {
+    const actor = skillActor.parse(raw);
+    const skills = this.skillsFor(actor.workspaceId);
+    return skills.load(actor, savedSkill.parse(target), z.string().optional().parse(file));
+  }
+
+  skillsOverview(raw: SkillActor) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).overview(actor);
+  }
+
+  viewSkill(raw: SkillActor, target: z.input<typeof skillTarget>) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).view(actor, skillTarget.parse(target));
+  }
+
+  changeSkill(raw: SkillActor, change: SkillChange) {
+    const actor = skillActor.parse(raw);
+    return this.skillsFor(actor.workspaceId).change(actor, skillChange.parse(change));
+  }
+
+  private skillsFor(workspace: WorkspaceId) {
+    return this.owned(workspace, this.skills, "Workspace skills");
   }
 
   private settingsFor(workspace: WorkspaceId) {

@@ -252,6 +252,7 @@ async function fixture(name: string, funded = true) {
 
   return {
     team,
+    org,
     workspace,
     queue,
     activity: () => workspace.dashboardActivity({ ...scope, memberId: creator }),
@@ -479,7 +480,7 @@ it("quotes the pinned model and keeps using it after the workspace picks a cheap
   await f.workspace.setDefaultModel({
     workspaceId: f.team,
     setBy: admin,
-    value: "anthropic:claude-fable-5-2",
+    value: "anthropic:claude-opus-5-5",
   });
   const prompt = "Post a summary of open pull requests.";
   await post(f.team, { text: `every Monday at 9 with ${opus.id} ${prompt}`, thread: parent });
@@ -1869,6 +1870,7 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
     "attach_csv",
     "run_python",
     "update_schedule_notes",
+    "use_skill",
   ]);
   // A test run changes no schedule state.
   expect((await f.list())[0]).toEqual(saved);
@@ -1904,6 +1906,41 @@ it("test-runs a recurring schedule after confirm and lists its runs to members w
   );
   await post(f.team, { text: `schedule runs ${oneOff.id}`, user: admin });
   expect(latestPost()).toBe(`Schedule ${oneOff.id} has no runs yet.`);
+});
+
+it("runs a schedule with the workspace's skills and its creator's own, and no other member's", async () => {
+  const f = await fixture("skills");
+  const scope = { workspaceId: f.team, orgId: f.org };
+  const save = (by: typeof admin, scopeName: "workspace" | "personal", instructions: string) =>
+    f.workspace.changeSkill(
+      { ...scope, memberId: by },
+      {
+        kind: "save",
+        scope: scopeName,
+        skill: { name: "sales-digest", description: `Digest: ${instructions}`, instructions },
+      },
+    );
+  await save(admin, "workspace", "Workspace steps");
+  await save(admin, "personal", "Admin secret steps");
+  const { model } = await observeModel(
+    confirmThread(f),
+    toolCall("use_skill", { name: "sales-digest" }),
+    reply("Summary"),
+  );
+  await approve(f, "every day at 9 use the sales digest skill");
+  expect(promptText(model, 1)).toContain("Workspace steps");
+
+  await save(creator, "personal", "Creator steps");
+  await approve(f, "every day at 10 skill run sales-digest");
+  const last = model.doStreamCalls.length - 1;
+  expect(promptText(model, last)).toContain("Run this skill for my request.");
+  expect(promptText(model, last)).toContain("Creator steps");
+  for (const call of model.doStreamCalls.keys())
+    expect(promptText(model, call)).not.toContain("Admin secret");
+  // A run has no tool that writes a skill, whatever started it.
+  expect(model.doStreamCalls.flatMap(({ tools }) => tools?.map(({ name }) => name))).not.toContain(
+    "change_skill",
+  );
 });
 
 it("keeps notes between runs and shows them to the next run as untrusted context", async () => {
@@ -2729,7 +2766,7 @@ it.skipIf(env.DB)(
       runInDurableObject(f.workspace, (_agent, state) => readGitHubDelivery(state.storage));
     expect(await postGitHub({ type: "ping", signature: null })).toBe(401);
     expect(await status()).toEqual({ lastEventAt: null, verified: false });
-    expect(await postGitHub({ type: "ping" })).toBe(204);
+    expect(await postGitHub({ type: "ping", body: "unparsed ping" })).toBe(204);
     expect(await status()).toEqual({ lastEventAt: null, verified: true });
     const payload = { ...openedIssue, action: "closed" };
     expect(await postGitHub({ payload })).toBe(204);
@@ -2738,6 +2775,18 @@ it.skipIf(env.DB)(
     expect(await postGitHub({ payload })).toBe(204);
     expect(await status()).toEqual(recorded);
     expect(f.queue.send).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(env.DB).each(["issues", "pull_request"])(
+  "rejects malformed self-hosted %s JSON without recording delivery status",
+  async (type) => {
+    const f = await githubFixture(`github-malformed-${type}`, githubInstallation);
+    expect(await postGitHub({ type, body: "{" })).toBe(400);
+    const status = await runInDurableObject(f.workspace, (_agent, state) =>
+      readGitHubDelivery(state.storage),
+    );
+    expect(status.lastEventAt).toBeNull();
   },
 );
 
@@ -2804,8 +2853,10 @@ it.skipIf(!env.DB)(
     const f = await githubFixture("github-status-pending", installation.id);
     await saveGitHubSchedule(f, "on github issue opened in acme/api: summarize");
     let releaseRecording: (() => void) | undefined;
-    const recording = new Promise<void>((resolve) => {
-      releaseRecording = resolve;
+    const recording = new Promise<boolean>((resolve) => {
+      releaseRecording = () => {
+        resolve(false);
+      };
     });
     const write = vi
       .spyOn(D1GitHubInstallations.prototype, "recordEvent")
@@ -2858,6 +2909,67 @@ it.skipIf(!env.DB)(
   },
 );
 
+it.skipIf(!env.DB)(
+  "skips recent hosted delivery writes until the boundary after relink",
+  async () => {
+    const db = env.DB;
+    if (!db) throw new Error("Expected D1");
+    const installationId = githubInstallation + 17;
+    const f = await githubFixture("github-status-relink", installationId);
+    if (!f.org) throw new Error("Expected hosted organization");
+    const org = f.org;
+    const store = new D1GitHubInstallations(db);
+    const status = async () => (await store.listForOrg(org))[0]?.lastEventAt;
+    const payload = { action: "closed", installation: { id: installationId } };
+    const first = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(first);
+    const write = vi.spyOn(D1GitHubInstallations.prototype, "recordEvent");
+
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(await status()).toBe(first);
+    clock.mockReturnValue(first + 1);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledOnce();
+    await store.remove(installationId, org);
+    await store.link({
+      installationId,
+      orgId: org,
+      accountLogin: "acme",
+      accountType: "Organization",
+      linkedBy: creator,
+      linkedAt: Date.now(),
+    });
+    clock.mockReturnValue(first + 299_999);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledOnce();
+    expect(await status()).toBeNull();
+
+    clock.mockReturnValue(first + 300_000);
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(await status()).toBe(first + 300_000);
+  },
+);
+
+it.skipIf(!env.DB)(
+  "records the first hosted delivery after an unknown installation links",
+  async () => {
+    const db = env.DB;
+    if (!db) throw new Error("Expected D1");
+    const installationId = githubInstallation + 18;
+    const payload = { action: "closed", installation: { id: installationId } };
+    const write = vi.spyOn(D1GitHubInstallations.prototype, "recordEvent");
+    expect(await postGitHub({ payload })).toBe(204);
+    const f = await githubFixture("github-status-new-link", installationId);
+    if (!f.org) throw new Error("Expected hosted organization");
+    expect(await postGitHub({ payload })).toBe(204);
+    const store = new D1GitHubInstallations(db);
+    expect((await store.listForOrg(f.org))[0]?.lastEventAt).toEqual(expect.any(Number));
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+  },
+);
+
 it.skipIf(!env.DB)("dispatches when hosted delivery status recording fails", async () => {
   const installation = { id: githubInstallation + 15 };
   const f = await githubFixture("github-status-failure", installation.id);
@@ -2869,6 +2981,12 @@ it.skipIf(!env.DB)("dispatches when hosted delivery status recording fails", asy
     expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
     expect(write).toHaveBeenCalledOnce();
     expect(f.queue.send).toHaveBeenCalledOnce();
+    expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.queue.send).toHaveBeenCalledTimes(2);
+    expect(await postGitHub({ payload: { ...openedIssue, installation } })).toBe(204);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.queue.send).toHaveBeenCalledTimes(3);
   } finally {
     write.mockRestore();
   }
@@ -2952,6 +3070,10 @@ function slackSource(
 
 const slackDraft = 'on message "deploy failed" in <#CALERTS|alerts>: summarize the failure';
 
+function slackSignalTs(now: number, micros = 0) {
+  return `${String(Math.floor(now / 1_000))}.${String((now % 1_000) * 1_000 + micros).padStart(6, "0")}`;
+}
+
 async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
   const now = Date.now();
   const eventId = `Ev_slack_schedule_${String(++eventNumber)}`;
@@ -2965,7 +3087,7 @@ async function slackSignal(f: Fixture, patch: object = {}, learning = false) {
         user: "U_AUTHOR",
         channel: "CALERTS",
         channel_type: "channel",
-        ts: `${String(Math.floor(now / 1000))}.${String((now % 1000) * 1000 + (eventNumber % 1000)).padStart(6, "0")}`,
+        ts: slackSignalTs(now, eventNumber % 1_000),
         text: "deploy failed",
         ...patch,
       },
@@ -3039,7 +3161,7 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
       }),
     ),
   );
-  await slackSignal(f);
+  expect(await slackSignal(f)).toBeUndefined();
   expect(f.queue.send).not.toHaveBeenCalled();
   const { model } = await observeModel(confirmThread(f));
   await post(f.team, { text: slackDraft, thread: parent });
@@ -3053,7 +3175,7 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
   await post(f.team, { text: `schedule ${saved.id} until Jan 31` });
   expect(latestPost()).toContain("Only recurring schedules can have an end date");
   await slackSignal(f, { text: "deploy failedover" });
-  await slackSignal(f, { channel: "COTHER" });
+  expect(await slackSignal(f, { channel: "COTHER" })).toBeUndefined();
   await slackSignal(f, { bot_id: "B_CARL", user: "U_CARL" });
   expect(f.queue.send).not.toHaveBeenCalled();
 
@@ -3121,13 +3243,138 @@ it("runs matching Slack messages without learning, deduplicates retries and clea
   expect(f.queue.send).toHaveBeenCalledTimes(3);
   await post(f.team, { text: `schedule pause ${other.id}` });
   await post(f.team, { text: `schedule pause ${saved.id}` });
-  await slackSignal(f);
+  expect(await slackSignal(f)).toBeUndefined();
   expect(f.queue.send).toHaveBeenCalledTimes(3);
   await post(f.team, { text: `schedule resume ${saved.id}` });
   for (let i = 0; i < 10; i++) await slackSignal(f);
   expect(f.queue.send).toHaveBeenCalledTimes(11);
   await post(f.team, { text: `schedule runs ${saved.id}` });
   expect(latestPost()).toMatch(/ · slack · done · /);
+});
+
+async function setUpSlackTrigger(f: Fixture, prompt = slackDraft) {
+  slackSource();
+  network.use(
+    http.post("https://slack.com/api/auth.test", () =>
+      HttpResponse.json({
+        ok: true,
+        team_id: f.team,
+        user_id: "U_CARL",
+        url: "https://example.slack.com",
+      }),
+    ),
+  );
+  // The self-host identity cache is keyed by bot token.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
+  await post(f.team, { text: prompt, thread: parent });
+  await post(f.team, { text: "confirm", thread: parent, mention: false });
+  const saved = (await f.list()).find(({ prompt: savedPrompt }) => prompt.endsWith(savedPrompt));
+  if (!saved) throw new Error("Expected saved Slack schedule");
+  return saved;
+}
+
+function delayedSlackSignal(f: Fixture, ts: string) {
+  return queueJob.parse({
+    kind: "slack_schedule",
+    workspaceId: f.team,
+    eventId: "Ev_delayed",
+    channelId: "CALERTS",
+    ts,
+    user: "U_AUTHOR",
+    text: "deploy failed",
+  });
+}
+
+it.each(["current", "legacy"])(
+  "drops paused Slack messages after resume with a %s schedule database",
+  async (schema) => {
+    const f = await fixture(`slack-paused-delivery-${schema}`);
+    const saved = await setUpSlackTrigger(f);
+    await post(f.team, { text: `schedule pause ${saved.id}` });
+    expect(await f.list()).toMatchObject([{ status: "paused" }]);
+    const pausedAt = Date.now();
+    const delayed = delayedSlackSignal(f, slackSignalTs(pausedAt));
+    await vi.waitFor(() => {
+      expect(Date.now()).toBeGreaterThan(pausedAt);
+    });
+    await post(f.team, { text: `schedule resume ${saved.id}` });
+    expect(await f.list()).toMatchObject([{ status: "active" }]);
+    if (schema === "legacy") {
+      await runInDurableObject(f.workspace, async (agent, state) => {
+        state.storage.sql.exec("DROP TRIGGER schedule_slack_activation");
+        state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN slack_active_since");
+        await agent.onStart();
+      });
+    }
+
+    expect((await deliver(delayed, "paused-message")).explicitAcks).toEqual(["paused-message"]);
+    expect(f.queue.send).not.toHaveBeenCalled();
+
+    const [row] = await storedRows(f, "SELECT updated_at FROM schedules WHERE id = ?", saved.id);
+    const resumedAt = z.int().parse(row?.updated_at);
+    await deliver(delayedSlackSignal(f, slackSignalTs(resumedAt - 1, 999)), "just-before-resume");
+    expect(f.queue.send).not.toHaveBeenCalled();
+    await deliver(delayedSlackSignal(f, slackSignalTs(resumedAt)), "at-resume");
+    expect(f.queue.send).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a capped Slack delivery refused across a retry and workspace restart", async () => {
+  const f = await fixture("slack-capped-delivery");
+  const capped = await setUpSlackTrigger(f);
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
+  const other = await setUpSlackTrigger(
+    f,
+    slackDraft.replace("summarize the failure", "triage the failure"),
+  );
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER fail_slack_dispatch BEFORE INSERT ON schedule_runs
+      WHEN NEW.schedule_id = '${other.id}' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  const signal = delayedSlackSignal(f, slackSignalTs(Date.now(), 999));
+  expect((await deliver(signal, "capped-delivery")).retryMessages).toHaveLength(1);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
+  await expect(
+    runInDurableObject(f.workspace, async (_agent, state) => {
+      state.storage.sql.exec("DROP TRIGGER fail_slack_dispatch");
+      state.storage.sql.exec(
+        "UPDATE schedule_runs SET occurrence = occurrence - 3601000 WHERE schedule_id = ?",
+        capped.id,
+      );
+      await state.storage.sync();
+      state.abort("Restart workspace for test");
+    }),
+  ).rejects.toThrow("Restart workspace for test");
+  f.workspace = await getAgentByName(env.WORKSPACE_AGENT, f.team);
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "env", { value: { ...env, CARL_JOBS: f.queue } });
+    Object.assign(Reflect.get(agent, "config"), { SLACK_BOT_TOKEN: `fixture-bot-${f.team}` });
+  });
+
+  expect((await deliver(signal, "capped-delivery", 2)).explicitAcks).toEqual(["capped-delivery"]);
+  expect(f.queue.send).toHaveBeenCalledTimes(11);
+  expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(other.id);
+  expect(
+    await storedRows(
+      f,
+      "SELECT COUNT(*) AS runs FROM schedule_runs WHERE schedule_id = ?",
+      capped.id,
+    ),
+  ).toEqual([{ runs: 10 }]);
+  expect(
+    await storedRows(f, "SELECT * FROM schedule_history WHERE schedule_id = ?", capped.id),
+  ).toEqual([]);
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([
+    { schedule_id: capped.id },
+  ]);
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec("UPDATE schedule_slack_refusals SET refused_at = 0");
+  });
+  await f.workspace.cleanupClaims();
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([]);
 });
 
 it.each(["channel", "thread", "edit failed", "no prose", "run failed", "output limit"])(
@@ -3495,7 +3742,7 @@ it("refuses guests and unverifiable destinations and saves no offer when Slack r
   await send(admin);
   await clickOffer(f, offerKey(), admin);
   expect((await f.list())[0]?.creator).toBe(admin);
-  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledTimes(3);
   expect(slackCalls.some(({ method }) => method === "conversations.members")).toBe(false);
 });
 
@@ -3666,6 +3913,28 @@ it("refuses unverifiable destinations and tells admins how to recover", async ()
   expect(latestPost()).toContain("Recreate or delete the schedule.");
 });
 
+it("closes a handover offer if the recipient loses channel access before delivery", async () => {
+  const f = await fixture("handover-access-changed");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  network.use(
+    http.post("https://slack.com/api/conversations.open", () => {
+      recipientInChannel = false;
+      return HttpResponse.json({ ok: true, channel: { id: "D_PRIVATE" } });
+    }),
+  );
+
+  await post(f.team, { text: `schedule ${saved.id} handover <@${admin}>` });
+
+  expect(latestPost()).toContain("couldn't verify that the recipient can access");
+  expect(slackPosts().some((body) => body.has("blocks"))).toBe(false);
+  expect(
+    await runInDurableObject(
+      f.workspace,
+      (agent) => agent.sql`SELECT closed FROM schedule_offers WHERE schedule_id = ${saved.id}`,
+    ),
+  ).toEqual([{ closed: 1 }]);
+});
+
 it("stores the offer before delivery and allows a reply during the DM request", async () => {
   const f = await fixture("handover-fast-click");
   const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
@@ -3689,7 +3958,9 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       canManage: () => Promise.resolve(false),
       validateRecipient: () => Promise.resolve(undefined),
       sendDm: () => Promise.resolve(),
-      sendOffer: async (_schedule, target, offerId) => {
+      sendOffer: async (_schedule, target, offerId, beforePost) => {
+        const failure = await beforePost();
+        if (failure) return failure;
         await schedules.decideHandover({
           ...scope,
           memberId: target,

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { mcpPreset } from "./mcp/presets.js";
 
 /**
  * Carl's text commands. The exact parsers, their help text and the model tool descriptions are
@@ -10,11 +9,10 @@ export const toolAccess = z.enum(["allow", "deny", "ask"]);
 export const scheduleAction = z.enum(["run", "pause", "resume", "delete"]);
 export const memoryAction = z.enum(["edit", "delete"]);
 
-const presets = mcpPreset.options.join("|");
 const connectionActions = connectionAction.options.join("|");
 
 export const commandUsage = {
-  connect: `connect <${presets}|URL> [as <name>] [private]`,
+  connect: "connect <preset|URL> [as <name>] [private]",
   connections: "connections",
   manageConnection: `${connectionActions} <id>`,
   toolAccess: `connection <id> ${toolAccess.options.join("|")} <tool>`,
@@ -33,6 +31,11 @@ export const commandUsage = {
   memory: "memory",
   editMemory: "memory edit <ID> <fact>",
   deleteMemory: "memory delete <ID>",
+  skills: "skills",
+  showSkill: "skill <name>",
+  runSkill: "skill run <name> [request]",
+  deleteSkill: "skill delete <name>",
+  addSkill: "skill add <name>",
 };
 
 /** Carl's own commands as model tools. */
@@ -49,8 +52,9 @@ export const carlToolName = z.enum([
   "remember",
   "list_memory",
   "change_memory",
+  "change_skill",
 ]);
 export type CarlToolName = z.output<typeof carlToolName>;
 
 export const commandInstruction =
-  "Carl has no slash commands. Use your tools for connections, schedules and memory, and never give third-party setup steps for them.";
+  "Carl has no slash commands. Use your tools for connections, schedules, memory and skills, and never give third-party setup steps for them.";

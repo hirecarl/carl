@@ -50,6 +50,7 @@ import type {
   ScheduleWebhookCall,
   WebhookChange,
 } from "./schedule-records.js";
+import { shortId } from "./short-id.js";
 
 const draftTtlMs = 30 * 60_000;
 const staleRunMs = 15 * 60_000;
@@ -63,7 +64,6 @@ const showHistory = 10;
 /** Accepted webhook runs per schedule in any rolling window of this length. */
 export const webhookRunsPerWindow = 10;
 const webhookWindowMs = 60 * 60_000;
-const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 const draftRow = z.object({ payload: z.string() });
 const startRow = z.object({
   attempts: z.int().positive(),
@@ -236,7 +236,12 @@ interface ScheduleServices {
   notifyAdmins(schedule: ScheduleRecord): Promise<void>;
   canManage(member: MemberId): Promise<boolean>;
   validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
-  sendOffer(schedule: ScheduleRecord, member: MemberId, id: string): Promise<void>;
+  sendOffer(
+    schedule: ScheduleRecord,
+    member: MemberId,
+    id: string,
+    beforePost: () => Promise<string | undefined>,
+  ): Promise<string | undefined>;
   sendDm(member: MemberId, text: string): Promise<void>;
   notify(
     report: ScheduleFinish | ScheduleApprovalFailure,
@@ -248,12 +253,6 @@ interface ScheduleServices {
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
   return [channelId, threadTs, memberId].map(encodeURIComponent).join(":");
-}
-
-function newId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) =>
-    alphabet.charAt(byte & 31),
-  ).join("");
 }
 
 const encoder = new TextEncoder();
@@ -322,6 +321,20 @@ export class WorkspaceSchedules {
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
     if (!columns.has("revision"))
       sql`ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`;
+    if (!columns.has("slack_active_since")) {
+      storage.transactionSync(() => {
+        sql`ALTER TABLE schedules ADD COLUMN slack_active_since INTEGER`;
+        // The last update is the earliest safe cutoff when the last resume is unknown.
+        sql`UPDATE schedules SET slack_active_since = updated_at
+          WHERE status = 'active' AND json_extract(rule, '$.kind') = 'slack'`;
+      });
+    }
+    // Track resumes even when an older deployment writes only status and updated_at.
+    sql`CREATE TRIGGER IF NOT EXISTS schedule_slack_activation
+      AFTER UPDATE OF status ON schedules
+      WHEN NEW.status = 'active' AND OLD.status <> 'active'
+        AND json_extract(NEW.rule, '$.kind') = 'slack'
+      BEGIN UPDATE schedules SET slack_active_since = NEW.updated_at WHERE id = NEW.id; END`;
     sql`CREATE TRIGGER IF NOT EXISTS schedule_revision
       AFTER UPDATE OF creator, end_at, webhook_hash, prompt, rule, tz,
         model, channel_id, thread_ts, connection_id, org_id ON schedules
@@ -375,6 +388,10 @@ export class WorkspaceSchedules {
       sql`ALTER TABLE schedule_runs ADD COLUMN github_delivery TEXT`;
     sql`CREATE UNIQUE INDEX IF NOT EXISTS schedule_runs_by_github_delivery
       ON schedule_runs (schedule_id, github_delivery) WHERE github_delivery IS NOT NULL`;
+    sql`CREATE TABLE IF NOT EXISTS schedule_slack_refusals (
+      schedule_id TEXT NOT NULL, delivery_id TEXT NOT NULL, refused_at INTEGER NOT NULL,
+      PRIMARY KEY (schedule_id, delivery_id)
+    )`;
     // What members see in `schedule runs`; schedule_runs stays the delivery state machine.
     storage.transactionSync(() => {
       const legacy =
@@ -561,8 +578,8 @@ export class WorkspaceSchedules {
     webhookHash?: string,
   ) {
     const now = Date.now();
-    let id = newId();
-    while (this.get(id)) id = newId();
+    let id = shortId();
+    while (this.get(id)) id = shortId();
     const timer =
       next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
     // The old single column too, so a rolled-back deployment keeps a lone connection.
@@ -722,14 +739,26 @@ export class WorkspaceSchedules {
       return true;
     });
     if (!stored) return "The schedule changed. Send a new offer.";
+    let failure: string | undefined;
     try {
-      await this.services.sendOffer(schedule, target, offerId);
+      failure = await this.services.sendOffer(schedule, target, offerId, async () => {
+        const accessError = await this.services.validateRecipient(schedule, target);
+        if (accessError) return accessError;
+        const open = this
+          .sql`SELECT 1 FROM schedule_offers o JOIN schedules s ON s.id = o.schedule_id
+          WHERE o.offer_id = ${offerId} AND o.closed = 0 AND o.expires_at > ${Date.now()}
+          AND o.revision = s.revision AND s.status NOT IN ('done', 'deleted')`;
+        if (!open.length) return "The schedule or offer changed. Send a new offer.";
+      });
     } catch (error) {
+      this.services.logger.warn("schedule.handover.dm_failed", { code: errorCode(error) });
+      failure = "I couldn't send the handover offer by DM.";
+    }
+    if (failure) {
       await this.serialize(() => {
         this.sql`UPDATE schedule_offers SET closed = 1 WHERE offer_id = ${offerId}`;
       });
-      this.services.logger.warn("schedule.handover.dm_failed", { code: errorCode(error) });
-      return "I couldn't send the handover offer by DM.";
+      return failure;
     }
     this.services.audit(orgId, sender, { kind: "schedule", action: "handover_offered", id });
     return "I sent the handover offer by DM.";
@@ -981,6 +1010,14 @@ export class WorkspaceSchedules {
     });
   }
 
+  hasActiveSlackSchedule(channelId: string) {
+    return (
+      this.sql`SELECT 1 FROM schedules WHERE status = 'active'
+        AND json_extract(rule, '$.kind') = 'slack'
+        AND json_extract(rule, '$.channelId') = ${channelId} LIMIT 1`.length > 0
+    );
+  }
+
   acceptSlack(
     event: SlackScheduleMessage,
     resolveInstall: () => Promise<
@@ -989,10 +1026,12 @@ export class WorkspaceSchedules {
   ) {
     return this.serialize(async () => {
       const { channelId, ts, user, eventId } = event;
-      const sentAt = Number(ts) * 1_000;
+      // Slack timestamps have six fractional digits. The stored cutoff is in whole milliseconds.
+      const sentAt = Number(ts.replace(".", "").slice(0, -3));
       const rows = this.sql`SELECT * FROM schedules WHERE status = 'active'
         AND json_extract(rule, '$.kind') = 'slack'
-        AND json_extract(rule, '$.channelId') = ${channelId} AND created_at <= ${sentAt}`;
+        AND json_extract(rule, '$.channelId') = ${channelId}
+        AND COALESCE(slack_active_since, created_at) <= ${sentAt}`;
       if (!rows.length) return;
       const text = decodeSlackMessage(event.text);
       const matches = rows
@@ -1016,11 +1055,15 @@ export class WorkspaceSchedules {
         const budget = scheduleWebhookBodyLimit - JSON.stringify({ ...data, text: "" }).length;
         payload = JSON.stringify({ ...data, text: data.text.slice(0, Math.floor(budget / 6)) });
       }
+      const deliveryId = `slack:${channelId}:${ts}`;
       let failed = false;
       for (const { id, orgId } of matches) {
         if (orgId !== (install.orgId ?? null)) continue;
         try {
-          const result = await this.enqueueEvent(id, "slack", payload, `slack:${channelId}:${ts}`);
+          const refused = this.sql`SELECT 1 FROM schedule_slack_refusals
+            WHERE schedule_id = ${id} AND delivery_id = ${deliveryId}`;
+          if (refused.length) continue;
+          const result = await this.enqueueEvent(id, "slack", payload, deliveryId);
           if (result.kind === "limited")
             this.services.logger.info("schedule.slack.limited", {
               workspaceId: this.workspaceId,
@@ -1064,6 +1107,9 @@ export class WorkspaceSchedules {
           AND occurrence > ${now - webhookWindowMs}`[0],
     );
     if (runs >= webhookRunsPerWindow) {
+      if (trigger === "slack" && deliveryId !== undefined)
+        this.sql`INSERT INTO schedule_slack_refusals (schedule_id, delivery_id, refused_at)
+          VALUES (${scheduleId}, ${deliveryId}, ${now})`;
       const retryAfterMs = (oldest ?? now) + webhookWindowMs - now;
       return { kind: "limited", retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1_000)) };
     }
@@ -1352,6 +1398,7 @@ export class WorkspaceSchedules {
       this.sql`DELETE FROM schedule_drafts WHERE expires_at <= ${now}`;
       this.sql`DELETE FROM schedule_runs WHERE updated_at <= ${now - keepRunsMs}`;
       this.sql`DELETE FROM schedule_history WHERE finished_at <= ${now - keepRunsMs}`;
+      this.sql`DELETE FROM schedule_slack_refusals WHERE refused_at <= ${now - keepRunsMs}`;
       // A one-off moves to done as soon as its timer fires, even if the queue send fails.
       const runs = this.sql`SELECT r.schedule_id AS scheduleId, r.occurrence FROM schedule_runs r
         JOIN schedules s ON s.id = r.schedule_id

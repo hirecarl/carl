@@ -40,7 +40,14 @@ export interface AiModeHome {
 
 export interface ConnectionsHome {
   /** Undefined when MCP is not configured for this deployment. */
-  readonly mcp: readonly { readonly name: string; readonly status: string }[] | undefined;
+  readonly mcp:
+    | readonly {
+        readonly name: string;
+        /** Absent for a connection added by URL, and for another member's private one. */
+        readonly preset?: McpPreset | null;
+        readonly status: string;
+      }[]
+    | undefined;
   /** Presets whose vendor needs a pre-registered OAuth client this deployment hasn't set. */
   readonly notSetUp?: readonly McpPreset[];
   readonly github: boolean;
