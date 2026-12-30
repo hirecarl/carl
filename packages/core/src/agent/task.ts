@@ -61,6 +61,8 @@ export type TaskOutcome =
 export interface TaskDependencies extends StoppedBilling {
   /** Pauses a task on an Ask call. Without it, Ask calls are refused. */
   readonly approvals?: ApprovalRequester;
+  /** Records a confirmed reply before any remaining task cleanup. */
+  readonly onReplyPosted?: () => void;
   readonly chat: ChatPlatform;
   readonly models: ModelKeyProvider;
   readonly telemetry: Telemetry;

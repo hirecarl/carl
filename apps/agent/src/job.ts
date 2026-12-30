@@ -47,6 +47,7 @@ export type MessageJob = z.infer<typeof messageJob>;
 export const scheduleJob = scheduleRunKey.extend({ kind: z.literal("schedule") });
 export type ScheduleJob = z.infer<typeof scheduleJob>;
 export const handoverJob = handoverDecision.extend({ kind: z.literal("handover") });
+export type HandoverJob = z.infer<typeof handoverJob>;
 export const queueJob = z.union([
   messageJob,
   scheduleJob,
@@ -79,6 +80,20 @@ export async function withinAckBudget<Result>(
 
 export function threadAgentName({ workspaceId, channelId, threadTs }: ThreadRef) {
   return [workspaceId, channelId, threadTs].map(encodeURIComponent).join(":");
+}
+
+export function parseThreadAgentName(name: string): ThreadRef | undefined {
+  const [workspaceId, channelId, threadTs, ...rest] = name.split(":");
+  if (!workspaceId || !channelId || !threadTs || rest.length) return;
+  try {
+    return threadRef.safeParse({
+      workspaceId: decodeURIComponent(workspaceId),
+      channelId: decodeURIComponent(channelId),
+      threadTs: decodeURIComponent(threadTs),
+    }).data;
+  } catch {
+    return undefined;
+  }
 }
 
 export function scheduleThreadName(

@@ -113,13 +113,8 @@ export class ApprovalStore {
     return row && approvalRow.parse(row);
   }
 
-  /**
-   * Marks a pending request expired and deletes the waiting task's working state. A decided
-   * request whose resumed task never finished (the object restarted) loses its state too.
-   */
+  /** Marks a pending request expired and deletes the waiting task's working state. */
   expire(id: string) {
-    this.sql`UPDATE approvals SET state = NULL, status = CASE status WHEN 'running' THEN
-      'approved' ELSE status END WHERE id = ${id} AND status != 'pending'`;
     const [row] = this.sql`UPDATE approvals SET status = 'expired', state = NULL
       WHERE id = ${id} AND status = 'pending' RETURNING *`;
     return row && approvalRow.parse(row);
@@ -128,11 +123,5 @@ export class ApprovalStore {
   /** The resumed task finished: its working state is deleted (ADR 0009). */
   finish(id: string, final: "approved" | "rejected") {
     this.sql`UPDATE approvals SET status = ${final}, state = NULL WHERE id = ${id}`;
-  }
-
-  /** The task id of a request, for deleting its stored results. */
-  taskOf(id: string): TaskId | undefined {
-    const [row] = this.sql`SELECT task_id FROM approvals WHERE id = ${id}`;
-    return row && taskRow.parse(row).task_id;
   }
 }

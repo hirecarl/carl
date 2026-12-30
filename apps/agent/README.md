@@ -34,6 +34,8 @@ npx wrangler queues create carl-jobs
 npx wrangler queues create carl-jobs-dlq
 ```
 
+Scheduled runs that still need a retry after the third delivery can reach the dead-letter queue. These jobs contain only the job kind, workspace ID, schedule ID, and run timestamp. Carl acknowledges failed messages, channel observations, Slack schedule triggers, approval decisions, and handover decisions when their retries run out. If the Worker stops before acknowledging a delivery, Cloudflare can still dead-letter the original payload. You can [inspect messages](https://developers.cloudflare.com/queues/examples/list-messages-from-dash/) or [purge the queue](https://developers.cloudflare.com/queues/configuration/pause-purge/#purge-queue).
+
 ## 3. Connect Slack
 
 Open `https://<worker>.workers.dev/setup` and replace your Slack app manifest with the prefilled JSON. If you prefer to set it up by hand, enable **Event Subscriptions** and **Interactivity & Shortcuts**, paste the two request URLs into those settings, and add the bot events listed in the prefilled manifest. Verify the Events API URL in Slack, then save the settings.

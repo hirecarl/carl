@@ -1561,35 +1561,38 @@ it("requeues a setup failure before any Slack post or reservation", async () => 
   expect(slackPosts()).toHaveLength(1);
 });
 
-it("DMs when setup retries are exhausted and acknowledges the final delivery", async () => {
-  const f = await fixture("retries-exhausted");
-  const saved = await approve(f, "every weekday at 9 post an update", false);
-  const job = scheduleJob.parse({
-    kind: "schedule",
-    workspaceId: f.team,
-    scheduleId: saved.id,
-    occurrence: saved.nextFireAt,
-  });
-  const { wire } = await observeSchedule(job, saved);
-  wire.mockRejectedValue(new Error("private setup error"));
-  await f.workspace.fireSchedule(job);
-  slackCalls.length = 0;
+it.each([1, 3])(
+  "DMs when setup retries are exhausted after first claiming on delivery %s",
+  async (firstDelivery) => {
+    const f = await fixture(`retries-exhausted-${String(firstDelivery)}`);
+    const saved = await approve(f, "every weekday at 9 post an update", false);
+    const job = scheduleJob.parse({
+      kind: "schedule",
+      workspaceId: f.team,
+      scheduleId: saved.id,
+      occurrence: saved.nextFireAt,
+    });
+    const { wire } = await observeSchedule(job, saved);
+    wire.mockRejectedValue(new Error("private setup error"));
+    await f.workspace.fireSchedule(job);
+    slackCalls.length = 0;
 
-  for (const attempt of [1, 2]) {
-    expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
-    expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
-    // Only the check that the owner is still active.
-    expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
-  }
-  const final = await deliver(job, "exhausted", 3);
-  expect(final.explicitAcks).toEqual(["exhausted"]);
-  expect(final.retryMessages).toEqual([]);
-  expect((await deliver(job, "redelivery", 4)).explicitAcks).toEqual(["redelivery"]);
-  expect(await runRows(f, job)).toMatchObject([{ state: "failed", attempts: 3 }]);
-  expect(creatorNotices()).toEqual([
-    `Scheduled task ${saved.id} failed: an internal error.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
-  ]);
-});
+    for (let attempt = firstDelivery; attempt < 3; attempt++) {
+      expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
+      expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
+      // Only the check that the owner is still active.
+      expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
+    }
+    const final = await deliver(job, "exhausted", 3);
+    expect(final.explicitAcks).toEqual(["exhausted"]);
+    expect(final.retryMessages).toEqual([]);
+    expect((await deliver(job, "redelivery", 4)).explicitAcks).toEqual(["redelivery"]);
+    expect(await runRows(f, job)).toMatchObject([{ state: "failed", attempts: 4 - firstDelivery }]);
+    expect(creatorNotices()).toEqual([
+      `Scheduled task ${saved.id} failed: an internal error.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
+    ]);
+  },
+);
 
 it.each([true, false])(
   "delivers one DM per streak when the first send succeeds = %s",
@@ -3588,6 +3591,40 @@ async function clickOffer(f: Fixture, value: string, member: string, decision = 
   const job = handoverJob.parse(queue.send.mock.calls[0]?.[0]);
   await deliver(job, `handover-${String(++eventNumber)}`);
 }
+
+it("privately tells the handover recipient when decision retries are exhausted", async () => {
+  const f = await fixture("handover-retries-exhausted");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const job = handoverJob.parse({
+    kind: "handover",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    offerId: crypto.randomUUID(),
+    memberId: admin,
+    decision: "accept",
+  });
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "decideScheduleHandover", {
+      value: () => Promise.reject(new Error("Fixture handover lookup failed")),
+    });
+  });
+  slackCalls.length = 0;
+  for (const attempt of [1, 2]) {
+    expect((await deliver(job, "handover-drop", attempt)).retryMessages).toHaveLength(1);
+    expect(slackPosts()).toEqual([]);
+  }
+  for (const attempt of [3, 4]) {
+    const result = await deliver(job, "handover-drop", attempt);
+    expect(result.explicitAcks).toEqual(["handover-drop"]);
+    expect(result.retryMessages).toEqual([]);
+  }
+  const [notice] = slackPosts();
+  expect(slackPosts()).toHaveLength(1);
+  expect(notice?.get("text")).toContain("confirm your handover decision");
+  expect(slackCalls.find(({ method }) => method === "conversations.open")?.body.get("users")).toBe(
+    admin,
+  );
+});
 
 it("transfers future charges and revokes the webhook while queued and running occurrences keep the old owner", async () => {
   const f = await fixture("handover-charges");
