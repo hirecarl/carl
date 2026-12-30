@@ -463,6 +463,9 @@ export class WorkspaceAgent extends Agent<Env> {
         );
       },
       sendDm: (member, text) => chat.postDirectMessage(account, member, text),
+      background: (work) => {
+        this.ctx.waitUntil(work);
+      },
       modelPolicy: async (member) => {
         const role = await chat.memberRole(account, member);
         if (role === "lookup_failed") return { role };
