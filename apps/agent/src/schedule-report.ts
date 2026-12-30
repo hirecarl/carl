@@ -5,6 +5,15 @@ import type { SlackChatPlatform } from "@carl/slack";
 import type { ScheduleFinish, ScheduleRecord } from "./schedule-records.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 
+function scheduleRunsHint(scheduleId: string) {
+  return `Run \`@carl schedule runs ${scheduleId}\` to see its history.`;
+}
+
+export function scheduleCapNotice(scheduleId: string, trigger: "github" | "slack", limit: number) {
+  const event = trigger === "github" ? "GitHub event" : "Slack message";
+  return `Schedule ${scheduleId} reached its limit of ${String(limit)} runs an hour. Carl skipped a ${event} and will skip more until older runs are an hour old. Carl won't run skipped events later.\n${scheduleRunsHint(scheduleId)}`;
+}
+
 /**
  * Wraps a run's billing to add up what its task settled, for the run's history. Reservations and
  * settlements pass through unchanged. Spend after the task resumes from an approval is not counted.
@@ -95,6 +104,6 @@ export async function sendScheduleNotice(
         )
       : report.permalink;
   if (permalink) message += `\n<${permalink}|View run>`;
-  message += `\nRun \`@carl schedule runs ${scheduleId}\` to see its history.`;
+  message += `\n${scheduleRunsHint(scheduleId)}`;
   await chat.postDirectMessage(workspaceId, creator, message);
 }

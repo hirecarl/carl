@@ -21,6 +21,7 @@ import { ScheduleUnread } from "./schedule-unread.js";
 import type { UnreadServices } from "./schedule-unread.js";
 import { scheduleModelError } from "./model-policy.js";
 import type { ScheduleModelPolicy } from "./model-policy.js";
+import { scheduleCapNotice } from "./schedule-report.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -246,12 +247,19 @@ interface ScheduleServices {
     beforePost: () => Promise<string | undefined>,
   ): Promise<string | undefined>;
   sendDm(member: MemberId, text: string): Promise<void>;
+  /** Lets work finish after the current call has returned. */
+  background(work: Promise<void>): void;
   notify(
     report: ScheduleFinish | ScheduleApprovalFailure,
     schedule: ScheduleRecord,
     paused: boolean,
     anchorTs: string | null,
   ): Promise<void>;
+}
+
+interface CapNotice {
+  scheduleId: string;
+  claimedAt: number;
 }
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
@@ -311,6 +319,7 @@ export class WorkspaceSchedules {
       updated_at INTEGER NOT NULL,
       notes TEXT,
       webhook_hash TEXT,
+      cap_notified_at INTEGER,
       failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
     sql`CREATE INDEX IF NOT EXISTS schedules_by_slack_channel
@@ -321,6 +330,8 @@ export class WorkspaceSchedules {
     if (!columns.has("connection_ids")) sql`ALTER TABLE schedules ADD COLUMN connection_ids TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
+    if (!columns.has("cap_notified_at"))
+      sql`ALTER TABLE schedules ADD COLUMN cap_notified_at INTEGER`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
     if (!columns.has("revision"))
@@ -998,7 +1009,8 @@ export class WorkspaceSchedules {
   }
 
   acceptGitHub({ orgId, event, deliveryId }: ScheduleGitHubCall) {
-    return this.serialize(async () => {
+    const notices: CapNotice[] = [];
+    const dispatch = this.serialize(async () => {
       const repo = event.repo.toLowerCase();
       const labels = new Set(
         (event.addedLabel === undefined ? event.labels : [event.addedLabel]).map((label) =>
@@ -1014,12 +1026,18 @@ export class WorkspaceSchedules {
         if (rule.kind !== "github" || (rule.label && !labels.has(rule.label.toLowerCase())))
           continue;
         const result = await this.enqueueEvent(id, "github", payload, deliveryId);
-        if (result.kind === "limited")
+        if (result.kind === "limited") {
           this.services.logger.info("schedule.github.limited", {
             workspaceId: this.workspaceId,
             scheduleId: id,
           });
+          this.claimCapNotice(id, notices);
+        }
       }
+    });
+    // GitHub drops webhook requests after ten seconds, so a slow DM must not delay the response.
+    return dispatch.finally(() => {
+      this.services.background(this.sendCapNotices("github", notices));
     });
   }
 
@@ -1037,7 +1055,8 @@ export class WorkspaceSchedules {
       { orgId?: OrgId; installedAt?: number; botUserId: MemberId; url?: string } | undefined
     >,
   ) {
-    return this.serialize(async () => {
+    const notices: CapNotice[] = [];
+    const dispatch = this.serialize(async () => {
       const { channelId, ts, user, eventId } = event;
       // Slack timestamps have six fractional digits. The stored cutoff is in whole milliseconds.
       const sentAt = Number(ts.replace(".", "").slice(0, -3));
@@ -1077,12 +1096,14 @@ export class WorkspaceSchedules {
             WHERE schedule_id = ${id} AND delivery_id = ${deliveryId}`;
           if (refused.length) continue;
           const result = await this.enqueueEvent(id, "slack", payload, deliveryId);
-          if (result.kind === "limited")
+          if (result.kind === "limited") {
             this.services.logger.info("schedule.slack.limited", {
               workspaceId: this.workspaceId,
               scheduleId: id,
               eventId,
             });
+            this.claimCapNotice(id, notices);
+          }
         } catch (error) {
           failed = true;
           this.services.logger.warn("schedule.slack.dispatch_failed", {
@@ -1095,6 +1116,45 @@ export class WorkspaceSchedules {
       }
       if (failed) return "retry";
     });
+    return dispatch.finally(() => this.sendCapNotices("slack", notices));
+  }
+
+  private claimCapNotice(scheduleId: string, notices: CapNotice[]) {
+    const claimedAt = Date.now();
+    const [claimed] = this.sql`UPDATE schedules SET cap_notified_at = ${claimedAt}
+      WHERE id = ${scheduleId}
+        AND (cap_notified_at IS NULL OR cap_notified_at <= ${claimedAt - webhookWindowMs})
+      RETURNING id`;
+    if (claimed) notices.push({ scheduleId, claimedAt });
+  }
+
+  private async sendCapNotices(trigger: "github" | "slack", notices: CapNotice[]) {
+    await Promise.all(
+      notices.map(async ({ scheduleId, claimedAt }) => {
+        const fields = { workspaceId: this.workspaceId, scheduleId };
+        try {
+          const schedule = this.get(scheduleId);
+          if (schedule) {
+            const text = scheduleCapNotice(scheduleId, trigger, webhookRunsPerWindow);
+            await this.services.sendDm(schedule.creator, text);
+          }
+        } catch (error) {
+          this.services.logger.warn("schedule.cap_notice.failed", {
+            ...fields,
+            code: errorCode(error),
+          });
+          try {
+            this.sql`UPDATE schedules SET cap_notified_at = NULL
+              WHERE id = ${scheduleId} AND cap_notified_at = ${claimedAt}`;
+          } catch (error) {
+            this.services.logger.warn("schedule.cap_notice.release_failed", {
+              ...fields,
+              code: errorCode(error),
+            });
+          }
+        }
+      }),
+    );
   }
 
   // The legacy column also holds namespaced Slack message IDs.

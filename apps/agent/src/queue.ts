@@ -1,4 +1,9 @@
 import { getAgentByName } from "agents";
+import {
+  noticeDroppedApproval,
+  noticeDroppedHandover,
+  noticeDroppedMessage,
+} from "./dropped-job-notices.js";
 import { queueJob, scheduleThreadName, threadAgentName } from "./job.js";
 import type { ApprovalJob, ScheduleJob } from "./job.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
@@ -17,7 +22,11 @@ async function decideApproval(job: ApprovalJob, delivery: Message, env: Env) {
       approvalId: job.approvalId,
       code: errorCode(error),
     });
-    delivery.retry();
+    if (delivery.attempts < maxRunAttempts) delivery.retry();
+    else {
+      delivery.ack();
+      await noticeDroppedApproval(env, job, delivery.id);
+    }
   }
 }
 
@@ -27,7 +36,7 @@ async function runSchedule(job: ScheduleJob, delivery: Message, env: Env) {
     const destination = await workspace.scheduleDestination(job);
     if (destination) {
       const thread = await getAgentByName(env.THREAD_AGENT, scheduleThreadName(job, destination));
-      await thread.runSchedule(job);
+      await thread.runSchedule(job, delivery.attempts >= maxRunAttempts);
     }
     delivery.ack();
   } catch (error) {
@@ -60,11 +69,18 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
       delivery.ack();
     } catch (error) {
       logger.error("queue.handover.failed", { workspaceId, scheduleId, code: errorCode(error) });
-      delivery.retry();
+      if (delivery.attempts < maxRunAttempts) delivery.retry();
+      else {
+        delivery.ack();
+        await noticeDroppedHandover(env, job.data, delivery.id);
+      }
     }
     return;
   }
 
+  const canRetry = delivery.attempts < maxRunAttempts;
+  // These jobs can carry Slack text. Acknowledge the final delivery before calling an agent.
+  if (!canRetry) delivery.ack();
   if (job.data.kind === "knowledge" || job.data.kind === "slack_schedule") {
     const { workspaceId, eventId } = job.data;
     try {
@@ -72,20 +88,18 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
       if (job.data.kind === "knowledge") await workspace.observeKnowledge(job.data);
       else {
         const result = await workspace.acceptScheduleSlackMessage(job.data);
-        if (result === "retry" && delivery.attempts < maxRunAttempts) {
+        if (result === "retry" && canRetry) {
           delivery.retry();
           return;
         }
       }
-      delivery.ack();
+      if (canRetry) delivery.ack();
     } catch (error) {
       logger.error(
         job.data.kind === "knowledge" ? "knowledge.ingest.failed" : "schedule.slack.failed",
         { workspaceId, eventId, code: errorCode(error) },
       );
-      // Drop transient messages before the queue sends raw payloads to its dead-letter queue.
-      if (delivery.attempts < maxRunAttempts) delivery.retry();
-      else delivery.ack();
+      if (canRetry) delivery.retry();
     }
     return;
   }
@@ -101,34 +115,36 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
     claimed = await workspace.claimEvent(eventId, workspaceId);
   } catch (error) {
     logger.error("queue.claim.failed", { ...fields, code: errorCode(error) });
-    delivery.retry();
+    if (canRetry) delivery.retry();
+    else await noticeDroppedMessage(env, job.data);
     return;
   }
 
+  let needsNotice = false;
   try {
     if (claimed) {
       const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(message));
-      await thread.run(job.data);
+      needsNotice = (await thread.run(job.data)) === "failed-before-reply";
     } else {
       logger.info("event.duplicate", fields);
     }
-    delivery.ack();
   } catch (error) {
     logger.error("queue.run.failed", { ...fields, code: errorCode(error) });
-    // Free the claim so the retry can run; after the last attempt the message is dropped.
-    if (delivery.attempts >= maxRunAttempts) {
-      delivery.ack();
-      return;
+    // Free the claim before retrying so the next delivery can run.
+    if (canRetry) {
+      try {
+        const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+        await workspace.releaseEvent(eventId, workspaceId);
+        delivery.retry();
+        return;
+      } catch (releaseError) {
+        logger.error("queue.release.failed", { ...fields, code: errorCode(releaseError) });
+      }
     }
-    try {
-      const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-      await workspace.releaseEvent(eventId, workspaceId);
-      delivery.retry();
-    } catch (releaseError) {
-      logger.error("queue.release.failed", { ...fields, code: errorCode(releaseError) });
-      delivery.ack();
-    }
+    needsNotice = true;
   }
+  if (canRetry) delivery.ack();
+  if (needsNotice) await noticeDroppedMessage(env, job.data);
 }
 
 export async function handleQueue(batch: MessageBatch, env: Env): Promise<void> {

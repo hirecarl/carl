@@ -300,7 +300,7 @@ async function runChatTask(
         personalSkills: skills.personal,
         ...(outside && { outsideTrigger: true as const }),
       };
-      await requestApproval(deps.approvals, gate, state);
+      if (await requestApproval(deps.approvals, gate, state)) deps.onReplyPosted?.();
       logger.info("approval.waiting", { taskId: task.id, tool: gate.pending.tool });
       await chat.setStatus(ref, "");
       return { outcome: "waiting" };
@@ -315,7 +315,10 @@ async function runChatTask(
     });
     // A tool may have already posted its result privately, leaving the model nothing to add.
     const tail = out.buffer || (out.written ? undefined : emptyReply);
-    await out.reply?.finish(tail);
+    if (out.reply) {
+      await out.reply.finish(tail);
+      deps.onReplyPosted?.();
+    }
     if (task.capturePublicReply && out.reply && tail) publicReply += tail;
     await deliverFiles(chat, ref, memberId, pending, false, logger);
     logger.info("slack.reply.finished", { taskId: task.id });
@@ -325,7 +328,8 @@ async function runChatTask(
       const cleanup: Promise<unknown>[] = [chat.setStatus(ref, "")];
       // Slack may have already closed the stream; the reply stream then posts the rest instead.
       const note = `${buffer}\n\n_${stoppedMessage}_`;
-      cleanup.push(reply ? reply.finish(note) : chat.postMessage(ref, stoppedMessage));
+      const posted = reply ? reply.finish(note) : chat.postMessage(ref, stoppedMessage);
+      cleanup.push(posted.then(deps.onReplyPosted));
       await settleCleanup(task.id, logger, error, cleanup);
       logger.info("slack.reply.finished", { taskId: task.id, outcome: "stopped" });
       return { outcome: "done" };
@@ -341,15 +345,18 @@ async function runChatTask(
         ? error.message
         : failureMessage);
     const cleanup: Promise<unknown>[] = [chat.setStatus(ref, "")];
-    if (reply) cleanup.push(reply.fail(reason));
+    if (reply) cleanup.push(reply.fail(reason).then(deps.onReplyPosted));
     else if (
       message &&
       task.prompt === undefined &&
       isPrivateLimit(error) &&
       chat.postPrivateMessage
     )
-      cleanup.push(replyPrivately(chat, ref, task.memberId, message, privateLimitAck));
-    else if (!message || task.prompt === undefined) cleanup.push(chat.postMessage(ref, reason));
+      cleanup.push(
+        replyPrivately(chat, ref, task.memberId, message, privateLimitAck).then(deps.onReplyPosted),
+      );
+    else if (!message || task.prompt === undefined)
+      cleanup.push(chat.postMessage(ref, reason).then(deps.onReplyPosted));
     await settleCleanup(task.id, logger, error, cleanup);
     logger.info("slack.reply.finished", { taskId: task.id, outcome: message ? "limit" : "error" });
     if (!message) throw error;

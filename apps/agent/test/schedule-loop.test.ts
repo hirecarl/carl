@@ -1561,35 +1561,38 @@ it("requeues a setup failure before any Slack post or reservation", async () => 
   expect(slackPosts()).toHaveLength(1);
 });
 
-it("DMs when setup retries are exhausted and acknowledges the final delivery", async () => {
-  const f = await fixture("retries-exhausted");
-  const saved = await approve(f, "every weekday at 9 post an update", false);
-  const job = scheduleJob.parse({
-    kind: "schedule",
-    workspaceId: f.team,
-    scheduleId: saved.id,
-    occurrence: saved.nextFireAt,
-  });
-  const { wire } = await observeSchedule(job, saved);
-  wire.mockRejectedValue(new Error("private setup error"));
-  await f.workspace.fireSchedule(job);
-  slackCalls.length = 0;
+it.each([1, 3])(
+  "DMs when setup retries are exhausted after first claiming on delivery %s",
+  async (firstDelivery) => {
+    const f = await fixture(`retries-exhausted-${String(firstDelivery)}`);
+    const saved = await approve(f, "every weekday at 9 post an update", false);
+    const job = scheduleJob.parse({
+      kind: "schedule",
+      workspaceId: f.team,
+      scheduleId: saved.id,
+      occurrence: saved.nextFireAt,
+    });
+    const { wire } = await observeSchedule(job, saved);
+    wire.mockRejectedValue(new Error("private setup error"));
+    await f.workspace.fireSchedule(job);
+    slackCalls.length = 0;
 
-  for (const attempt of [1, 2]) {
-    expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
-    expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
-    // Only the check that the owner is still active.
-    expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
-  }
-  const final = await deliver(job, "exhausted", 3);
-  expect(final.explicitAcks).toEqual(["exhausted"]);
-  expect(final.retryMessages).toEqual([]);
-  expect((await deliver(job, "redelivery", 4)).explicitAcks).toEqual(["redelivery"]);
-  expect(await runRows(f, job)).toMatchObject([{ state: "failed", attempts: 3 }]);
-  expect(creatorNotices()).toEqual([
-    `Scheduled task ${saved.id} failed: an internal error.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
-  ]);
-});
+    for (let attempt = firstDelivery; attempt < 3; attempt++) {
+      expect((await deliver(job, "setup-retry", attempt)).retryMessages).toHaveLength(1);
+      expect(await runRows(f, job)).toMatchObject([{ state: "queued", attempts: attempt }]);
+      // Only the check that the owner is still active.
+      expect(slackCalls.every(({ method }) => method === "users.info")).toBe(true);
+    }
+    const final = await deliver(job, "exhausted", 3);
+    expect(final.explicitAcks).toEqual(["exhausted"]);
+    expect(final.retryMessages).toEqual([]);
+    expect((await deliver(job, "redelivery", 4)).explicitAcks).toEqual(["redelivery"]);
+    expect(await runRows(f, job)).toMatchObject([{ state: "failed", attempts: 4 - firstDelivery }]);
+    expect(creatorNotices()).toEqual([
+      `Scheduled task ${saved.id} failed: an internal error.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`,
+    ]);
+  },
+);
 
 it.each([true, false])(
   "delivers one DM per streak when the first send succeeds = %s",
@@ -2336,6 +2339,7 @@ it("limits each schedule to ten accepted webhook runs an hour", async () => {
   const saved = await approve(f, "every day at 9 post a summary");
   await post(f.team, { text: `schedule webhook ${saved.id}` });
   const path = privateHookPath();
+  slackCalls.length = 0;
   for (let run = 0; run < 10; run++) expect((await hook(f.team, path)).status).toBe(202);
   // A wrong secret is refused before the limit is checked.
   expect((await hook(f.team, `${saved.id}/${"B".repeat(43)}`)).status).toBe(404);
@@ -2343,6 +2347,7 @@ it("limits each schedule to ten accepted webhook runs an hour", async () => {
   expect(limited.status).toBe(429);
   expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(limited.body).toBe('{"error":"Too many runs this hour."}');
+  expect(creatorNotices()).toEqual([]);
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
   try {
     expect((await hook(f.team, path)).status).toBe(202);
@@ -2720,24 +2725,47 @@ it("filters GitHub events by installation, repository, action, label, and active
   expect(f.queue.send).toHaveBeenCalledTimes(2);
 });
 
-it("applies the GitHub rate limit separately to each schedule", async () => {
+it("limits GitHub runs and cap notices separately for each schedule", async () => {
   const f = await githubFixture("github-limit", githubInstallation + 2);
   const payload = { ...openedIssue, installation: { id: githubInstallation + 2 } };
   const first = await saveGitHubSchedule(f, "on github issue opened in acme/api: summarize");
-  for (let i = 0; i < 10; i++) expect(await postGitHub({ payload })).toBe(204);
+  const deliveryId = crypto.randomUUID();
+  expect(await postGitHub({ payload, deliveryId })).toBe(204);
+  for (let i = 0; i < 9; i++) expect(await postGitHub({ payload })).toBe(204);
+  expect(await postGitHub({ payload, deliveryId })).toBe(204);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
+  expect(creatorNotices()).toEqual([]);
+
   const second = await saveGitHubSchedule(f, "on github issue opened in acme/api: triage");
+  const capMessage = (id: string) =>
+    `Schedule ${id} reached its limit of 10 runs an hour. Carl skipped a GitHub event and will skip more until older runs are an hour old. Carl won't run skipped events later.\nRun \`@carl schedule runs ${id}\` to see its history.`;
   expect(await postGitHub({ payload })).toBe(204);
   expect(f.queue.send).toHaveBeenCalledTimes(11);
   expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(second.id);
+  await vi.waitFor(() => {
+    expect(creatorNotices()).toEqual([capMessage(first.id)]);
+  });
+  expect(await postGitHub({ payload })).toBe(204);
+  expect(f.queue.send).toHaveBeenCalledTimes(12);
+  expect(creatorNotices()).toEqual([capMessage(first.id)]);
+
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
   try {
-    expect(await postGitHub({ payload })).toBe(204);
+    for (let i = 0; i < 10; i++) expect(await postGitHub({ payload })).toBe(204);
+    expect(f.queue.send).toHaveBeenCalledTimes(32);
     expect(
       f.queue.send.mock.calls
         .slice(-2)
         .map(([job]) => scheduleJob.parse(job).scheduleId)
         .sort(),
     ).toEqual([first.id, second.id].sort());
+    expect(await postGitHub({ payload })).toBe(204);
+    expect(f.queue.send).toHaveBeenCalledTimes(32);
+    await vi.waitFor(() => {
+      expect(creatorNotices().slice(1).sort()).toEqual(
+        [capMessage(first.id), capMessage(second.id)].sort(),
+      );
+    });
   } finally {
     clock.mockRestore();
   }
@@ -3337,6 +3365,12 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
   const signal = delayedSlackSignal(f, slackSignalTs(Date.now(), 999));
   expect((await deliver(signal, "capped-delivery")).retryMessages).toHaveLength(1);
   expect(f.queue.send).toHaveBeenCalledTimes(10);
+  const notices = creatorNotices();
+  expect(notices).toEqual([expect.stringContaining("Carl skipped a Slack message")]);
+  const capClaim = () =>
+    storedRows(f, "SELECT cap_notified_at FROM schedules WHERE id = ?", capped.id);
+  const claim = await capClaim();
+  expect(typeof claim[0]?.cap_notified_at).toBe("number");
   await expect(
     runInDurableObject(f.workspace, async (_agent, state) => {
       state.storage.sql.exec("DROP TRIGGER fail_slack_dispatch");
@@ -3355,6 +3389,8 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
   });
 
   expect((await deliver(signal, "capped-delivery", 2)).explicitAcks).toEqual(["capped-delivery"]);
+  expect(creatorNotices()).toEqual(notices);
+  expect(await capClaim()).toEqual(claim);
   expect(f.queue.send).toHaveBeenCalledTimes(11);
   expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(other.id);
   expect(
@@ -3375,6 +3411,79 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
   });
   await f.workspace.cleanupClaims();
   expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([]);
+});
+
+it("answers GitHub without waiting for the cap notice", async () => {
+  const installationId = githubInstallation + 40;
+  const f = await githubFixture("github-slow-notice", installationId);
+  const payload = { ...openedIssue, installation: { id: installationId } };
+  await saveGitHubSchedule(f, "on github issue opened in acme/api: summarize");
+  for (let i = 0; i < 10; i++) expect(await postGitHub({ payload })).toBe(204);
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let opened = false;
+  network.use(
+    http.post(
+      "https://slack.com/api/conversations.open",
+      async () => {
+        opened = true;
+        await held;
+      },
+      { once: true },
+    ),
+  );
+  try {
+    expect(await postGitHub({ payload })).toBe(204);
+    await vi.waitFor(() => {
+      expect(opened).toBe(true);
+    });
+    expect(creatorNotices()).toEqual([]);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => {
+    expect(creatorNotices()).toHaveLength(1);
+  });
+});
+
+it("releases a failed cap notice claim and still acknowledges the Slack delivery", async () => {
+  const f = await fixture("slack-cap-notice-failure");
+  const saved = await setUpSlackTrigger(f);
+  await runInDurableObject(f.workspace, async (agent, state) => {
+    state.storage.sql.exec("ALTER TABLE schedules DROP COLUMN cap_notified_at");
+    await agent.onStart();
+  });
+  const scheduleMetadata = () =>
+    storedRows(f, "SELECT revision, updated_at FROM schedules WHERE id = ?", saved.id);
+  const before = await scheduleMetadata();
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  const logs = vi.spyOn(console, "log");
+  network.use(
+    http.post(
+      "https://slack.com/api/conversations.open",
+      () => HttpResponse.json({ ok: false, error: "channel_not_found" }),
+      { once: true },
+    ),
+  );
+
+  const refused = queueJob.parse(await slackSignal(f));
+  expect(logs).toHaveBeenCalledWith(
+    `{"level":"warn","event":"schedule.cap_notice.failed","fields":{"workspaceId":"${f.team}","scheduleId":"${saved.id}","code":"upstream"}}`,
+  );
+  expect(creatorNotices()).toEqual([]);
+  expect(
+    await storedRows(f, "SELECT cap_notified_at FROM schedules WHERE id = ?", saved.id),
+  ).toEqual([{ cap_notified_at: null }]);
+  expect((await deliver(refused, "refused-slack-redelivery", 2)).explicitAcks).toEqual([
+    "refused-slack-redelivery",
+  ]);
+  expect(creatorNotices()).toEqual([]);
+  await slackSignal(f);
+  expect(creatorNotices()).toHaveLength(1);
+  expect(await scheduleMetadata()).toEqual(before);
+  expect(f.queue.send).toHaveBeenCalledTimes(10);
 });
 
 it.each(["channel", "thread", "edit failed", "no prose", "run failed", "output limit"])(
@@ -3483,6 +3592,40 @@ async function clickOffer(f: Fixture, value: string, member: string, decision = 
   await deliver(job, `handover-${String(++eventNumber)}`);
 }
 
+it("privately tells the handover recipient when decision retries are exhausted", async () => {
+  const f = await fixture("handover-retries-exhausted");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  const job = handoverJob.parse({
+    kind: "handover",
+    workspaceId: f.team,
+    scheduleId: saved.id,
+    offerId: crypto.randomUUID(),
+    memberId: admin,
+    decision: "accept",
+  });
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "decideScheduleHandover", {
+      value: () => Promise.reject(new Error("Fixture handover lookup failed")),
+    });
+  });
+  slackCalls.length = 0;
+  for (const attempt of [1, 2]) {
+    expect((await deliver(job, "handover-drop", attempt)).retryMessages).toHaveLength(1);
+    expect(slackPosts()).toEqual([]);
+  }
+  for (const attempt of [3, 4]) {
+    const result = await deliver(job, "handover-drop", attempt);
+    expect(result.explicitAcks).toEqual(["handover-drop"]);
+    expect(result.retryMessages).toEqual([]);
+  }
+  const [notice] = slackPosts();
+  expect(slackPosts()).toHaveLength(1);
+  expect(notice?.get("text")).toContain("confirm your handover decision");
+  expect(slackCalls.find(({ method }) => method === "conversations.open")?.body.get("users")).toBe(
+    admin,
+  );
+});
+
 it("transfers future charges and revokes the webhook while queued and running occurrences keep the old owner", async () => {
   const f = await fixture("handover-charges");
   const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
@@ -3587,6 +3730,22 @@ it("offers a Slack message schedule with its trigger and charges matching messag
   expect((await f.ledger()).filter((entry) => "taskId" in entry && entry.taskId === id)).toEqual(
     expect.arrayContaining([expect.objectContaining({ kind: "reserve", memberId: admin })]),
   );
+
+  slackCalls.length = 0;
+  for (let i = 0; i < 9; i++) await slackSignal(f);
+  const accepted = f.queue.send.mock.calls.length;
+  const capMessage = `Schedule ${saved.id} reached its limit of 10 runs an hour. Carl skipped a Slack message and will skip more until older runs are an hour old. Carl won't run skipped events later.\nRun \`@carl schedule runs ${saved.id}\` to see its history.`;
+  expect(creatorNotices()).toEqual([]);
+  await slackSignal(f);
+  expect(creatorNotices()).toEqual([capMessage]);
+  await slackSignal(f);
+  expect(creatorNotices()).toEqual([capMessage]);
+  expect(f.queue.send).toHaveBeenCalledTimes(accepted);
+  expect(
+    slackCalls
+      .filter(({ method }) => method === "conversations.open")
+      .map(({ body }) => body.get("users")),
+  ).toEqual([admin]);
 });
 
 it("sends failure notices to the owner of the run after a handover", async () => {
@@ -3962,6 +4121,7 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       canManage: () => Promise.resolve(false),
       validateRecipient: () => Promise.resolve(undefined),
       sendDm: () => Promise.resolve(),
+      background: () => undefined,
       sendOffer: async (_schedule, target, offerId, beforePost) => {
         const failure = await beforePost();
         if (failure) return failure;
