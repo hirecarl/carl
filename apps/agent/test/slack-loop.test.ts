@@ -1,6 +1,7 @@
 import { memberId, microUsd, taskId, workspaceId } from "@carl/core";
 import type { ModelKeyProvider, WorkspaceId } from "@carl/core";
 import { PRICE_TABLE_VERSION } from "@carl/metering";
+import { SlackChatPlatform } from "@carl/slack";
 import {
   FakeLanguageModel,
   signSlackRequest,
@@ -149,14 +150,22 @@ async function ingest(team: string, eventId: string, retry?: number) {
 }
 
 async function deliver(body: MessageJob | string, attempt = 1, deliveryId = "delivery-1") {
+  const result = await queueDelivery(body, attempt, deliveryId);
+  expect(result.explicitAcks).toEqual([deliveryId]);
+  expect(result.retryMessages).toEqual([]);
+}
+
+async function queueDelivery(
+  body: MessageJob | string,
+  attempt: number,
+  deliveryId = "delivery-1",
+) {
   const batch = createMessageBatch("carl-jobs", [
     { id: deliveryId, timestamp: Date.now(), attempts: attempt, body },
   ]);
   const context = createExecutionContext();
   await worker.queue(batch, env, context);
-  const result = await getQueueResult(batch, context);
-  expect(result.explicitAcks).toEqual([deliveryId]);
-  expect(result.retryMessages).toEqual([]);
+  return getQueueResult(batch, context);
 }
 
 function fakeModel(fail: boolean) {
@@ -1005,6 +1014,7 @@ it("releases a failed run and reports the error once across Queue retries", asyn
   const failures = observed.requests.filter(({ method }) => method === "chat.stopStream");
   expect(failures).toHaveLength(1);
   expect(failures[0]?.body.get("markdown_text")).toContain("Carl couldn't finish this reply.");
+  expect(observed.requests.filter(({ method }) => method === "chat.postMessage")).toEqual([]);
   const { rows, total } = await inspectLedger(job.message.workspaceId);
   expect(rows.map(({ kind }) => kind)).toEqual(["reserve", "release"]);
   expect(total).toBe(0);
@@ -1102,7 +1112,11 @@ it("releases an event claim so a failed delivery can be retried", async () => {
   expect(await workspace.claimEvent("Ev_release", team)).toBe(true);
 });
 
-it("retries a run the thread agent could not finish, then gives up after three attempts", async () => {
+function messageNotices() {
+  return requests.filter(({ method }) => method === "chat.postMessage").map(({ body }) => body);
+}
+
+it("retries a run the thread agent could not finish, then posts one note on the third attempt", async () => {
   const job = await ingest("T_run_retry", "Ev_run_retry");
   const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
   await runInDurableObject(thread, (agent) => {
@@ -1110,23 +1124,189 @@ it("retries a run the thread agent could not finish, then gives up after three a
       value: () => Promise.reject(new Error("Durable Object reset")),
     });
   });
-  const attempt = async (attempts: number) => {
-    const batch = createMessageBatch("carl-jobs", [
-      { id: "d", timestamp: Date.now(), attempts, body: job },
-    ]);
-    const context = createExecutionContext();
-    await worker.queue(batch, env, context);
-    return getQueueResult(batch, context);
-  };
-  const first = await attempt(1);
-  expect(first.retryMessages).toHaveLength(1);
-  expect(first.explicitAcks).toEqual([]);
-  // The claim was released, so the retry is not seen as a duplicate.
+  for (const attempt of [1, 2]) {
+    const result = await queueDelivery(job, attempt);
+    expect(result.retryMessages).toHaveLength(1);
+    expect(result.explicitAcks).toEqual([]);
+    expect(messageNotices()).toEqual([]);
+  }
+  await deliver(job, 3);
+  await deliver(job, 3, "duplicate-event");
+  expect(messageNotices()).toHaveLength(1);
+  expect(messageNotices()[0]?.get("channel")).toBe(job.message.channelId);
+  expect(messageNotices()[0]?.get("thread_ts")).toBe(job.message.threadTs);
+  expect(messageNotices()[0]?.get("text")).toContain("send it again");
+});
+
+it("acknowledges a message whose claim keeps failing without retrying its text again", async () => {
+  const job = await ingest("T_claim_retry", "Ev_claim_retry");
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
-  expect(await workspace.claimEvent(job.eventId, job.message.workspaceId)).toBe(true);
-  const last = await attempt(3);
-  expect(last.retryMessages).toEqual([]);
-  expect(last.explicitAcks).toEqual(["d"]);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(`CREATE TRIGGER fail_message_claim BEFORE INSERT ON event_claims
+      WHEN NEW.event_id = 'Ev_claim_retry' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  expect((await queueDelivery(job, 1)).retryMessages).toHaveLength(1);
+  expect((await queueDelivery(job, 2)).retryMessages).toHaveLength(1);
+  expect(messageNotices()).toEqual([]);
+  await deliver(job, 3);
+  // The queue can redeliver after the ordinary Slack event claims have expired.
+  await runInDurableObject(workspace, (agent, { storage }) => {
+    storage.sql.exec("UPDATE event_claims SET claimed_at = ?", Date.now() - 2 * 24 * 60 * 60_000);
+    return agent.cleanupClaims();
+  });
+  await deliver(job, 3, "duplicate-claim");
+  expect(messageNotices()).toHaveLength(1);
+});
+
+it("posts a notice on the last delivery even when the workspace cannot claim any key", async () => {
+  const job = await ingest("T_all_claims_fail", "Ev_all_claims_fail");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(`CREATE TRIGGER fail_all_claims BEFORE INSERT ON event_claims
+      BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  expect((await queueDelivery(job, 2)).retryMessages).toHaveLength(1);
+  expect(messageNotices()).toEqual([]);
+  await deliver(job, 3);
+  expect(messageNotices().map((body) => body.get("thread_ts"))).toEqual([job.message.threadTs]);
+});
+
+it("deduplicates drop notices by Slack post across event IDs", async () => {
+  const job = await ingest("T_duplicate_notice", "Ev_duplicate_notice");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(`CREATE TRIGGER fail_slack_claim BEFORE INSERT ON event_claims
+      WHEN NEW.event_id LIKE 'Ev_%' BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  await deliver(job, 3);
+  const eventId = "Ev_second_delivery";
+  for (const message of [
+    job.message,
+    { ...job.message, channelId: "C_OTHER" },
+    { ...job.message, messageTs: "1700000000.000003" },
+  ]) {
+    await deliver({ ...job, eventId, message: { ...message, eventId } }, 3);
+  }
+  expect(messageNotices().map((body) => body.get("channel"))).toEqual([
+    job.message.channelId,
+    "C_OTHER",
+    job.message.channelId,
+  ]);
+});
+
+it("posts one note when the failed run's claim cannot be released", async () => {
+  const job = await ingest("T_release_failure", "Ev_release_failure");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
+  await runInDurableObject(workspace, (agent) => {
+    Object.defineProperty(agent, "releaseEvent", {
+      value: () => {
+        throw new Error("Fixture release failed");
+      },
+    });
+  });
+  const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
+  await runInDurableObject(thread, (agent) => {
+    Object.defineProperty(agent, "run", {
+      value: () => Promise.reject(new Error("Fixture run failed")),
+    });
+  });
+  await deliver(job);
+  await deliver(job, 2);
+  expect(messageNotices()).toHaveLength(1);
+});
+
+it.each([
+  "mention",
+  "direct",
+  "follow-up",
+  "guest",
+  "outsider",
+  "lookup_failed",
+  "lookup_throws",
+  "post_failed",
+  "runner_setup",
+])("handles a failure before starting a task for %s", async (scenario) => {
+  const team = `T_early_${scenario}`;
+  const raw =
+    scenario === "direct"
+      ? await ingestDirect(team, `Ev_early_${scenario}`)
+      : await ingest(team, `Ev_early_${scenario}`);
+  const job =
+    scenario === "follow-up"
+      ? messageJob.parse({ ...raw, message: { ...raw.message, trigger: "follow-up" } })
+      : raw;
+  const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
+  const wire = vi
+    .fn<typeof wireThread>()
+    .mockRejectedValue(new Error("Fixture model lookup failed"));
+  if (scenario === "runner_setup") {
+    wire.mockImplementation(async (...args) => ({
+      ...(await wireThread(...args)),
+      analysis: () => {
+        throw new Error("Fixture runner setup failed");
+      },
+    }));
+  }
+  await runInDurableObject(thread, async (agent, { storage }) => {
+    await storage.put("engaged", true);
+    Object.defineProperty(agent, "wireTask", { value: wire });
+  });
+  if (scenario === "guest" || scenario === "outsider" || scenario === "lookup_failed") {
+    network.use(
+      http.post("https://slack.com/api/users.info", () =>
+        HttpResponse.json(
+          scenario === "guest"
+            ? { ok: true, user: { id: job.message.userId, is_restricted: true } }
+            : scenario === "outsider"
+              ? { ok: true, user: { id: job.message.userId, is_stranger: true } }
+              : { ok: false, error: "ratelimited" },
+        ),
+      ),
+    );
+  }
+  const post = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+  if (scenario === "post_failed")
+    network.use(http.post("https://slack.com/api/chat.postMessage", post));
+  const role =
+    scenario === "lookup_throws"
+      ? vi
+          .spyOn(SlackChatPlatform.prototype, "memberRole")
+          .mockRejectedValueOnce(new Error("Fixture role lookup threw"))
+      : undefined;
+  try {
+    await deliver(job);
+  } finally {
+    role?.mockRestore();
+  }
+  await deliver(job, 2);
+  expect(wire).toHaveBeenCalledOnce();
+  expect(messageNotices()).toHaveLength(
+    ["mention", "direct", "runner_setup"].includes(scenario) ? 1 : 0,
+  );
+  expect(post).toHaveBeenCalledTimes(scenario === "post_failed" ? 1 : 0);
+  const privateNotices = requests.filter(({ method }) => method === "chat.postEphemeral");
+  if (scenario === "lookup_failed" || scenario === "lookup_throws") {
+    expect(privateNotices).toHaveLength(1);
+    expect(Object.fromEntries(privateNotices[0]?.body ?? [])).toMatchObject({
+      user: job.message.userId,
+      channel: job.message.channelId,
+      thread_ts: job.message.threadTs,
+    });
+    expect(privateNotices[0]?.body.get("text")).toContain("send it again");
+  } else expect(privateNotices).toEqual([]);
+});
+
+it("does not post a second failure note when writing the recent message fails after the runner reported", async () => {
+  const job = await ingest("T_failed_record", "Ev_failed_record");
+  await observeThread(job, { fail: true });
+  const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
+  await runInDurableObject(thread, (_agent, { storage }) => {
+    vi.spyOn(storage, "put").mockRejectedValue(new Error("Fixture storage write failed"));
+  });
+  await deliver(job);
+  await deliver(job, 3);
+  expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
+  expect(messageNotices()).toEqual([]);
 });
 
 it("sends a coding request to the coding queue and the rest to the chat queue", async () => {

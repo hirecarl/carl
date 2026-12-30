@@ -187,6 +187,9 @@ import {
 import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
+// Cloudflare can retain a queue delivery for up to 14 days.
+const dropNoticeTtlMs = 14 * claimTtlMs;
+const dropNoticePrefix = "drop-notice:";
 const spendRequest = z.object({
   workspaceId,
   memberId,
@@ -869,14 +872,26 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   claimEvent(eventId: string, workspace: WorkspaceId): boolean {
+    return this.claim(eventIdentifier.parse(eventId), workspace, claimTtlMs);
+  }
+
+  claimDropNotice(key: string, workspace: WorkspaceId): boolean {
+    return this.claim(
+      `${dropNoticePrefix}${eventIdentifier.parse(key)}`,
+      workspace,
+      dropNoticeTtlMs,
+    );
+  }
+
+  private claim(key: string, workspace: WorkspaceId, ttlMs: number): boolean {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
     const now = Date.now();
     const rows = this.sql`INSERT INTO event_claims (event_id, claimed_at)
-      VALUES (${eventIdentifier.parse(eventId)}, ${now}) ON CONFLICT (event_id)
+      VALUES (${key}, ${now}) ON CONFLICT (event_id)
       DO UPDATE SET claimed_at = excluded.claimed_at
-      WHERE event_claims.claimed_at <= ${now - claimTtlMs} RETURNING event_id`;
+      WHERE event_claims.claimed_at <= ${now - ttlMs} RETURNING event_id`;
     return rows.length === 1;
   }
 
@@ -890,7 +905,8 @@ export class WorkspaceAgent extends Agent<Env> {
 
   cleanupClaims() {
     const now = Date.now();
-    this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - claimTtlMs}`;
+    this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - dropNoticeTtlMs}
+      OR (claimed_at <= ${now - claimTtlMs} AND event_id NOT LIKE ${`${dropNoticePrefix}%`})`;
     this.viewed?.cleanup();
     this.activity?.cleanup();
     this.audit.cleanup();

@@ -205,13 +205,13 @@ async function mention(team: WorkspaceId, eventId: string) {
   await deliver(messageJob.parse(send.mock.calls[0]?.[0]), eventId);
 }
 
-async function deliver(body: ReturnType<typeof messageJob.parse>, eventId: string) {
+async function deliver(body: ReturnType<typeof messageJob.parse>, eventId: string, attempts = 1) {
   const batch = createMessageBatch(env.DB ? "carl-hosted-jobs" : "carl-jobs", [
     {
       id: eventId,
       timestamp: Date.now(),
       body,
-      attempts: 1,
+      attempts,
     },
   ]);
   const context = createExecutionContext();
@@ -220,6 +220,36 @@ async function deliver(body: ReturnType<typeof messageJob.parse>, eventId: strin
   expect(result.explicitAcks).toEqual([eventId]);
   expect(result.retryMessages).toEqual([]);
 }
+
+it.skipIf(!env.DB)(
+  "uses the installed workspace's token for a drop notice and skips uninstalled workspaces",
+  async () => {
+    const team = workspaceId.parse("T_NOTICE_INSTALLED");
+    const botToken = await seed(team, orgId.parse("notice-installed"));
+    const send = await ingest(team, "Ev_notice_installed");
+    const job = messageJob.parse(send.mock.calls[0]?.[0]);
+    network.use(
+      http.post("https://slack.com/api/users.info", ({ request }) => {
+        expect(request.headers.get("authorization")).toBe(`Bearer ${botToken}`);
+        return HttpResponse.json({ ok: true, user: { id: member } });
+      }),
+    );
+    for (const workspaceId of [team, "T_NOTICE_UNINSTALLED"]) {
+      const delivery = messageJob.parse({ ...job, message: { ...job.message, workspaceId } });
+      const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(delivery.message));
+      await runInDurableObject(thread, (agent) => {
+        Object.defineProperty(agent, "run", {
+          value: () => Promise.reject(new Error("Fixture thread failed")),
+        });
+      });
+      await deliver(delivery, workspaceId, 3);
+    }
+    const posts = requests.filter(({ method }) => method === "chat.postMessage");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.authorization).toBe(`Bearer ${botToken}`);
+    expect(posts[0]?.body.get("thread_ts")).toBe(job.message.threadTs);
+  },
+);
 
 const hostedIt = it.runIf(Boolean(env.DB));
 

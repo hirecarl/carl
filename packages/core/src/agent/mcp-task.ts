@@ -367,7 +367,10 @@ export async function runMcpTask(
         ...outsideTrigger,
         grantUntrusted,
       };
-      if (await requestApproval(deps.approvals, gate, state)) answer = undefined;
+      if (await requestApproval(deps.approvals, gate, state)) {
+        answer = undefined;
+        deps.onReplyPosted?.();
+      }
     }
   } catch (error) {
     const message = stop?.aborted ? undefined : limitMessage(error, deps.topUpUrl);
@@ -402,6 +405,7 @@ export async function runMcpTask(
       const reply = await chat.openReplyStream(ref, memberId);
       await reply.finish(answer);
     }
+    deps.onReplyPosted?.();
     if (!stop?.aborted) await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
   } finally {
     await analysis.dispose();
