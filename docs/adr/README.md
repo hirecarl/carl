@@ -56,3 +56,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0049](0049-closer-approvals.md) | Grouped email approvals, stale clicks, connection in the audit trail and spreadsheet previews | Proposed |
 | [0050](0050-rest-api-connections.md) | Connect any REST API | Proposed |
 | [0052](0052-short-intervals-and-watches.md) | Schedules every 5 minutes and watching pages and feeds | Proposed |
+| [0053](0053-images-speech-and-transcription.md) | Images and spoken audio | Proposed |

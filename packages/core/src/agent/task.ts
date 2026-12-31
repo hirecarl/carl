@@ -2,6 +2,7 @@ import type { AnalysisServices } from "../analysis.js";
 import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
 import type { InboundMessage } from "../inbound.js";
+import type { MediaServices, MediaStore } from "../media.js";
 import type { ModelKeyProvider, ModelSpec } from "../model.js";
 import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
@@ -79,6 +80,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly skills?: SkillSource;
   /** Runs Python for analysis. Without it, the run_python tool is not offered. */
   readonly analysis?: AnalysisServices;
+  /** Images and speech (ADR 0053), with this thread's record of them. */
+  readonly media?: MediaServices & { readonly store: MediaStore };
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
 }

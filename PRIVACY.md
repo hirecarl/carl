@@ -6,6 +6,8 @@ For channel learning, Carl sends short batches of public messages to the configu
 
 Carl uses Slack data to provide these features to the workspace that authorized them. Carl does not train models on Slack data. Self-hosters choose their provider and deployment region. Hosted operators must disclose the provider, retention, and data residency of the route they deploy and use a route with no training or retention of Slack prompts.
 
+When a member asks for an image or spoken audio, Carl sends the prompt, the image being changed, or the text to read to Google or OpenAI, chosen by the keys configured: images go to Google (`gemini-nano-banana-2.1`) or OpenAI (`gpt-image-2.6-flare`), and text to be spoken goes to Google (`gemini-3.8-flash-lite-tts`). This can be a different provider from the one that answers chat. The provider's own terms and retention apply. Carl keeps the images he generated in a thread for up to 7 days, at most 10 per thread, so they can be edited, then deletes them, also after an uninstall.
+
 Carl deletes channel knowledge when Slack reports an uninstall or bot token revocation. Billing records keep usage and charge metadata.
 
 Carl keeps a 30-day list of when and where each member asked him for something, without the message text, and deletes the list on uninstall.
