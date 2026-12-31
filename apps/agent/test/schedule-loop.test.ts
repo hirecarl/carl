@@ -2,6 +2,7 @@ import { D1LedgerRepository } from "@carl/billing";
 import {
   createLogger,
   estimateScheduledInput,
+  formatLocal,
   formatUsd,
   memberId,
   microUsd,
@@ -2348,6 +2349,9 @@ it("limits each schedule to ten accepted webhook runs an hour", async () => {
   expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(limited.body).toBe('{"error":"Too many runs this hour."}');
   expect(creatorNotices()).toEqual([]);
+  await post(f.team, { text: `schedule runs ${saved.id}` });
+  expect(latestPost()).not.toContain("Skipped");
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_skips")).toEqual([]);
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
   try {
     expect((await hook(f.team, path)).status).toBe(202);
@@ -2735,6 +2739,10 @@ it("limits GitHub runs and cap notices separately for each schedule", async () =
   expect(await postGitHub({ payload, deliveryId })).toBe(204);
   expect(f.queue.send).toHaveBeenCalledTimes(10);
   expect(creatorNotices()).toEqual([]);
+  const runsCommand = `schedule runs ${first.id}`;
+  const noRuns = `Schedule ${first.id} has no runs yet.`;
+  await post(f.team, { text: runsCommand });
+  expect(latestPost()).toBe(noRuns);
 
   const second = await saveGitHubSchedule(f, "on github issue opened in acme/api: triage");
   const capMessage = (id: string) =>
@@ -2745,11 +2753,24 @@ it("limits GitHub runs and cap notices separately for each schedule", async () =
   await vi.waitFor(() => {
     expect(creatorNotices()).toEqual([capMessage(first.id)]);
   });
+  await post(f.team, { text: runsCommand });
+  expect(latestPost()).toContain(
+    `${noRuns}\nSkipped 1 GitHub event in the last 30 days because of the limit of 10 runs an hour.`,
+  );
   expect(await postGitHub({ payload })).toBe(204);
   expect(f.queue.send).toHaveBeenCalledTimes(12);
   expect(creatorNotices()).toEqual([capMessage(first.id)]);
+  await post(f.team, { text: runsCommand });
+  expect(latestPost()).toContain("Skipped 2 GitHub events in the last 30 days");
+  await post(f.team, { text: runsCommand, user: guest, dm: true });
+  expect(latestPost()).toBe(
+    `I couldn't find schedule ${first.id}. Use \`schedules\` to check the ID.`,
+  );
 
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
+  const nextDay = new Date();
+  nextDay.setUTCHours(24, 0, 0, 0);
+  const later = Math.max(nextDay.getTime(), Date.now() + 61 * 60_000);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
   try {
     for (let i = 0; i < 10; i++) expect(await postGitHub({ payload })).toBe(204);
     expect(f.queue.send).toHaveBeenCalledTimes(32);
@@ -2766,6 +2787,18 @@ it("limits GitHub runs and cap notices separately for each schedule", async () =
         [capMessage(first.id), capMessage(second.id)].sort(),
       );
     });
+    await post(f.team, { text: runsCommand });
+    expect(latestPost()).toBe(
+      `${noRuns}\nSkipped 3 GitHub events in the last 30 days because of the limit of 10 runs an hour. Latest skip was ${formatLocal(later, first.tz)}.`,
+    );
+    expect(
+      await storedRows(
+        f,
+        "SELECT count, last_at FROM schedule_skips WHERE schedule_id = ? AND day = ?",
+        first.id,
+        new Date(later).toISOString().slice(0, 10),
+      ),
+    ).toEqual([{ count: 1, last_at: later }]);
   } finally {
     clock.mockRestore();
   }
@@ -3371,6 +3404,18 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
     storedRows(f, "SELECT cap_notified_at FROM schedules WHERE id = ?", capped.id);
   const claim = await capClaim();
   expect(typeof claim[0]?.cap_notified_at).toBe("number");
+  const [refusal] = await storedRows(
+    f,
+    "SELECT refused_at FROM schedule_slack_refusals WHERE schedule_id = ?",
+    capped.id,
+  );
+  const skippedAt = z.int().parse(refusal?.refused_at);
+  const runsCommand = `schedule runs ${capped.id}`;
+  await post(f.team, { text: runsCommand });
+  const history = latestPost();
+  expect(history).toBe(
+    `Schedule ${capped.id} has no runs yet.\nSkipped 1 Slack message in the last 30 days because of the limit of 10 runs an hour. Latest skip was ${formatLocal(skippedAt, capped.tz)}.`,
+  );
   await expect(
     runInDurableObject(f.workspace, async (_agent, state) => {
       state.storage.sql.exec("DROP TRIGGER fail_slack_dispatch");
@@ -3393,6 +3438,8 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
   expect(await capClaim()).toEqual(claim);
   expect(f.queue.send).toHaveBeenCalledTimes(11);
   expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(other.id);
+  await post(f.team, { text: runsCommand });
+  expect(latestPost()).toBe(history);
   expect(
     await storedRows(
       f,
@@ -3411,6 +3458,36 @@ it("keeps a capped Slack delivery refused across a retry and workspace restart",
   });
   await f.workspace.cleanupClaims();
   expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([]);
+  const expired = vi.spyOn(Date, "now").mockReturnValue(skippedAt + 30 * 24 * 60 * 60_000 + 1);
+  try {
+    await f.workspace.cleanupClaims();
+  } finally {
+    expired.mockRestore();
+  }
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_skips")).toEqual([]);
+  await post(f.team, { text: runsCommand });
+  expect(latestPost()).toBe(`Schedule ${capped.id} has no runs yet.`);
+});
+
+it("accepts other Slack schedules when writing a skip count fails", async () => {
+  const f = await fixture("slack-skip-count-failure");
+  const capped = await setUpSlackTrigger(f);
+  for (let i = 0; i < 10; i++) await slackSignal(f);
+  const other = await setUpSlackTrigger(
+    f,
+    slackDraft.replace("summarize the failure", "triage the failure"),
+  );
+  await runInDurableObject(f.workspace, (_agent, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER fail_skip_count BEFORE INSERT ON schedule_skips
+      BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+  });
+  await slackSignal(f);
+  expect(f.queue.send).toHaveBeenCalledTimes(11);
+  expect(scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]).scheduleId).toBe(other.id);
+  expect(await storedRows(f, "SELECT schedule_id FROM schedule_slack_refusals")).toEqual([
+    { schedule_id: capped.id },
+  ]);
+  expect(creatorNotices()).toEqual([expect.stringContaining("Carl skipped a Slack message")]);
 });
 
 it("answers GitHub without waiting for the cap notice", async () => {
@@ -3746,6 +3823,10 @@ it("offers a Slack message schedule with its trigger and charges matching messag
       .filter(({ method }) => method === "conversations.open")
       .map(({ body }) => body.get("users")),
   ).toEqual([admin]);
+  await post(f.team, { text: `schedule runs ${saved.id}`, user: admin });
+  expect(latestPost()).toMatch(
+    /^Skipped 2 Slack messages in the last 30 days[^\n]+\n[^\n]+ · slack · done · /,
+  );
 });
 
 it("sends failure notices to the owner of the run after a handover", async () => {

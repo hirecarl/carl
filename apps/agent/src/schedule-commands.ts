@@ -321,11 +321,17 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
   const scope = await visibleTo(message, deps);
   const history = await (await deps.store()).listScheduleRuns({ ...scope, scheduleId: id });
   if (!history) return missingSchedule(id);
-  const { endAt, tz, runs, connectionIds } = history;
-  const lines = runs.length
-    ? runs.map((run) => runLine(run, tz))
-    : [`Schedule ${id} has no runs yet.`];
-  return [...endLine(endAt, tz), ...connectionLine(connectionIds), ...lines].join("\n");
+  const { endAt, tz, runs, connectionIds, skips } = history;
+  const lines = [...endLine(endAt, tz), ...connectionLine(connectionIds)];
+  if (!runs.length) lines.push(`Schedule ${id} has no runs yet.`);
+  if (skips) {
+    const { trigger, count, lastAt } = skips;
+    const event = trigger === "github" ? "GitHub event" : "Slack message";
+    lines.push(
+      `Skipped ${String(count)} ${event}${count === 1 ? "" : "s"} in the last 30 days because of the limit of ${String(webhookRunsPerWindow)} runs an hour. Latest skip was ${formatLocal(lastAt, tz)}.`,
+    );
+  }
+  return [...lines, ...runs.map((run) => runLine(run, tz))].join("\n");
 }
 
 type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
