@@ -12,6 +12,7 @@ import type { MemberId, TaskId } from "../ids.js";
 import type { Logger } from "../log.js";
 import { ToolGate, requestApproval, resumedMessages } from "./approval.js";
 import { taskAnalysis } from "./analysis-tools.js";
+import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
 import { carlTools, carlToolsEstimate } from "./carl-tools.js";
 import {
@@ -184,13 +185,20 @@ export async function startingMessages(
 }
 
 export async function runTask(task: TaskInput, deps: TaskDependencies): Promise<TaskOutcome> {
-  const timeout = AbortSignal.timeout(maxTime);
-  const signal = task.signal ? AbortSignal.any([timeout, task.signal]) : timeout;
   const attachments = new Attachments();
-  const deadline = deps.clock() + maxTime;
-  const analysis = taskAnalysis(deps, { attachments, task, deadline, signal });
+  const gate = new ToolGate(deps.approvals !== undefined, task.resume?.state.readUntrusted);
+  const browser = taskBrowser(deps, { attachments, gate, task, maxTime, maxSteps });
+  const { signal } = browser;
+  const analysis = taskAnalysis(deps, {
+    attachments,
+    task,
+    get deadline() {
+      return browser.limits.deadline;
+    },
+    signal,
+  });
   try {
-    return await runChatTask(task, deps, { signal, attachments, analysis });
+    return await runChatTask(task, deps, { gate, browser, attachments, analysis });
   } finally {
     // The container goes away with the reply, so no data outlives the task that brought it.
     await analysis.dispose();
@@ -201,11 +209,13 @@ async function runChatTask(
   task: TaskInput,
   deps: TaskDependencies,
   {
-    signal,
+    gate,
+    browser,
     attachments,
     analysis,
   }: {
-    signal: AbortSignal;
+    gate: ToolGate;
+    browser: ReturnType<typeof taskBrowser>;
     attachments: Attachments;
     analysis: ReturnType<typeof taskAnalysis>;
   },
@@ -220,7 +230,7 @@ async function runChatTask(
   };
   const pending = attachments.files;
   const { resume } = task;
-  const gate = new ToolGate(deps.approvals !== undefined, resume?.state.readUntrusted);
+  const { signal } = browser;
   const outside = startedOutside(task.schedule, resume?.state);
   const progress = { stepsUsed: resume?.state.stepsUsed ?? 0 };
   let publicReply = "";
@@ -240,7 +250,9 @@ async function runChatTask(
   const media = taskMedia(deps, {
     task,
     attachments,
-    deadline: clock() + maxTime,
+    get deadline() {
+      return browser.limits.deadline;
+    },
     signal,
     gate,
   });
@@ -260,49 +272,51 @@ async function runChatTask(
       ...analysis.tools,
       ...media.tools,
     };
+    const toolEstimates = [
+      commands ? carlToolsEstimate : "",
+      skills.estimate,
+      task.schedule ? scheduleToolsEstimate : "",
+      fileToolEstimate,
+      analysis.estimate,
+      media.estimate,
+    ];
     stop?.throwIfAborted();
     const startedAt = clock();
-    finalStepText = await runToolLoop(task, deps, messages, {
-      instructions: [
-        instructions,
-        csvInstruction,
-        ...analysis.instructions,
-        ...media.instructions,
-        ...(commands ? [commandInstruction] : []),
-        ...(skills.instructions ? [skills.instructions] : []),
-      ].join(" "),
-      tools,
-      toolEstimate: [
-        commands ? carlToolsEstimate : "",
-        skills.estimate,
-        task.schedule ? scheduleToolsEstimate : "",
-        fileToolEstimate,
-        analysis.estimate,
-        media.estimate,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      maxSteps,
-      deadline: startedAt + maxTime,
-      signal,
-      providerRetries: 0,
-      releaseFailedSteps: true,
-      progress,
-      logPrefix: "task",
-      limitMessage: stepLimitMessage,
-      modelError: "Model stream failed",
-      onStepReserved: async () => {
-        out.reply ??= await chat.openReplyStream(ref, memberId);
-      },
-      onTextDelta: append,
-      // The step that asked is already settled; the task waits without a reservation.
-      complete: ({ text, toolCalls, finishReason }) => {
-        analysis.throwIfStopped();
-        media.throwIfStopped();
-        if (gate.pending) return "";
-        if (!toolCalls.length && finishReason === "stop") return text;
-      },
-    });
+    finalStepText = await runToolLoop(
+      task,
+      deps,
+      messages,
+      browser.loop(tools, toolEstimates, {
+        instructions: [
+          instructions,
+          csvInstruction,
+          ...analysis.instructions,
+          ...media.instructions,
+          ...browser.instructions,
+          ...(commands ? [commandInstruction] : []),
+          ...(skills.instructions ? [skills.instructions] : []),
+        ].join(" "),
+        signal,
+        providerRetries: 0,
+        releaseFailedSteps: true,
+        progress,
+        logPrefix: "task",
+        limitMessage: stepLimitMessage,
+        modelError: "Model stream failed",
+        onStepReserved: async () => {
+          out.reply ??= await chat.openReplyStream(ref, memberId);
+        },
+        onTextDelta: append,
+        // The step that asked is already settled; the task waits without a reservation.
+        complete: ({ text, toolCalls, finishReason }) => {
+          analysis.throwIfStopped();
+          media.throwIfStopped();
+          browser.throwIfStopped();
+          if (gate.pending) return "";
+          if (!toolCalls.length && finishReason === "stop") return text;
+        },
+      }),
+    );
     if (gate.pending) {
       // Keep what streamed and deliver the files already prepared; the approval message is next.
       await out.reply?.finish(out.buffer || undefined);
@@ -313,6 +327,7 @@ async function runChatTask(
         stepsUsed: progress.stepsUsed,
         calls: 0,
         personalSkills: skills.personal,
+        ...browser.state,
         ...(outside && { outsideTrigger: true as const }),
       };
       if (await requestApproval(deps.approvals, gate, state)) deps.onReplyPosted?.();

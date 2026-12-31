@@ -1,4 +1,12 @@
-import { inboundMessage, memberId, orgId, pendingCall, suspendedTask, taskId } from "@carl/core";
+import {
+  approvalWait,
+  inboundMessage,
+  memberId,
+  orgId,
+  pendingCall,
+  suspendedTask,
+  taskId,
+} from "@carl/core";
 import type {
   InboundMessage,
   OrgId,
@@ -11,8 +19,8 @@ import type { Agent } from "agents";
 import { z } from "zod";
 import { approvalId, threadRef } from "../job.js";
 
-/** ADR 0012: an approval expires 24 hours after it was asked. */
-const approvalTtlMs = 24 * 60 * 60 * 1_000;
+/** Decided requests are kept this long, so late clicks and retries still find them. */
+const keptMs = 7 * 24 * 60 * 60 * 1_000;
 
 const status = z.enum(["pending", "running", "approved", "rejected", "expired"]);
 const stored = <Output>(schema: z.ZodType<Output>) =>
@@ -72,10 +80,9 @@ export class ApprovalStore {
   }
 
   create(input: NewApproval) {
-    // Decided requests are kept a week, so late clicks and retries still find them.
-    this.sql`DELETE FROM approvals WHERE expires_at < ${input.now - 7 * approvalTtlMs}`;
+    this.sql`DELETE FROM approvals WHERE expires_at < ${input.now - keptMs}`;
     const id = newApprovalId();
-    const expiresAt = input.now + approvalTtlMs;
+    const expiresAt = input.now + approvalWait(input.call).ms;
     const trigger = input.trigger ? JSON.stringify(input.trigger) : null;
     this.sql`INSERT INTO approvals (id, task_id, requester, org_id, status, thread, trigger,
         schedule_id, call, state, created_at, expires_at)
@@ -100,6 +107,17 @@ export class ApprovalStore {
       .array()
       .parse(this.sql`SELECT task_id FROM approvals WHERE status IN ('pending', 'running')`)
       .map(({ task_id }) => task_id);
+  }
+
+  /** The pending request that keeps a browser open, if there is one. */
+  browserWait() {
+    return z
+      .object({ id: approvalId, task_id: taskId })
+      .array()
+      .parse(
+        this.sql`SELECT id, task_id FROM approvals
+          WHERE status = 'pending' AND json_extract(call, '$.kind') = 'browser'`,
+      );
   }
 
   /**

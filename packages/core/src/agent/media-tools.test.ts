@@ -48,7 +48,7 @@ interface Setup {
   readonly resume?: boolean;
   readonly without?: "image" | "speech" | "all";
   readonly unavailable?: string;
-  readonly deadline?: number;
+  deadline?: number;
   readonly isPrivate?: boolean;
 }
 
@@ -107,7 +107,9 @@ function setup(options: Setup = {}) {
         }),
       },
       attachments,
-      deadline: options.deadline ?? 180_000,
+      get deadline() {
+        return options.deadline ?? 180_000;
+      },
       signal: stop.signal,
       gate,
       isPrivate: () => options.isPrivate ?? false,
@@ -300,4 +302,13 @@ it("offers only what the keys allow, and says what is off", () => {
   expect(none.media.instructions).toEqual([]);
   // Every step of every task carries these definitions, so they stay small.
   expect(new TextEncoder().encode(setup().media.estimate).byteLength).toBeLessThan(1_300);
+});
+
+it("uses the longer time a task gets once a browser is open", async () => {
+  const options: Setup = { deadline: 1_000 };
+  const { image, imageCall } = setup(options);
+  await expect(imageCall()).resolves.toContain("too little time");
+  options.deadline = 300_000;
+  await expect(imageCall()).resolves.toContain("Attached");
+  expect(image.generate).toHaveBeenCalledOnce();
 });

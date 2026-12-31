@@ -114,6 +114,14 @@ export const quoteModelCost: PriceQuote = (spec, input) => {
     : maxModelCost(price, input.inputTokensEstimate, input.maxOutputTokens);
 };
 
+/**
+ * Cloudflare Browser Run on Workers Paid: $0.09 per browser hour, which is 25 micro-USD a second.
+ * source: https://developers.cloudflare.com/browser-run/pricing/
+ */
+export function quoteBrowserCost(seconds: number) {
+  return microUsd(25 * Math.ceil(seconds));
+}
+
 export function quoteSandboxCost(seconds: number) {
   return sandboxMaxCost("standard-1", seconds);
 }

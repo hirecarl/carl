@@ -49,6 +49,7 @@ const interrupted =
 interface MediaToolOptions {
   readonly task: Pick<TaskInput, "id" | "ref" | "memberId" | "resume">;
   readonly attachments: Attachments;
+  /** Read before each call: it moves back while a browser is open. */
   readonly deadline: number;
   readonly signal: AbortSignal;
   readonly gate: ToolGate;
@@ -98,7 +99,7 @@ function estimateTool(name: string, description: string, schema: z.ZodType) {
  * caps and the spend limits, and its only output is a file in this reply.
  */
 function mediaTools({ media, billing, clock, logger }: Deps, options: MediaToolOptions) {
-  const { task, attachments, deadline, gate } = options;
+  const { task, attachments, gate } = options;
   const { store, quote } = media;
   const used: Record<MediaKind, number> = { image: 0, speech: 0 };
   let earlier: Promise<EarlierMediaCall[]> | undefined;
@@ -149,7 +150,7 @@ function mediaTools({ media, billing, clock, logger }: Deps, options: MediaToolO
     // Checked before the provider is paid for a file that couldn't be attached.
     const full = attachments.full();
     if (full) return full;
-    const remaining = Math.floor((deadline - clock()) / 1_000) - mediaLimits.marginSeconds;
+    const remaining = Math.floor((options.deadline - clock()) / 1_000) - mediaLimits.marginSeconds;
     if (remaining < mediaLimits.minSeconds) return "Carl has too little time left in this reply.";
 
     const reservation = await reserve(call);

@@ -48,6 +48,7 @@ import { handoverDetails } from "../src/schedule-handover-card.js";
 import { wireThread } from "../src/wiring/thread.js";
 import { WorkspaceLedger } from "../src/workspace-ledger.js";
 import { WorkspaceSchedules } from "../src/workspace-schedules.js";
+import { FakeBrowser } from "./fixtures/fake-browser.js";
 
 const network = setupNetwork();
 const slackCalls: { method: string; body: FormData }[] = [];
@@ -421,6 +422,8 @@ async function observeModel(name: string, ...script: StreamPart[][]) {
   );
   await runInDurableObject(stub, (agent) => {
     Object.defineProperty(agent, "wireTask", { value: wire });
+    // A set-up browser, which no scheduled or outside run may be offered.
+    Object.defineProperty(agent, "browserBinding", { value: () => new FakeBrowser({}).binding });
   });
   return { model, resolve, wire };
 }

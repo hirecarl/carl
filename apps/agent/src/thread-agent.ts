@@ -2,10 +2,12 @@ import {
   NotInstalledError,
   UpstreamError,
   ValidationError,
+  approvalWait,
   auditPermalink,
   approvedCalls,
   auditToolName,
   describePendingCall,
+  memberId,
   modelOptionValue,
   planMessage,
   replyPrivately,
@@ -40,6 +42,8 @@ import type { Decision } from "./approvals/run-call.js";
 import { staleClickText } from "./approvals/stale-click.js";
 import { ApprovalStore } from "./approvals/store.js";
 import type { ApprovalRow } from "./approvals/store.js";
+import { ThreadBrowser, browserCheckSeconds } from "./browser/thread-browser.js";
+import type { BrowserTaskContext } from "./browser/thread-browser.js";
 import { carlCommands, scheduleCommands } from "./carl-commands.js";
 import { unconfirmedApproval } from "./dropped-job-notices.js";
 import {
@@ -89,6 +93,8 @@ const privateRefusal = "I couldn't run this. I sent you a direct message with th
 const sentPrivately = "I sent you the answer in a direct message.";
 const noKeyMessage =
   "This workspace is set to use its own AI key, but none is saved. A workspace admin can save one in Carl's App Home, or switch back to Carl's AI there.";
+const browserUnavailable =
+  "Using websites in a browser is off here. If asked, say an admin can turn it on by adding Cloudflare Browser Run, as Carl's README describes.";
 const approvedCallFailed =
   "Carl couldn't finish what was approved. Nothing more will run; ask again to retry.";
 type ThreadWiring = Awaited<ReturnType<typeof wireThread>>;
@@ -126,6 +132,11 @@ function changesPersonalSkill(call: PendingCall) {
   return call.kind === "carl" && call.tool === "change_skill" && call.args.scope === "personal";
 }
 
+/** A personal skill is private, and a browser acts for the member who asked, so only they decide. */
+function requesterDecides(call: PendingCall) {
+  return call.kind === "browser" || changesPersonalSkill(call);
+}
+
 /** Where the approval message went: its thread, or the DM it was sent to. */
 function cardRef(row: ApprovalRow): ThreadRef {
   const { thread, card_channel: channel } = row;
@@ -136,6 +147,15 @@ function cardRef(row: ApprovalRow): ThreadRef {
 function interruptedApproval(row: ApprovalRow) {
   return row.status === "running" || (row.status === "rejected" && row.state !== null);
 }
+
+const rowTask = (row: ApprovalRow) => ({
+  id: row.task_id,
+  ref: row.thread,
+  memberId: row.requester,
+  ...(row.trigger && { trigger: row.trigger }),
+});
+
+const browserLinkRequest = z.object({ member: memberId, control: z.boolean() });
 
 /** A scheduled run for the task. The run saves notes for its own schedule only. */
 function scheduledRun(
@@ -212,6 +232,15 @@ export class ThreadAgent extends Agent<Env> {
   expireMedia() {
     this.media.expire();
   }
+
+  /** The thread's cloud browser (ADR 0054). Tests give it a fake one. */
+  protected browserBinding = () => this.env.BROWSER;
+  private readonly browser = new ThreadBrowser({
+    storage: this.ctx.storage,
+    binding: () => this.browserBinding(),
+    workspace: (id) => getAgentByName(this.env.WORKSPACE_AGENT, id),
+    watch: (on) => this.watchBrowser(on),
+  });
 
   async run(rawJob: MessageJob): Promise<"failed-before-reply" | undefined> {
     const { message: inbound, eventId } = messageJob.parse(rawJob);
@@ -717,7 +746,18 @@ export class ThreadAgent extends Agent<Env> {
     if (threadAgentName(ref) !== this.name) {
       throw new ValidationError("Stop request does not match this agent");
     }
-    if (!this.running || this.running.signal.aborted) return false;
+    if (!this.running) {
+      const waiting = this.approvals.browserWait();
+      if (waiting.length)
+        this.ctx.waitUntil(
+          this.executor.run(async () => {
+            for (const { id } of waiting)
+              await this.expire(id, "Stopped. Carl closed the browser.");
+          }),
+        );
+      return waiting.length > 0;
+    }
+    if (this.running.signal.aborted) return false;
     this.running.abort();
     return true;
   }
@@ -745,7 +785,30 @@ export class ThreadAgent extends Agent<Env> {
     );
   }
 
-  /** The approval's 24 hours passed without a decision. */
+  /** A live link to the browser, for the member who opened it and nobody else. */
+  async browserLink(rawRequest: { readonly member: MemberId; readonly control: boolean }) {
+    const { member, control } = browserLinkRequest.parse(rawRequest);
+    return this.browser.link(member, control);
+  }
+
+  /** Called on a timer while a browser is open, also after a restart. */
+  async checkBrowser() {
+    await this.browser.check();
+  }
+
+  private async watchBrowser(on: boolean) {
+    for (const { id, callback } of await this.listSchedules())
+      if (callback === "checkBrowser") await this.cancelSchedule(id);
+    if (on) await this.scheduleEvery(browserCheckSeconds, "checkBrowser");
+  }
+
+  /** Closes the task's browser unless the task is waiting for the member to decide about it. */
+  private async endBrowser(task: ApprovalRow["task_id"]) {
+    if (!this.approvals.browserWait().some(({ task_id: waiting }) => waiting === task))
+      await this.browser.close(task);
+  }
+
+  /** The approval's time passed without a decision. */
   expireApproval(payload: unknown): Promise<void> {
     const { id } = z.object({ id: approvalId }).parse(payload);
     return this.executor.run(() => this.expire(id));
@@ -795,12 +858,14 @@ export class ThreadAgent extends Agent<Env> {
     if (
       job.decision !== "always" &&
       job.memberId !== row.requester &&
-      (changesPersonalSkill(row.call) || !(await wiring.admins.isAdmin(job.memberId)))
+      (requesterDecides(row.call) || !(await wiring.admins.isAdmin(job.memberId)))
     ) {
       await wiring.chat.postEphemeral(
         cardRef(row),
         job.memberId,
-        `Only <@${row.requester}> or a workspace admin can approve or reject this.`,
+        requesterDecides(row.call)
+          ? `Only <@${row.requester}> can decide this.`
+          : `Only <@${row.requester}> or a workspace admin can approve or reject this.`,
       );
       logger.info("approval.refused", { ...fields, code: "not_requester_or_admin" });
       return;
@@ -840,7 +905,9 @@ export class ThreadAgent extends Agent<Env> {
               kind: "approval",
               decision: approve ? "approve" : "reject",
               channelId: row.thread.channelId,
-              tool: auditToolName(row.call.tool),
+              tool: auditToolName(
+                row.call.kind === "browser" ? `${row.call.tool}:${row.call.site}` : row.call.tool,
+              ),
               ...(row.call.kind === "mcp" &&
                 row.call.copies && { count: approvedCalls(row.call).length }),
             },
@@ -860,6 +927,8 @@ export class ThreadAgent extends Agent<Env> {
     try {
       const { state } = decided;
       if (state) {
+        if (!approve && row.call.tool === "take_over_browser")
+          await this.browser.close(row.task_id);
         await this.resume(decided, state, approve, wiring, () => {
           reply.posted = true;
           try {
@@ -876,7 +945,7 @@ export class ThreadAgent extends Agent<Env> {
       logger.error("approval.resume.failed", { ...fields, code });
     }
     this.approvals.finish(row.id, approve ? "approved" : "rejected");
-    await this.clearApprovalResults(row);
+    await this.cleanUpApproval(row);
   }
 
   private async settleInterruptedApproval(row: ApprovalRow, code = "interrupted") {
@@ -902,11 +971,12 @@ export class ThreadAgent extends Agent<Env> {
       if (!(error instanceof NotInstalledError))
         logger.warn("approval.interrupted_note.failed", { ...fields, code: errorCode(error) });
     }
-    await this.clearApprovalResults(row);
+    await this.cleanUpApproval(row);
   }
 
-  private async clearApprovalResults(row: ApprovalRow) {
+  private async cleanUpApproval(row: ApprovalRow) {
     try {
+      await this.endBrowser(row.task_id);
       await this.clearResults(row.task_id);
     } catch (error) {
       agentLogger().warn("approval.results_cleanup.failed", {
@@ -937,10 +1007,13 @@ export class ThreadAgent extends Agent<Env> {
     row: ApprovalRow,
     state: SuspendedTask,
     wiring: ThreadWiring,
+    signal: AbortSignal,
     onReplyPosted: () => void,
   ) {
     try {
-      return await runApprovedCall(row, state, wiring, this.results);
+      return await runApprovedCall(row, state, wiring, this.results, (call) =>
+        this.browser.approved(this.browserContext(rowTask(row), wiring), call, signal),
+      );
     } catch (error) {
       agentLogger().error("approval.call.threw", { approvalId: row.id, code: errorCode(error) });
       if (!(await this.postApprovalNote(row, wiring, approvedCallFailed))) throw error;
@@ -966,12 +1039,15 @@ export class ThreadAgent extends Agent<Env> {
     }
   }
 
-  private async expire(id: string) {
+  private async expire(id: string, reason?: string) {
     const logger = agentLogger();
     const current = this.approvals.get(id);
     if (current && interruptedApproval(current)) return this.settleInterruptedApproval(current);
     const row = this.approvals.expire(id);
-    if (current) await this.clearResults(current.task_id);
+    if (current) {
+      await this.endBrowser(current.task_id);
+      await this.clearResults(current.task_id);
+    }
     if (!row) {
       logger.info("approval.duplicate", { approvalId: id });
       return;
@@ -987,10 +1063,17 @@ export class ThreadAgent extends Agent<Env> {
     const wiring = await this.wireTask(this.env, row.thread.workspaceId);
     await this.updateCard(row, wiring, { kind: "expired" });
     const { tool } = describePendingCall(row.call);
-    await wiring.chat.postMessage(
-      cardRef(row),
-      `The request to run ${slackToolName(tool)} expired after 24 hours, so Carl didn't run it.`,
-    );
+    const wait = approvalWait(row.call).text;
+    const text =
+      row.call.kind !== "browser"
+        ? `The request to run ${slackToolName(tool)} expired after ${wait}, so Carl didn't run it.`
+        : (reason ??
+          (row.call.tool === "take_over_browser"
+            ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
+            : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`));
+    await wiring.chat.postMessage(cardRef(row), text);
+    if (row.call.kind === "browser")
+      await this.sendReceipt(rowTask(row), { outcome: "done" }, wiring);
   }
 
   /** Deletes a task's stored results unless it waits on another approval. */
@@ -1073,7 +1156,7 @@ export class ThreadAgent extends Agent<Env> {
     wiring: ThreadWiring,
     onReplyPosted: () => void,
   ) {
-    const task = { id: row.task_id, ref: row.thread, memberId: row.requester };
+    const task = rowTask(row);
     const modelOverride = state.modelOverride ?? state.scheduleModel;
     let running: AbortSignal | undefined;
     const outcome = await this.activity.track(
@@ -1105,25 +1188,34 @@ export class ThreadAgent extends Agent<Env> {
         }
         if (await this.stopUnavailableApproval(row, state, wiring, onReplyPosted))
           return { outcome: "failed" };
-        const decision = approve
-          ? await this.approvedCall(row, state, wiring, onReplyPosted)
-          : rejectedDecision(row.call);
-        if (!decision) return { outcome: "failed" };
-        // The note names recipients, so it goes wherever the approval message went.
-        if (
-          decision.notice &&
-          (await this.postApprovalNote(row, wiring, decision.notice, cardRef(row)))
-        )
-          onReplyPosted();
-        const resumed = {
-          ...state,
-          readUntrusted: state.readUntrusted || decision.untrusted,
-          // After a rejection, an Always allow grant must not run a reworded version of the call.
-          ...(!approve && { grantUntrusted: true }),
-        };
-        return this.whileRunning((signal) => {
+        const proceed = async (signal: AbortSignal): Promise<TaskOutcome> => {
+          const decision = approve
+            ? await this.approvedCall(row, state, wiring, signal, onReplyPosted)
+            : rejectedDecision(row.call);
+          if (!decision) return { outcome: "failed" };
+          // The note names recipients, so it goes wherever the approval message went.
+          if (
+            decision.notice &&
+            (await this.postApprovalNote(row, wiring, decision.notice, cardRef(row)))
+          )
+            onReplyPosted();
+          const resumed = {
+            ...state,
+            readUntrusted: state.readUntrusted || decision.untrusted,
+            // After a rejection, an Always allow grant must not run a reworded version of the call.
+            // A web page is outside content for a grant too.
+            ...((!approve || row.call.kind === "browser") && { grantUntrusted: true }),
+          };
           running = signal;
           return this.continueTask(row, resumed, decision, wiring, signal, onReplyPosted);
+        };
+        return this.whileRunning(async (signal) => {
+          try {
+            return await proceed(signal);
+          } finally {
+            // Before the receipt, so it holds the browser's cost.
+            await this.endBrowser(row.task_id);
+          }
         });
       },
     );
@@ -1240,7 +1332,10 @@ export class ThreadAgent extends Agent<Env> {
       scheduleId: row.schedule_id ?? undefined,
       modelOverride,
     };
-    const deps = { ...this.taskDeps(wiring, this.approvalsFor(context, wiring)), onReplyPosted };
+    const deps = {
+      ...this.taskDeps(task, wiring, this.approvalsFor(context, wiring)),
+      onReplyPosted,
+    };
     const { mcp } = state;
     if (state.kind !== "mcp" || !mcp) return runTask({ ...task, signal }, deps);
     return this.runMcp(
@@ -1260,13 +1355,39 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   /** A task's dependencies: the thread's wiring, its approvals (none for a test run) and this thread's sandbox. */
-  private taskDeps(wiring: ThreadWiring, approvals?: ApprovalRequester): TaskDependencies {
+  private taskDeps(
+    task: TaskInput,
+    wiring: ThreadWiring,
+    approvals?: ApprovalRequester,
+  ): TaskDependencies {
     const analysis = wiring.analysis?.(this.name);
     return {
       ...wiring.deps,
       ...(approvals ? { approvals } : {}),
       ...(analysis ? { analysis } : {}),
       media: { ...wiring.media, store: this.media },
+      // Only a member's own message opens a browser: a scheduled or outside run has nobody to
+      // approve an action or take over (ADR 0054).
+      ...(approvals && task.trigger && !task.schedule
+        ? this.browserBinding()
+          ? { browser: this.browser.forTask(this.browserContext(task, wiring)) }
+          : { browserUnavailable }
+        : {}),
+    };
+  }
+
+  private browserContext(
+    task: Pick<TaskInput, "id" | "ref" | "memberId" | "trigger">,
+    { chat, deps }: ThreadWiring,
+  ): BrowserTaskContext {
+    const { id, ref, memberId } = task;
+    return {
+      id,
+      ref,
+      memberId,
+      request: task.trigger?.text ?? "",
+      billing: deps.billing,
+      announce: () => chat.postBrowserOpened(ref, memberId, JSON.stringify({ thread: this.name })),
     };
   }
 
@@ -1274,7 +1395,7 @@ export class ThreadAgent extends Agent<Env> {
     return { request: (input) => this.requestApproval(context, wiring, input) };
   }
 
-  /** Stores the paused task, posts the approval message and arms its 24-hour expiry. */
+  /** Stores the paused task, posts the approval message and arms its expiry. */
   private async requestApproval(
     { task, orgId, scheduleId, modelOverride }: ApprovalContext,
     wiring: ThreadWiring,
@@ -1460,7 +1581,14 @@ export class ThreadAgent extends Agent<Env> {
         channelId: task.ref.channelId,
       },
       () => task.signal?.aborted === true,
-      () => this.dispatchTask(task, wiring, options),
+      async () => {
+        try {
+          return await this.dispatchTask(task, wiring, options);
+        } finally {
+          // Before the receipt, so it holds the browser's cost.
+          await this.endBrowser(task.id);
+        }
+      },
       permalink,
     );
     await this.sendReceipt(task, outcome, wiring);
@@ -1487,7 +1615,7 @@ export class ThreadAgent extends Agent<Env> {
     const routed = trigger ? { ...task, trigger } : task;
     const approvals = this.approvalsFor({ task: routed, orgId, scheduleId, modelOverride }, wiring);
     // A test run never waits: the calls it would wait on are refused.
-    const deps = this.taskDeps(wiring, task.schedule?.testRun ? undefined : approvals);
+    const deps = this.taskDeps(routed, wiring, task.schedule?.testRun ? undefined : approvals);
     if (mcp && (route || (!reference && task.prompt === undefined))) {
       const actor = route?.actor ?? { memberId: task.memberId, orgId };
       const selected =
