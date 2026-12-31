@@ -34,7 +34,7 @@ export function handoverDetails(
     const inputTokensEstimate = estimateScheduledInput(
       schedule.prompt,
       member,
-      schedule.webhook || ["github", "slack", "webhook"].includes(schedule.rule.kind),
+      schedule.webhook || ["github", "slack", "watch", "webhook"].includes(schedule.rule.kind),
     );
     const cost = quoteModelCost(model, {
       inputTokensEstimate,
@@ -67,8 +67,7 @@ export function handoverDetails(
       ? `Connections: ${connections.map(escapeSlack).join(", ")}.`
       : "No pinned connections.",
     estimate,
-    ...(schedule.rule.kind !== "github" &&
-    schedule.rule.kind !== "slack" &&
+    ...(!["github", "slack", "watch"].includes(schedule.rule.kind) &&
     parseGitHubReference(schedule.prompt)
       ? ["Coding runs also reserve sandbox time."]
       : []),

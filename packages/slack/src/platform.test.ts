@@ -472,6 +472,42 @@ it("posts a private answer as Markdown, and Carl's own messages in Slack's forma
   expect(requests[1]?.body.has("markdown_text")).toBe(false);
 });
 
+it("keeps the DM delivered when its thread acknowledgment fails", async () => {
+  const { platform, requests, logs } = setup({
+    "conversations.open": { ok: true, channel: { id: "D_member" } },
+    "chat.postMessage": (body) =>
+      body.get("channel") === "D_member"
+        ? { ok: true, ts: "20.000000" }
+        : { ok: false, error: "channel_not_found" },
+  });
+  await expect(
+    platform.postPrivateMessage(ref, recipient, "Private answer", "I sent you a direct message."),
+  ).resolves.toBeUndefined();
+  expect(requests.map(({ body }) => body.get("text"))).toEqual([
+    null,
+    "Private answer",
+    "I sent you a direct message.",
+  ]);
+  expect(logs).toContain(
+    '{"level":"warn","event":"slack.dm.ack_failed","fields":{"workspaceId":"T_team","slack_code":"channel_not_found"}}',
+  );
+});
+
+it("throws when the DM fails and skips its acknowledgment", async () => {
+  const { platform, requests, logs } = setup({
+    "conversations.open": { ok: true, channel: { id: "D_member" } },
+    "chat.postMessage": { ok: false, error: "channel_not_found" },
+  });
+  await expect(
+    platform.postPrivateMessage(ref, recipient, "Private answer", "I sent you a direct message."),
+  ).rejects.toThrow(UpstreamError);
+  expect(requests.map(({ method, body }) => [method, body.get("channel")])).toEqual([
+    ["conversations.open", null],
+    ["chat.postMessage", "D_member"],
+  ]);
+  expect(logs).not.toContainEqual(expect.stringContaining("slack.dm.ack_failed"));
+});
+
 it("splits a private answer longer than Slack's Markdown limit", async () => {
   const { platform, requests } = setup();
   const dm = { ...ref, channelId: "D_member" };

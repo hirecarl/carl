@@ -10,6 +10,8 @@ type ThreadWiring = Awaited<ReturnType<typeof wireThread>>;
 
 const rejectedResult =
   "The member rejected this call, so Carl didn't run it. Don't retry it; tell the member it wasn't done.";
+const closedByMember =
+  "The member closed the browser instead of handing it back. Don't open it again; answer with what you have.";
 const approvedMcpDeadlineMs = 60_000;
 const unconfirmedResult =
   "Carl doesn't know whether this call ran. Don't retry it; tell the member to check.";
@@ -24,6 +26,8 @@ export interface Decision {
 }
 
 export function rejectedDecision(call: PendingCall): Decision {
+  if (call.kind === "browser" && call.tool === "take_over_browser")
+    return { result: closedByMember, untrusted: false };
   const copies = call.kind === "mcp" ? (call.copies ?? []) : [];
   return {
     result: rejectedResult,
@@ -32,6 +36,7 @@ export function rejectedDecision(call: PendingCall): Decision {
   };
 }
 
+type BrowserCall = Extract<PendingCall, { kind: "browser" }>;
 type McpCall = Extract<PendingCall, { kind: "mcp" }>;
 interface McpRun {
   readonly row: ApprovalRow;
@@ -61,6 +66,7 @@ async function runMcpCall(
     tool: call.tool,
     args,
     approved: true,
+    ...(call.request && { request: call.request }),
     deadline: Date.now() + approvedMcpDeadlineMs,
   });
   logger.info("approval.call.finished", {
@@ -137,6 +143,7 @@ export async function runApprovedCall(
   state: SuspendedTask,
   wiring: ThreadWiring,
   results: ResultStore,
+  browser: (call: BrowserCall) => Promise<Decision>,
 ): Promise<Decision> {
   const { call } = row;
   const logger = agentLogger();
@@ -147,6 +154,7 @@ export async function runApprovedCall(
     const { result, untrusted } = await runMcpCall(call, call.args, run);
     return { result, untrusted };
   }
+  if (call.kind === "browser") return browser(call);
   if (!row.trigger) {
     return { result: "Carl didn't run it: the request has no conversation.", untrusted: false };
   }

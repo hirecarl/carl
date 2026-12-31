@@ -367,3 +367,72 @@ it("parses Slack message rules and leaves ordinary sentences alone", () => {
     );
   }
 });
+
+describe("interval and watch requests", () => {
+  it.each([
+    ["every 5 minutes check the alerts", 5, "check the alerts"],
+    ["every 30 mins: check", 30, "check"],
+    ["every 2 hours, post a summary", 120, "post a summary"],
+    ["every hour post a summary", 60, "post a summary"],
+    ["every 24 hours post", 1440, "post"],
+  ])("reads %s", (text, minutes, prompt) => {
+    expect(parse(text)).toEqual({ rule: { kind: "interval", minutes }, prompt });
+  });
+
+  it.each([
+    "every 4 minutes post",
+    "every 1 minute post",
+    "every minute post",
+    "every 25 hours post",
+  ])("refuses %s", (text) => {
+    expect(parse(text)).toHaveProperty("error", expect.stringContaining("every 5 minutes"));
+  });
+
+  it("takes a model and an end date", () => {
+    expect(
+      parseWithModels("every 10 minutes with claude-opus-5-5 until Jan 31: post"),
+    ).toMatchObject({ model: opus, prompt: "post", endAt: Date.parse("2027-02-01T00:00Z") });
+  });
+
+  const url = "https://example.com/changelog";
+  it.each([
+    [`watch ${url} and tell me what changed`, 60, "tell me what changed"],
+    [`watch <${url}> and tell me what changed`, 60, "tell me what changed"],
+    [`watch <${url}|example.com/changelog>`, 60, "Tell me what changed."],
+    [`Watch the page ${url} every 15 minutes and summarize it`, 15, "summarize it"],
+    [`watch ${url} and summarize it every 5 minutes.`, 5, "summarize it"],
+    [`every 2 hours watch ${url}: list new items`, 120, "list new items"],
+    [`watch this feed ${url}, then tell me`, 60, "tell me"],
+  ])("reads %s", (text, minutes, prompt) => {
+    expect(parse(text)).toEqual({ rule: { kind: "watch", url, minutes }, prompt });
+  });
+
+  it("unescapes the query Slack sends", () => {
+    expect(parse("watch <https://example.com/a?b=1&amp;c=2>")).toMatchObject({
+      rule: { url: "https://example.com/a?b=1&c=2" },
+    });
+  });
+
+  it.each([
+    "watch http://example.com/",
+    "watch https://127.0.0.1/",
+    "watch https://user:pw@example.com/",
+    "watch https://printer.local/status",
+  ])("refuses %s", (text) => {
+    expect(parse(text)).toHaveProperty("error", expect.stringContaining("public HTTPS"));
+  });
+
+  it("refuses a watch faster than every 5 minutes", () => {
+    expect(parse(`watch ${url} every 2 minutes`)).toHaveProperty(
+      "error",
+      expect.stringContaining("every 5 minutes"),
+    );
+  });
+
+  it.each(["watch out for the deploy", "can you watch https://example.com", "every so often"])(
+    "leaves %s as chat",
+    (text) => {
+      expect(parse(text)).toBeUndefined();
+    },
+  );
+});

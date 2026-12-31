@@ -42,6 +42,10 @@ export const ownAppConnect = connect.extend({
 });
 export const connectionCommand = z.discriminatedUnion("kind", [
   connect,
+  connect.extend({
+    kind: z.literal("connect-api"),
+    target: target.refine((value) => findMcpPreset(value) === undefined),
+  }),
   z.object({ kind: z.literal("connections") }),
   z.object({ kind: connectionAction, id: connectionId }),
   z.object({ kind: toolAccess, id: connectionId, tool: toolName }),
@@ -54,7 +58,7 @@ export const commandRequest = z.object({
   threadTs: z.string().min(1),
 });
 
-export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. To change tool access, use \`${commandUsage.toolAccess}\`. ${replyModelHelp}`;
+export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection, or \`${commandUsage.connectApi}\` for a REST API. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. To change tool access, use \`${commandUsage.toolAccess}\`. ${replyModelHelp}`;
 
 const reserved = new Set([
   ...mcpPresetWords,
@@ -100,10 +104,14 @@ export function parseMcpCommand(message: InboundMessage) {
   return connectionCommand.safeParse(parseArgs(kind, args)).data;
 }
 
-function parseArgs(kind: string | undefined, args: string[]) {
+function parseArgs(kind: string | undefined, args: string[]): object | undefined {
   const [arg, option, tool] = args;
   switch (kind) {
     case "connect": {
+      if (arg?.toLowerCase() === "api") {
+        const parsed: object | undefined = parseArgs(kind, args.slice(1));
+        return parsed && { ...parsed, kind: "connect-api" };
+      }
       const destination = arg?.replace(/^<([^|>]+)(?:\|[^>]*)?>$/, "$1");
       const visibility = args.at(-1)?.toLowerCase() === "private" && args.length > 1;
       const length = args.length - Number(visibility);

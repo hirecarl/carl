@@ -36,6 +36,12 @@ const form = z.discriminatedUnion("intent", [
     target: z.url({ protocol: /^https$/ }).max(2_048),
     private: z.literal("on").optional(),
   }),
+  z.object({
+    intent: z.literal("connect-api"),
+    target: z.url({ protocol: /^https$/ }).max(2_048),
+    name: z.string().trim().max(32),
+    private: z.literal("on").optional(),
+  }),
   z.object({ intent: z.enum(["reconnect", "enable", "disable"]), id: connectionId }),
   z.object({ intent: z.literal("disconnect"), id: connectionId, confirm: z.literal("yes") }),
   z.object({
@@ -188,6 +194,10 @@ function connectionChange(data: z.output<typeof form>): Action {
       private: data.private === "on",
       app: { clientId, clientSecret, scopes },
     };
+  }
+  if (data.intent === "connect-api") {
+    const { intent: kind, target, name } = data;
+    return { kind, target, private: data.private === "on", ...(name && { name }) };
   }
   if (data.intent === "connect")
     return { kind: data.intent, target: data.target, private: data.private === "on" };
