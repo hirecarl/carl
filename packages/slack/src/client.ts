@@ -25,6 +25,15 @@ const slackCode = z
   .max(100)
   .regex(/^[a-z0-9_]+$/);
 
+/** A Slack error response or rate limit confirms the call was rejected. */
+export function isSlackRejection(error: unknown): boolean {
+  const cause = error instanceof UpstreamError ? error.cause : error;
+  return (
+    cause instanceof SlackAPIError ||
+    (cause instanceof SlackAPIConnectionError && cause.status === 429)
+  );
+}
+
 export function slackErrorCode(error: unknown): string {
   const cause = error instanceof UpstreamError ? error.cause : error;
   if (cause instanceof SlackAPIError) {

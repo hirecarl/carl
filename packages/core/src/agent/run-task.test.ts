@@ -528,6 +528,51 @@ it("releases the reservation and fails the reply when the model fails", async ()
   expect(reply.fail).toHaveBeenCalledOnce();
 });
 
+it("posts one neutral notice when the failure reply fails and rethrows the task error", async () => {
+  const { deps, reply } = setup();
+  const error = new ProviderBusyError();
+  deps.billing.settle.mockRejectedValue(error);
+  reply.fail.mockRejectedValue(new UpstreamError("Slack delivery failed"));
+  deps.chat.setStatus.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("Status error"));
+  const onReplyPosted = vi.fn();
+
+  await expect(runTask(task, { ...deps, onReplyPosted })).rejects.toBe(error);
+  expect(reply.fail).toHaveBeenCalledExactlyOnceWith(error.message);
+  expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(
+    task.ref,
+    "I couldn't finish this request. If you asked me to change something, check what went through before you ask again.",
+  );
+  expect(onReplyPosted).toHaveBeenCalledOnce();
+});
+
+it("posts a notice without writing to the stream again when finishing fails", async () => {
+  const { deps, reply } = setup();
+  const error = new UpstreamError("Slack delivery failed");
+  reply.finish.mockRejectedValue(error);
+
+  await expect(runTask(task, deps)).rejects.toBe(error);
+  expect(reply.finish).toHaveBeenCalledExactlyOnceWith("done");
+  expect(reply.fail).not.toHaveBeenCalled();
+  expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(
+    task.ref,
+    expect.stringContaining("couldn't confirm that the answer was delivered"),
+  );
+  expect(deps.chat.setStatus).toHaveBeenLastCalledWith(task.ref, "");
+});
+
+it.each([
+  { prompt: "Post the summary" },
+  { prompt: "Post the summary", schedule: { notes: "", testRun: true, saveNotes: vi.fn() } },
+])("ends a scheduled reply with the failure when finishing fails (%o)", async (scheduled) => {
+  const { deps, reply } = setup();
+  const error = new UpstreamError("Slack delivery failed");
+  reply.finish.mockRejectedValue(error);
+
+  await expect(runTask({ ...task, ...scheduled }, deps)).rejects.toBe(error);
+  expect(reply.fail).toHaveBeenCalledExactlyOnceWith("Carl couldn't finish this reply.");
+  expect(deps.chat.postMessage).not.toHaveBeenCalled();
+});
+
 it("logs the provider status, not the response body, when the model call fails", async () => {
   const { deps, model } = setup();
   const lines: string[] = [];

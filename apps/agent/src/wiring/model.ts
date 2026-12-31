@@ -7,6 +7,7 @@ import type { ModelKeyProvider, ModelSpec, WorkspaceId } from "@carl/core";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { wrapLanguageModel } from "ai";
 import { anthropicStoppedUsage } from "./anthropic-stopped.js";
+import type { agentConfig } from "./config.js";
 import { openRouterStoppedUsage } from "./openrouter-stopped.js";
 import { openRouterUsageMiddleware } from "./openrouter-usage.js";
 
@@ -51,6 +52,16 @@ export function bedrockCredentials(env: {
   return env.AWS_BEARER_TOKEN_BEDROCK
     ? { region, apiKey: env.AWS_BEARER_TOKEN_BEDROCK }
     : undefined;
+}
+
+export function environmentModelKeys(config: ReturnType<typeof agentConfig>) {
+  return {
+    anthropic: config.ANTHROPIC_API_KEY,
+    bedrock: bedrockCredentials(config),
+    google: config.GOOGLE_GENERATIVE_AI_API_KEY,
+    openai: config.OPENAI_API_KEY,
+    openrouter: config.OPENROUTER_API_KEY,
+  };
 }
 
 class SdkModelKeyProvider implements ModelKeyProvider {

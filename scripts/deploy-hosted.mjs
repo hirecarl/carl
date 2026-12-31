@@ -61,6 +61,9 @@ if (app === "web" && overrides.agentService) {
     { binding: "CARL_AGENT", service: overrides.agentService, entrypoint: "ConnectionsApi" },
   ];
 }
+// Carl's cloud browser (ADR 0054) needs Cloudflare Browser Run on the account, so it is on only
+// when hosted.json asks for it.
+if (app === "agent" && overrides.browser) target.browser = { binding: "BROWSER" };
 if (app === "web" && process.env.GA4_MEASUREMENT_ID) {
   target.vars.GA4_MEASUREMENT_ID = process.env.GA4_MEASUREMENT_ID;
 }

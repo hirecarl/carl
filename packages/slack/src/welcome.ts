@@ -1,6 +1,6 @@
 import type { MemberId } from "@carl/core";
 import { SlackAPIClient } from "slack-web-api-client";
-import type { AnyMessageBlock } from "slack-web-api-client";
+import type { AnyMessageBlock, SectionBlock } from "slack-web-api-client";
 import { openDm, slackCall } from "./client.js";
 import { escapeSlack } from "./escape.js";
 import { channelLearningIntro } from "./knowledge-copy.js";
@@ -9,13 +9,17 @@ import { ONBOARDING_ACTIONS, connectButtons, learningChannelPicker } from "./onb
 interface WelcomeDm {
   readonly botToken: string;
   readonly installerUserId: MemberId;
-  readonly teamName: string;
-  readonly dashboardUrl: string;
+  readonly teamName?: string;
+  readonly dashboardUrl?: string;
+  /** Self-host only: admins can save model keys in App Home. */
+  readonly homeModelKeys?: boolean;
   readonly channelLearning?: boolean;
+  readonly connections?: boolean;
+  readonly coding?: boolean;
 }
 
-const usage =
-  "DM me a question, or tag @Carl in a thread to get a summary or draft a reply. Tag @Carl with a GitHub issue link to ask me to open a pull request.";
+const chatUsage = "DM me a question, or tag @Carl in a thread to get a summary or draft a reply.";
+const codingUsage = "Tag @Carl with a GitHub issue link to ask me to open a pull request.";
 const pickChannels =
   "*Pick the channels I should learn from.* I read only the public channels you choose here, plus any channel someone invites me to. I join quietly and never post there. You can change this later in my App Home.";
 const connectTool =
@@ -26,11 +30,25 @@ export function welcomeMessage({
   installerUserId,
   teamName,
   dashboardUrl,
+  homeModelKeys = false,
   channelLearning = true,
+  connections = true,
+  coding = true,
 }: Omit<WelcomeDm, "botToken">) {
-  const greeting = `Hi <@${installerUserId}>! Carl is set up in *${escapeSlack(teamName)}*.`;
-  const credits = `<${dashboardUrl}|Add credits in your dashboard> to get started.`;
-  const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text } }) as const;
+  const greeting = teamName
+    ? `Hi <@${installerUserId}>! Carl is set up in *${escapeSlack(teamName)}*.`
+    : `Hi <@${installerUserId}>! Carl is set up.`;
+  const usage = coding ? `${chatUsage} ${codingUsage}` : chatUsage;
+  const setup =
+    dashboardUrl === undefined
+      ? homeModelKeys
+        ? "You can change the model and its API key in my App Home."
+        : undefined
+      : `<${dashboardUrl}|Add credits in your dashboard> to get started.`;
+  const section = (text: string): SectionBlock => ({
+    type: "section",
+    text: { type: "mrkdwn", text },
+  });
   const blocks: AnyMessageBlock[] = [
     section(`${greeting}\n\n${usage}`),
     ...(channelLearning
@@ -40,29 +58,35 @@ export function welcomeMessage({
             accessory: learningChannelPicker(ONBOARDING_ACTIONS.channels),
           },
           {
-            type: "context" as const,
-            elements: [{ type: "mrkdwn" as const, text: channelLearningIntro() }],
-          },
+            type: "context",
+            elements: [{ type: "mrkdwn", text: channelLearningIntro() }],
+          } satisfies AnyMessageBlock,
         ]
       : []),
-    section(connectTool),
-    { type: "actions", elements: connectButtons() },
-    section(credits),
+    ...(connections
+      ? [
+          section(connectTool),
+          { type: "actions", elements: connectButtons() } satisfies AnyMessageBlock,
+        ]
+      : []),
+    ...(setup === undefined ? [] : [section(setup)]),
   ];
   const text = [
     greeting,
     usage,
     ...(channelLearning ? [pickChannels] : []),
-    connectTool,
-    credits,
+    ...(connections ? [connectTool] : []),
+    ...(setup === undefined ? [] : [setup]),
   ].join("\n\n");
   return { text, blocks };
 }
 
-export async function sendWelcomeDm({ botToken, ...welcome }: WelcomeDm) {
+/** `onPost` runs just before the message is sent: a failure before it means nothing was posted. */
+export async function sendWelcomeDm({ botToken, ...welcome }: WelcomeDm, onPost?: () => void) {
   const client = new SlackAPIClient(botToken, { retryHandlers: [] });
   const channelId = await openDm(client, welcome.installerUserId);
   const { text, blocks } = welcomeMessage(welcome);
+  onPost?.();
   await slackCall("chat.postMessage", () =>
     client.chat.postMessage({
       channel: channelId,

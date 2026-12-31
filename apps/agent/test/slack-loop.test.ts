@@ -404,9 +404,13 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   await waitOnExecutionContext(context);
 
   expect(send).not.toHaveBeenCalled();
-  // users.info decides whether the member sees admin settings.
-  expect(requests.map(({ method }) => method)).toEqual(["users.info", "views.publish"]);
-  const body = requests[1]?.body;
+  // App Home and the pending welcome check admin status independently.
+  expect(requests.map(({ method }) => method).sort()).toEqual([
+    "users.info",
+    "users.info",
+    "views.publish",
+  ]);
+  const body = requests.find(({ method }) => method === "views.publish")?.body;
   expect(body?.get("user_id")).toBe(member);
   const view = JSON.parse(body?.get("view") ?? "null") as { type: string; blocks: unknown[] };
   expect(view.type).toBe("home");
@@ -434,10 +438,12 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   };
   expect((await fetch(await signedRequest(messagesPayload))).status).toBe(200);
   await waitOnExecutionContext(context);
-  expect(requests.map(({ method }) => method)).toEqual([
+  expect(requests.map(({ method }) => method).sort()).toEqual([
+    "assistant.threads.setSuggestedPrompts",
+    "users.info",
+    "users.info",
     "users.info",
     "views.publish",
-    "assistant.threads.setSuggestedPrompts",
   ]);
 });
 

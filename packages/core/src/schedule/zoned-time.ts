@@ -31,7 +31,18 @@ const githubScheduleRule = z.object({
   label: z.string().trim().min(1).max(100).optional(),
 });
 
+/** The shortest and longest interval a schedule or watch can repeat at, in minutes. */
+export const minIntervalMinutes = 5;
+export const maxIntervalMinutes = 24 * 60;
+const intervalMinutes = z.int().min(minIntervalMinutes).max(maxIntervalMinutes);
+
 export const scheduleRule = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("interval"), minutes: intervalMinutes }),
+  z.object({
+    kind: z.literal("watch"),
+    url: z.url({ protocol: /^https$/ }).max(2_000),
+    minutes: intervalMinutes,
+  }),
   z.object({ kind: z.literal("once"), date: isoDate, time: wallTime }),
   z.object({
     kind: z.literal("weekly"),
@@ -154,6 +165,12 @@ export function nextFire(
 ): number | undefined {
   // Event schedules have no timer.
   if (rule.kind === "webhook" || rule.kind === "github" || rule.kind === "slack") return;
+  if (rule.kind === "interval" || rule.kind === "watch") {
+    // Whole multiples of the interval, so fire times stay on whole seconds in every time zone.
+    const step = rule.minutes * 60_000;
+    const instant = (Math.floor(after / step) + 1) * step;
+    return endAt === null || instant < endAt ? instant : undefined;
+  }
   const format = wallFormatter(tz);
   if (rule.kind === "once") {
     const instant = resolveWall(rule.date, rule.time, format);
@@ -175,7 +192,24 @@ const githubEvents = {
   pr_opened: "pull request opened",
 };
 
+/** Weekly, interval and watch schedules repeat until paused, deleted or past their end date. */
+export function isRepeating(rule: ScheduleRule) {
+  return rule.kind === "weekly" || rule.kind === "interval" || rule.kind === "watch";
+}
+
+export function describeInterval(minutes: number) {
+  if (minutes === 60) return "every hour";
+  return minutes % 60 === 0
+    ? `every ${String(minutes / 60)} hours`
+    : `every ${String(minutes)} minutes`;
+}
+
 export function describeSchedule(rule: ScheduleRule): string {
+  if (rule.kind === "interval") {
+    const every = describeInterval(rule.minutes);
+    return `E${every.slice(1)}`;
+  }
+  if (rule.kind === "watch") return `Watches ${rule.url} ${describeInterval(rule.minutes)}`;
   if (rule.kind === "once") return "One time";
   if (rule.kind === "webhook") return "On webhook";
   if (rule.kind === "slack") return `On Slack message "${rule.keyword}" in #${rule.channelId}`;

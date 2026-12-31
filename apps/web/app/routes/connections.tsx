@@ -203,6 +203,47 @@ function CustomServer({
   );
 }
 
+function CustomApi({ team }: { readonly team: string }) {
+  return (
+    <Panel
+      id="custom-api"
+      title="Add any REST API"
+      help="Enter the API's public HTTPS base URL, with its version if it has one. On the next page, add its key and, if you have one, its OpenAPI document. Carl asks a member to approve each request that can change data."
+    >
+      <form method="post" className="panel-body">
+        <input type="hidden" name="team" value={team} />
+        <div className="inline-form">
+          <input
+            aria-label="API base URL"
+            className="field"
+            name="target"
+            type="url"
+            required
+            placeholder="https://api.example.com/v1"
+            maxLength={2048}
+          />
+          <input
+            aria-label="Name (optional)"
+            className="field"
+            name="name"
+            placeholder="Name (optional)"
+            pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"
+            title="Letters, numbers and single hyphens"
+            maxLength={32}
+          />
+          <button className="btn" type="submit" name="intent" value="connect-api">
+            Connect
+          </button>
+        </div>
+        <label className="check">
+          <input type="checkbox" name="private" />
+          Only me
+        </label>
+      </form>
+    </Panel>
+  );
+}
+
 function Catalog({ data }: { readonly data: Data }) {
   const { presets, connections, notSetUp, role, team, query } = data;
   // Narrows the list as you type. Enter puts the search in the address, where it can be shared.
@@ -279,7 +320,10 @@ function Catalog({ data }: { readonly data: Data }) {
         </div>
       )}
       {role === "admin" && (
-        <CustomServer key={team} team={team} redirectUrl={data.ownAppRedirectUrl} />
+        <>
+          <CustomServer key={team} team={team} redirectUrl={data.ownAppRedirectUrl} />
+          <CustomApi team={team} />
+        </>
       )}
     </>
   );

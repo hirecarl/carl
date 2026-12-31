@@ -8,6 +8,7 @@ export {
   withWorkspaceInstructions,
 } from "./agent/workspace-instructions.js";
 export * from "./billing.js";
+export * from "./browser.js";
 export * from "./audit.js";
 
 export * from "./chat.js";
@@ -18,6 +19,7 @@ export * from "./ids.js";
 export * from "./inbound.js";
 
 export * from "./log.js";
+export * from "./media.js";
 export * from "./model.js";
 export * from "./money.js";
 export * from "./telemetry.js";
@@ -34,7 +36,9 @@ export {
   schedulePrompt,
 } from "./schedule/parse.js";
 export {
+  describeInterval,
   describeSchedule,
+  isRepeating,
   formatLocal,
   formatScheduleEnd,
   nextFire,
@@ -43,10 +47,22 @@ export {
   githubScheduleRepo,
   scheduleZone,
 } from "./schedule/zoned-time.js";
+export * from "./watch/content.js";
+export * from "./watch/fetch.js";
 export * from "./mcp/contracts.js";
 export * from "./mcp/outbound.js";
 export * from "./mcp/presets.js";
 export { compactInput, searchDescription, searchWords, toolSearchText } from "./mcp/tool-search.js";
+export { importOpenApi, openApiLimits } from "./rest/openapi.js";
+export {
+  argumentsNameChange,
+  genericRestTools,
+  requestLine,
+  restCredential,
+  restRequest,
+  restTarget,
+} from "./rest/request.js";
+export type { RestCredential, RestRequest, RestTarget, RestToolRow } from "./rest/request.js";
 export * from "./sealed-envelope.js";
 export * from "./agent/mcp-task.js";
 export { readPage, resultHandle, taskResultLimit } from "./agent/task-results.js";
@@ -57,6 +73,7 @@ export { runApprovedCarlCall } from "./agent/carl-tools.js";
 export {
   ToolGate,
   approvalArgumentChunks,
+  approvalWait,
   describePendingCall,
   pendingCall,
   suspendedTask,

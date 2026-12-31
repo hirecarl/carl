@@ -16,6 +16,7 @@
     "deploy": "pnpm -w run deploy",
     "cf-typegen": "wrangler types --include-runtime false --strict-vars false --env-file .dev.vars.example",
     "test": "node --env-file=test/wrangler.env ./node_modules/vitest/vitest.mjs run",
+    "test:browser": "CARL_LOCAL_BROWSER=1 node --env-file=test/wrangler.env ./node_modules/vitest/vitest.mjs run --project browser",
     "deploy:sandbox": "node scripts/deploy-sandbox.mjs"
   },
   "dependencies": {
