@@ -36,6 +36,7 @@ const identity = z.object({
   team_id: workspaceId,
   user_id: memberId,
   url: z.url({ protocol: /^https$/, hostname: /(^|\.)slack\.com$/ }),
+  team: z.string().trim().optional(),
 });
 const channelResponse = z.object({ channel: z.object({ id: z.string().min(1) }) });
 
