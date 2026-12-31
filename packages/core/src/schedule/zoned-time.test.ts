@@ -72,3 +72,25 @@ describe("nextFire", () => {
     expect(describeSchedule(rule)).toBe("On webhook");
   });
 });
+
+describe("interval and watch timers", () => {
+  const rule = { kind: "interval", minutes: 5 } as const;
+  const at = (time: string) => Date.parse(`2026-12-07T${time}Z`);
+
+  it("fires on whole multiples of the interval, strictly later", () => {
+    expect(nextFire(rule, "Asia/Kathmandu", at("12:01:30"))).toBe(at("12:05:00"));
+    expect(nextFire(rule, "Europe/London", at("12:05:00"))).toBe(at("12:10:00"));
+  });
+
+  it("stops at its end", () => {
+    expect(nextFire(rule, "UTC", at("12:00:00"), at("12:05:00"))).toBeUndefined();
+  });
+
+  it("describes itself", () => {
+    expect(describeSchedule(rule)).toBe("Every 5 minutes");
+    expect(describeSchedule({ kind: "interval", minutes: 60 })).toBe("Every hour");
+    expect(describeSchedule({ kind: "watch", url: "https://example.com/", minutes: 120 })).toBe(
+      "Watches https://example.com/ every 2 hours",
+    );
+  });
+});

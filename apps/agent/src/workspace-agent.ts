@@ -477,13 +477,16 @@ export class WorkspaceAgent extends Agent<Env> {
         const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
         return { role, choices, defaultModel };
       },
-      arm: async (payload) =>
+      arm: async (payload, repeating) =>
         (
-          await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
-            idempotent: true,
-            retry: { maxAttempts: 3 },
-          })
+          await this.schedule(
+            new Date(payload.occurrence),
+            repeating ? "fireCadence" : "fireSchedule",
+            payload,
+            { idempotent: true, retry: { maxAttempts: 3 } },
+          )
         ).id,
+      paused: () => carlPaused(this.env),
       cancel: (id) => this.cancelSchedule(id),
       enqueue: async (job) => {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
@@ -1112,6 +1115,11 @@ export class WorkspaceAgent extends Agent<Env> {
   fireSchedule(payload: ScheduleOccurrence, timer?: { id: string }) {
     const id = timer === undefined ? undefined : eventIdentifier.parse(timer.id);
     return this.schedulesFor().fire(scheduleOccurrence.parse(payload), id);
+  }
+
+  /** Timers of interval and watch schedules. See `ScheduleServices.arm`. */
+  fireCadence(payload: ScheduleOccurrence, timer?: { id: string }) {
+    return this.fireSchedule(payload, timer);
   }
 
   offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
