@@ -178,6 +178,8 @@ import {
 import { WorkspaceMemory, memoryScope } from "./workspace-memory.js";
 import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory.js";
 import { handoverDetails } from "./schedule-handover-card.js";
+import { updateWelcome } from "./self-host-welcome-state.js";
+import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
 import {
@@ -1693,6 +1695,12 @@ export class WorkspaceAgent extends Agent<Env> {
 
   isWorkspaceAdmin(workspace: WorkspaceId, member: MemberId) {
     return this.settingsFor(workspace).admins.isAdmin(memberId.parse(member));
+  }
+
+  selfHostWelcome(workspace: WorkspaceId, operation: WelcomeOperation) {
+    if (this.config.CARL_MODE !== "selfhost") return false;
+    this.settingsFor(workspace);
+    return updateWelcome(this.ctx.storage, operation);
   }
 
   /** Thread wiring only. The only path that returns stored model keys. */

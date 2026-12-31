@@ -9,6 +9,7 @@ import { routeInteraction } from "./interactivity/router.js";
 import { isCodingMessage, queueJob, threadAgentName, withinAckBudget } from "./job.js";
 import { mcpRoutes } from "./mcp/routes.js";
 import { scheduleWebhooks } from "./schedule-webhooks.js";
+import { welcomeSelfHost } from "./self-host-welcome.js";
 import { recordSetupEvent, setupEventWorkspace } from "./setup-events.js";
 import { setup } from "./setup.js";
 import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
@@ -60,6 +61,12 @@ ingress.post("/slack/events", recordSetupEvent, async (context) => {
     );
     return context.text("OK");
   };
+  if (
+    config.CARL_MODE === "selfhost" &&
+    (event.kind === "home_opened" || event.kind === "messages_opened")
+  ) {
+    context.executionCtx.waitUntil(welcomeSelfHost(context.env, config, logger, event));
+  }
   if (event.kind === "home_opened") {
     const home = { env: context.env, config, logger, mascotUrl: mascotUrl(context.req.url) };
     return later("slack.home.failed", event.workspaceId, () =>

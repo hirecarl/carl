@@ -64,6 +64,8 @@ pnpm run deploy
 
 Or use the deploy button under [Set up Carl](#set-up-carl).
 
+After setup, open Carl in Slack as a workspace admin or owner to get a welcome DM. If you set `CARL_ADMIN_USER_ID`, Carl sends the DM to that member when they open it.
+
 ## What Carl does
 
 Mention `@Carl` in a Slack thread to ask a question or catch up on the conversation. Carl replies in the same thread.
