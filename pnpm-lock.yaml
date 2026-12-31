@@ -478,6 +478,9 @@ importers:
       ai:
         specifier: 7.0.187
         version: 7.0.187(zod@4.6.7)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       zod:
         specifier: 4.6.7
         version: 4.6.7

@@ -214,6 +214,7 @@ export async function runMcpTask(
           ...(entry.preset && { preset: entry.preset }),
           tool,
           args,
+          ...(result.request && { request: result.request }),
         });
       }
       return result.message;

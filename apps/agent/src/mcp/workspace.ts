@@ -1,4 +1,6 @@
 import {
+  ValidationError,
+  argumentsNameChange,
   auditToolName,
   checkOutboundUrl,
   canAlwaysAllow,
@@ -6,6 +8,7 @@ import {
   connectionId,
   decideToolPolicy,
   findMcpPreset,
+  genericRestTools,
   isKnownRead,
   mcpActor,
   mcpInputSchema,
@@ -17,6 +20,9 @@ import {
   presetMention,
   presetNotSetUp,
   replyPrivately,
+  requestLine,
+  restRequest,
+  restTarget,
   scheduleConnectionLimit,
   searchDescription,
   selectConnections,
@@ -48,12 +54,14 @@ import type {
 import { z } from "zod";
 import type { RecordSetting } from "../workspace-audit.js";
 import {
+  apiForm,
   bearerForm,
   callbackRejected,
   connectLinkExpired,
   connectedPage,
   failedPage,
   notSetUpPage,
+  readApiForm,
   readBearerKey,
 } from "./browser.js";
 import { argumentProblem, refused } from "./client.js";
@@ -68,6 +76,7 @@ import {
 } from "./commands.js";
 import { linkTtlMs } from "./crypto.js";
 import type { McpCrypto } from "./crypto.js";
+import type { RestClient } from "./rest.js";
 import { mcpCallbackState, mcpSharedCallbackUrl, ownAppPurpose } from "./oauth.js";
 import { newConnectionId, toolAnnotations } from "./store.js";
 import type { McpConnection, McpStore, McpToolRow, ToolAccess } from "./store.js";
@@ -89,6 +98,7 @@ function personalTarget(target: string) {
 
 type Command = z.input<typeof commandRequest>;
 type ConnectAction = Extract<Command["action"], { kind: "connect" }>;
+type NewConnection = Pick<McpConnection, "name" | "preset" | "url" | "visibility" | "api">;
 type ConnectionOrigin = Pick<ThreadRef, "channelId" | "threadTs">;
 interface CommandReply {
   readonly text: string;
@@ -140,6 +150,8 @@ const missing = "I couldn't find that connection. Use `connections` to check the
 const askAdmin = "This connection needs authorization. Ask an admin to reconnect it.";
 const accessDenied = "MCP connections are available to full members of this Slack workspace.";
 const unavailable = "The MCP server is unavailable. Ask an admin to reconnect it.";
+const operationChanged =
+  "The operation changed since it was approved, so Carl didn't run it. Ask for it again.";
 const empty = "No tools are available for this connection.";
 const oauthWindowMs = 10 * 60 * 1_000;
 /** Tool lists change with vendor releases; one `tools/list` a day per connection is enough. */
@@ -273,6 +285,7 @@ interface Services {
   readonly store: McpStore;
   readonly crypto: McpCrypto;
   readonly client: WorkspaceMcpClient;
+  readonly rest: RestClient;
   readonly chat: ChatPlatform;
   readonly logger: Logger;
   readonly currentOrg: () => Promise<OrgId | undefined>;
@@ -317,6 +330,29 @@ interface PolicyRow {
 function policyCounts(tools: readonly PolicyRow[]) {
   const count = (policy: ToolPolicy) => tools.filter((tool) => tool.policy === policy).length;
   return `${String(count("auto"))} run automatically, ${String(count("ask"))} ask first`;
+}
+
+/** Whether a REST API's tools came from an OpenAPI document. */
+function isImported(tools: readonly Pick<McpToolRow, "annotations">[]) {
+  return tools.some(({ annotations }) => {
+    const target = restTarget(annotations);
+    return target !== undefined && !("generic" in target);
+  });
+}
+
+function apiSummary(row: McpConnection, tools: readonly (PolicyRow & McpToolRow)[], skipped = 0) {
+  const name = escapeSlack(row.name);
+  const operations = isImported(tools)
+    ? `Carl can call ${String(tools.length)} operations from its OpenAPI document` +
+      (skipped ? `, and left out ${String(skipped)} it can't use. ` : ". ")
+    : "Carl has no OpenAPI document for it, so it writes the requests itself. ";
+  const reads = row.api?.askReads
+    ? "Carl asks before every request."
+    : "Carl runs GET requests that only read, and asks before anything else.";
+  return (
+    `${name} is connected (${row.id}). Say "use ${name}" to use it. ${operations}${reads} ` +
+    `Tools: ${policyCounts(tools)}. Carl hasn't tested the credential yet.`
+  );
 }
 
 /** A short confirmation: what Carl can do now, not the server's whole tool list. */
@@ -658,6 +694,8 @@ export class WorkspaceMcp {
     if (action.kind === "connections") {
       return role === "ineligible" ? { text: accessDenied } : this.listConnections(actor, admin);
     }
+    if (action.kind === "connect-api")
+      return admin ? this.startApi(action, actor, ref) : { text: adminRequired };
     if (action.kind === "connect") {
       // Any full member connects a personal preset for themselves. Everything else is an admin's.
       if (admin || (role === "member" && personalTarget(action.target)))
@@ -729,6 +767,29 @@ export class WorkspaceMcp {
       : { text };
   }
 
+  private async startApi(
+    { target, name: alias, private: isPrivate }: Omit<ConnectAction, "kind">,
+    actor: McpActor,
+    ref: ConnectionOrigin,
+  ): Promise<CommandReply> {
+    let url: URL;
+    try {
+      url = checkOutboundUrl(target, { allowPrivate: this.services.allowPrivate });
+    } catch {
+      return { text: "Use the API's public HTTPS base URL, such as `https://api.example.com/v1`." };
+    }
+    if (url.search || url.hash)
+      return { text: "Use a base URL without a query or fragment. Enter API keys in the browser." };
+    const [first = ""] = url.hostname.replace(/^(?:api|rest|www)\./, "").split(".");
+    const name = customConnectionName(alias ?? first);
+    if (!name) return { text: "Choose a distinct name with `connect api <base URL> as <name>`." };
+    const visibility = isPrivate ? "private" : "workspace";
+    const api = { credential: null, askReads: false };
+    return this.inLane(name, () =>
+      this.saveConnection({ name, preset: null, url: url.href, visibility, api }, actor, ref),
+    );
+  }
+
   private async startConnection(
     { target, name: alias, private: isPrivate }: Omit<ConnectAction, "kind">,
     actor: McpActor,
@@ -770,6 +831,7 @@ export class WorkspaceMcp {
         this.belongs(row, actor.orgId) &&
         row.visibility === "workspace" &&
         row.url === url.href &&
+        !row.api &&
         (row.status === "failed" || row.status === "pending");
       const candidates = this.store.list().filter(matches);
       const retry = candidates.find((row) => row.name === name) ?? candidates[0];
@@ -789,6 +851,7 @@ export class WorkspaceMcp {
           preset: matching ?? null,
           url: definition?.url ?? url.href,
           visibility: isPrivate || definition?.private ? "private" : "workspace",
+          api: null,
         },
         actor,
         ref,
@@ -799,13 +862,13 @@ export class WorkspaceMcp {
 
   /** Runs in the connection name's lane, also used by `withConnection`. */
   private async saveConnection(
-    connection: Pick<McpConnection, "name" | "preset" | "url" | "visibility">,
+    connection: NewConnection,
     actor: McpActor,
     ref: ConnectionOrigin,
-    app: McpOwnApp | undefined,
+    app?: McpOwnApp,
   ): Promise<CommandReply> {
     if (!(await this.orgMatches(actor.orgId))) return { text: missing };
-    const { name, preset, url, visibility } = connection;
+    const { name, preset, url, visibility, api } = connection;
     // Within presets or custom connections, a private name is unique per owner and a workspace
     // name is unique across the workspace. Older custom names can overlap with a newer preset.
     const clashing = this.store
@@ -825,7 +888,7 @@ export class WorkspaceMcp {
       if (existing.visibility === "private" && !this.owns(existing, actor)) {
         return { text: "That connection name is already in use." };
       }
-      if (existing.url !== url) {
+      if (existing.url !== url || (existing.api === null) !== (api === null)) {
         return {
           text: `The name ${escapeSlack(name)} is already in use. Choose a different name with \`as <name>\`.`,
         };
@@ -855,7 +918,7 @@ export class WorkspaceMcp {
       workspace_id: this.services.workspace,
       org_id: actor.orgId ?? null,
       ...connection,
-      auth: preset ? mcpPresets[preset].auth : "oauth",
+      auth: api ? "none" : preset ? mcpPresets[preset].auth : "oauth",
       owner_member_id: actor.memberId,
       status: "pending",
       sdk_server_id: id,
@@ -917,8 +980,10 @@ export class WorkspaceMcp {
         if (row.status !== "disabled") return notice(`${escapeSlack(row.name)} is ${row.status}.`);
         try {
           if (
-            (row.auth !== "bearer" || this.store.credential(row.id, "bearer")) &&
-            (await this.services.client.connect(row)).state === "ready"
+            row.api
+              ? this.store.credential(row.id, "rest-api") !== undefined
+              : (row.auth !== "bearer" || this.store.credential(row.id, "bearer")) &&
+                (await this.services.client.connect(row)).state === "ready"
           ) {
             this.store.state(row, "active");
             this.auditConnection(row, actor.memberId, "enabled");
@@ -947,7 +1012,7 @@ export class WorkspaceMcp {
         const policy =
           action.kind === "ask" ? this.policy(row, tool, new Map()) : allowed ? "auto" : "off";
         const policyReason =
-          action.kind === "ask" && policy === "auto"
+          action.kind === "ask" && policy === "auto" && !row.api
             ? "now runs without asking, because it is a curated read tool"
             : undefined;
         this.services.audit(actor.orgId, actor.memberId, {
@@ -959,7 +1024,12 @@ export class WorkspaceMcp {
         });
         if (action.kind === "ask") {
           const result =
-            policyReason ?? (policy === "off" ? "is now off" : "now asks before running");
+            policyReason ??
+            (policy === "auto"
+              ? "now runs without asking, because it is a GET request"
+              : policy === "off"
+                ? "is now off"
+                : "now asks before running");
           return notice(`${slackToolName(tool.name)} ${result}.`);
         }
         return notice(`${allowed ? "Allowed" : "Denied"} ${slackToolName(tool.name)}.`);
@@ -1132,7 +1202,9 @@ export class WorkspaceMcp {
       if (this.toolsFor(row).every(({ policy }) => policy === "off")) return [];
       const summary = row.preset
         ? mcpPresets[row.preset].capabilities
-        : "a custom connection; most calls need a member's approval";
+        : row.api
+          ? `a REST API; ${row.api.askReads ? "every call needs" : "calls that change data need"} a member's approval`
+          : "a custom connection; most calls need a member's approval";
       const isPrivate = row.visibility === "private";
       return [
         {
@@ -1174,13 +1246,24 @@ export class WorkspaceMcp {
       rows = named;
     }
     const ids = rows.map(({ id }) => id);
-    for (const id of this.store.discoveredBefore(ids, Date.now() - toolListTtlMs))
+    // A REST API's tools come from the document given at setup, so only MCP servers go stale.
+    const servers = rows.filter(({ api }) => !api).map(({ id }) => id);
+    for (const id of this.store.discoveredBefore(servers, Date.now() - toolListTtlMs))
       this.stale.add(id);
     const connections = new Map(
       rows.map((row) => [row.id, { row, access: this.store.toolAccess(row.id) }]),
     );
     const candidates = this.store.search(ids, query, searchCandidates);
-    const matches = candidates
+    // The query names the API's data, which the generic request tools can't mention.
+    const generic = rows.flatMap((row) => {
+      const tools = row.api ? this.store.tools(row.id) : [];
+      if (isImported(tools)) return [];
+      const found = candidates.filter((tool) => tool.connection_id === row.id);
+      return tools
+        .filter(({ name }) => !found.some((tool) => tool.name === name))
+        .map((tool) => ({ ...tool, connection_id: row.id }));
+    });
+    const matches = [...candidates, ...generic]
       .flatMap((tool) => {
         const owner = connections.get(tool.connection_id);
         if (!owner) return [];
@@ -1234,7 +1317,7 @@ export class WorkspaceMcp {
     if (!row || code !== "active") return;
     const tool = this.store.tools(id).find(({ name: candidate }) => candidate === name);
     if (!tool) return;
-    const facts = this.policyTool(tool, this.store.toolAccess(id));
+    const facts = this.policyTool(row, tool, this.store.toolAccess(id), args);
     if (
       !argumentProblem(tool.input_schema, args) &&
       canAlwaysAllow(facts, { preset: pinnedPreset(row) }, args)
@@ -1283,12 +1366,23 @@ export class WorkspaceMcp {
 
   /** One cached tool's policy facts, from the admin's overrides. */
   private policyTool(
+    row: McpConnection,
     tool: Pick<McpToolRow, "name" | "input_schema" | "annotations">,
     access: ReadonlyMap<string, ToolAccess>,
+    args?: McpToolRequest["args"],
   ) {
+    const hints = toolHints(tool.annotations);
+    const target = row.api ? restTarget(tool.annotations) : undefined;
+    // Carl wrote this hint itself, so unlike a server's it can make a GET run without asking.
+    const restRead =
+      target !== undefined &&
+      hints.readOnlyHint &&
+      row.api?.askReads === false &&
+      !(args && argumentsNameChange(target, args));
     return {
       name: tool.name,
-      ...toolHints(tool.annotations),
+      ...hints,
+      ...(row.api && { restRead, readOnlyHint: restRead }),
       usableSchema: tool.input_schema !== "",
       access: access.get(tool.name) ?? null,
     };
@@ -1300,7 +1394,7 @@ export class WorkspaceMcp {
     access: ReadonlyMap<string, ToolAccess>,
   ) {
     return decideToolPolicy(
-      this.policyTool(tool, access),
+      this.policyTool(row, tool, access),
       { preset: row.preset },
       { readUntrusted: true },
     );
@@ -1324,7 +1418,7 @@ export class WorkspaceMcp {
   private checkTool(row: McpConnection, request: z.output<typeof mcpToolRequest>) {
     const tool = this.store.tools(row.id).find(({ name }) => name === request.tool);
     if (!tool) return refused("unknown_tool", "Carl refused a tool the server did not advertise.");
-    const facts = this.policyTool(tool, this.store.toolAccess(row.id));
+    const facts = this.policyTool(row, tool, this.store.toolAccess(row.id), request.args);
     const connection = { preset: facts.access === "always" ? pinnedPreset(row) : row.preset };
     const policy = decideToolPolicy(
       facts,
@@ -1349,8 +1443,45 @@ export class WorkspaceMcp {
     }
     const problem = argumentProblem(tool.input_schema, request.args);
     if (problem) return refused("invalid_arguments", problem);
+    let sends: string | undefined;
+    if (row.api) {
+      try {
+        sends = requestLine(this.apiRequest(row, tool, request.args));
+      } catch (error) {
+        return refused(
+          "invalid_arguments",
+          error instanceof ValidationError ? error.message : "Carl can't build that request.",
+        );
+      }
+      // The member approved a method and address; a new OpenAPI document may have changed them.
+      if (request.approved && request.request !== sends)
+        return refused("operation_changed", operationChanged);
+    }
     if (policy === "ask" && request.approved !== true)
-      return refused("approval_required", "Carl needs a member's approval to run this tool.");
+      return {
+        ...refused("approval_required", "Carl needs a member's approval to run this tool."),
+        ...(sends && { request: sends }),
+      };
+  }
+
+  private apiRequest(
+    row: McpConnection,
+    { annotations }: Pick<McpToolRow, "annotations">,
+    args: z.output<typeof mcpToolRequest>["args"],
+  ) {
+    const target = restTarget(annotations);
+    if (!row.api?.credential || !target) throw new ValidationError("This tool can't be used.");
+    return restRequest(row.url, target, args, row.api.credential);
+  }
+
+  /** `checkTool` has just allowed this request. */
+  private async callApi(row: McpConnection, request: z.output<typeof mcpToolRequest>) {
+    const tool = this.store.tools(row.id).find(({ name }) => name === request.tool);
+    if (!tool) return refused("unknown_tool", operationChanged);
+    const remaining = request.deadline === undefined ? Infinity : request.deadline - Date.now();
+    const built = this.apiRequest(row, tool, request.args);
+    const result = await this.services.rest.call(row, built, remaining);
+    return !result.ok && result.code === "needs_auth" ? this.expired(row) : result;
   }
 
   private async executeTool(request: z.output<typeof mcpToolRequest>) {
@@ -1367,6 +1498,7 @@ export class WorkspaceMcp {
     if (request.deadline !== undefined && Date.now() >= request.deadline) {
       return refused("timeout", "The MCP task ran out of time.");
     }
+    if (row.api) return this.callApi(row, request);
     try {
       const ready = await this.services.client.ready(row);
       if (ready.state !== "ready") {
@@ -1404,6 +1536,7 @@ export class WorkspaceMcp {
         !this.store.checkLink(row.id, claims.nonce, false)
       )
         return connectLinkExpired();
+      if (row.api) return this.apiLink(request, token, claims, row);
       const notSetUp = row.preset && presetNotSetUp(row.preset, this.services.oauthClients);
       if (notSetUp) return notSetUpPage(notSetUp);
       const form = row.preset ? mcpPresets[row.preset] : { name: row.name };
@@ -1461,6 +1594,55 @@ export class WorkspaceMcp {
       }
       return this.failed(row, reason);
     });
+  }
+
+  /** The setup form of a REST API. A problem shows the form again and keeps the link usable. */
+  private async apiLink(
+    request: Request,
+    token: string,
+    claims: {
+      readonly nonce: string;
+      readonly expires: number;
+      readonly requestedBy?: MemberId | undefined;
+    },
+    row: McpConnection,
+  ) {
+    const { store, services } = this;
+    const before = store.tools(row.id);
+    const form = {
+      name: row.name,
+      url: row.url,
+      imported: isImported(before),
+      chosen: { ...row.api?.credential, askReads: row.api?.askReads ?? false },
+    };
+    if (request.method === "GET") return apiForm(token, form);
+    const input = await readApiForm(request, token);
+    if ("problem" in input) return apiForm(token, { ...form, ...input });
+    const { credential, askReads } = input;
+    const document = await services.rest.importDocument(input);
+    if (document && !document.ok)
+      return apiForm(token, {
+        ...form,
+        chosen: { ...credential, askReads },
+        problem: `${document.error} Enter the key and the document again.`,
+      });
+    const sealed = await services.rest.seal(row, input.secret);
+    if (
+      claims.expires <= Date.now() ||
+      !(await this.orgMatches(row.org_id ?? undefined)) ||
+      !store.checkLink(row.id, claims.nonce, true)
+    )
+      return connectLinkExpired();
+    // The new credential may belong to another account, as for MCP servers (ADR 0045).
+    const reset = store.clearGrants(row.id);
+    store.saveApi(row, { credential, askReads }, sealed);
+    const saved = { ...row, api: { credential, askReads } };
+    this.auditReconnect(saved, claims.requestedBy, reset);
+    if (document ?? !before.length) {
+      const tools = document?.tools ?? genericRestTools(row.url);
+      await store.replaceTools(row.id, new Map(tools.map((tool) => [tool.name, tool])));
+    }
+    return this.connected(saved, { reset, skipped: document?.skipped });
   }
 
   callback(request: Request) {
@@ -1556,13 +1738,19 @@ export class WorkspaceMcp {
 
   private async connected(
     row: McpConnection,
-    { authorized = false, reset }: { authorized?: boolean; reset: readonly string[] },
+    {
+      authorized = false,
+      reset,
+      skipped,
+    }: { authorized?: boolean; reset: readonly string[]; skipped?: number | undefined },
   ) {
-    if (!authorized && !row.preset && !(await this.services.client.hasOAuthGrant(row)))
+    if (!authorized && !row.preset && !row.api && !(await this.services.client.hasOAuthGrant(row)))
       this.store.setAuth(row, "none");
     this.store.state(row, "active");
     const tools = this.toolsFor(row);
-    const summary = connectedSummary(row, tools) + resetNotice(tools, reset);
+    const summary =
+      (row.api ? apiSummary(row, tools, skipped) : connectedSummary(row, tools)) +
+      resetNotice(tools, reset);
     const ref = this.threadFor(row);
     try {
       // Form submissions have no thread, so the person who connected gets a DM.

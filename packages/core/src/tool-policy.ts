@@ -24,6 +24,8 @@ export interface PolicyTool {
   readonly destructiveHint: boolean;
   /** The server marks the tool read-only. Counts only together with an admin's `allow`. */
   readonly readOnlyHint?: boolean;
+  /** Carl classed this call as a read of a connected REST API (ADR 0050), never the API itself. */
+  readonly restRead?: boolean;
   /** Has a stored input schema within the size limit. */
   readonly usableSchema: boolean;
   /** Admin override from `connection <id> allow|deny <tool>`. */
@@ -35,9 +37,9 @@ export interface PolicyConnection {
 }
 
 /**
- * A tool on its preset's curated read list that is not destructive, not denied and has a usable
- * schema. The only connection tools a schedule's test run calls (ADR 0034); an admin's `allow`
- * doesn't count, because an allowed tool may write.
+ * A tool on its preset's curated read list, or a read of a REST API, that is not destructive, not
+ * denied and has a usable schema. The only connection tools a schedule's test run calls (ADR 0034);
+ * an admin's `allow` doesn't count, because an allowed tool may write.
  */
 export function isKnownRead(tool: PolicyTool, connection: PolicyConnection): boolean {
   return (
@@ -45,8 +47,8 @@ export function isKnownRead(tool: PolicyTool, connection: PolicyConnection): boo
     tool.access !== "always" &&
     tool.usableSchema &&
     !tool.destructiveHint &&
-    connection.preset !== null &&
-    mcpPresets[connection.preset].readOnly.has(tool.name)
+    (tool.restRead === true ||
+      (connection.preset !== null && mcpPresets[connection.preset].readOnly.has(tool.name)))
   );
 }
 
