@@ -37,6 +37,8 @@ export interface ScheduledRun {
   readonly payload?: string | undefined;
   readonly slackPayload?: boolean | undefined;
   readonly githubPayload?: boolean | undefined;
+  /** The payload is what a watched page or feed holds. */
+  readonly watchPayload?: boolean | undefined;
   /** A webhook-only schedule's run without a payload, such as its test run. */
   readonly noPayload?: boolean | undefined;
   /** The run after `confirm`: tools that change other systems are refused and notes aren't saved. */

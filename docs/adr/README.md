@@ -55,3 +55,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0048](0048-office-files-in-the-analysis-sandbox.md) | Make and edit Office files in the analysis sandbox | Proposed |
 | [0049](0049-closer-approvals.md) | Grouped email approvals, stale clicks, connection in the audit trail and spreadsheet previews | Proposed |
 | [0050](0050-rest-api-connections.md) | Connect any REST API | Proposed |
+| [0052](0052-short-intervals-and-watches.md) | Schedules every 5 minutes and watching pages and feeds | Proposed |
