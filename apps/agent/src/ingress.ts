@@ -9,6 +9,8 @@ import { routeInteraction } from "./interactivity/router.js";
 import { isCodingMessage, queueJob, threadAgentName, withinAckBudget } from "./job.js";
 import { mcpRoutes } from "./mcp/routes.js";
 import { scheduleWebhooks } from "./schedule-webhooks.js";
+import { welcomeSelfHost } from "./self-host-welcome.js";
+import { recordSetupEvent, setupEventWorkspace } from "./setup-events.js";
 import { setup } from "./setup.js";
 import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
 import { modeServices } from "./wiring/mode.js";
@@ -39,13 +41,14 @@ ingress.onError((error, context) => {
   return context.text("Carl is temporarily unavailable", 503);
 });
 
-ingress.post("/slack/events", async (context) => {
+ingress.post("/slack/events", recordSetupEvent, async (context) => {
   const startedAt = Date.now();
   const config = agentConfig(context.env);
   const rawBody = await readSignedBody(context.req.raw, config.SLACK_SIGNING_SECRET);
   const payload: unknown = JSON.parse(rawBody);
   const event = parseSlackEvent(payload);
   if (event.kind === "challenge") return context.text(event.challenge);
+  if (config.CARL_MODE === "selfhost") context.set("setupEvent", setupEventWorkspace(payload));
 
   const logger = agentLogger(config.LOG_LEVEL);
   const slack = () => slackPlatform(context.env, config, logger);
@@ -58,6 +61,12 @@ ingress.post("/slack/events", async (context) => {
     );
     return context.text("OK");
   };
+  if (
+    config.CARL_MODE === "selfhost" &&
+    (event.kind === "home_opened" || event.kind === "messages_opened")
+  ) {
+    context.executionCtx.waitUntil(welcomeSelfHost(context.env, config, logger, event));
+  }
   if (event.kind === "home_opened") {
     const home = { env: context.env, config, logger, mascotUrl: mascotUrl(context.req.url) };
     return later("slack.home.failed", event.workspaceId, () =>

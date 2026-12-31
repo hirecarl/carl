@@ -38,11 +38,19 @@ export class Attachments {
     return this.pending;
   }
 
+  /** Why Carl can't attach another file, when it can't. */
+  full(): string | undefined {
+    if (this.pending.length >= attachmentLimits.files)
+      return `Carl can attach up to ${String(attachmentLimits.files)} files per reply.`;
+    if (this.bytes >= attachmentLimits.totalBytes)
+      return "Carl can attach up to 4 MiB of files per reply.";
+  }
+
   /** Adds the file, or returns why Carl can't attach it. */
   add(file: ChatFile): string | undefined {
     const size = file.bytes.byteLength;
-    if (this.pending.length >= attachmentLimits.files)
-      return `Carl can attach up to ${String(attachmentLimits.files)} files per reply.`;
+    const full = this.full();
+    if (full) return full;
     if (!size) return `${file.filename} is empty.`;
     if (size > attachmentLimits.fileBytes) return `${file.filename} is larger than 4 MiB.`;
     if (this.bytes + size > attachmentLimits.totalBytes)

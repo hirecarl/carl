@@ -1,9 +1,15 @@
-import { ValidationError, approvalArgumentChunks, describePendingCall } from "@carl/core";
+import {
+  ValidationError,
+  approvalArgumentChunks,
+  approvalWait,
+  describePendingCall,
+} from "@carl/core";
 import type { MemberId, PendingCall } from "@carl/core";
-import type { AnyMessageBlock } from "slack-web-api-client";
+import type { AnyMessageBlock, Button } from "slack-web-api-client";
 import { readableArguments, readableName } from "./approval-details.js";
 import { emailGroupBlocks } from "./approval-group.js";
 import { approvalPreview } from "./approval-preview.js";
+import { BROWSER_ACTIONS } from "./browser-blocks.js";
 import { escapeSlack } from "./escape.js";
 
 /** Approval buttons' action ids share this prefix, the interactivity route's key. */
@@ -90,6 +96,34 @@ function cardBlocks(card: ApprovalCard): AnyMessageBlock[] {
   ];
 }
 
+const isTakeOver = ({ kind, tool }: PendingCall) =>
+  kind === "browser" && tool === "take_over_browser";
+
+/** Carl hands the browser to the member, and waits for "Hand back". */
+function takeOverMessage(
+  card: ApprovalCard,
+  button: (text: string, id: string, style?: "primary" | "danger") => Button,
+) {
+  const { site, args } = { site: "", ...card.call };
+  const reason = typeof args.reason === "string" ? args.reason : "";
+  const title = `<@${card.requester}>, the browser on *${escape(site)}* needs you`;
+  const blocks: AnyMessageBlock[] = [
+    section([title, ...(reason ? [`> ${escape(reason)}`] : [])].join("\n")),
+    context(
+      `Open the browser, do that part, then hand it back. Carl can't see the page until you do. Submit any form you fill in: what you typed is cleared when you hand back. What Carl reads afterwards can appear in this conversation. This expires in ${approvalWait(card.call).text}.`,
+    ),
+    {
+      type: "actions",
+      elements: [
+        button("Open the browser", BROWSER_ACTIONS.control, "primary"),
+        button("Hand back to Carl", APPROVAL_ACTIONS.approve),
+        button("Close the browser", APPROVAL_ACTIONS.reject, "danger"),
+      ],
+    },
+  ];
+  return { text: title, blocks };
+}
+
 /**
  * An approval request with Approve and Reject buttons. Each button carries the same value.
  * source: https://docs.slack.dev/reference/block-kit/block-elements/button-element
@@ -97,16 +131,18 @@ function cardBlocks(card: ApprovalCard): AnyMessageBlock[] {
 export function approvalMessage(card: ApprovalCard) {
   if (new TextEncoder().encode(card.value).byteLength > 2_000)
     throw new ValidationError("The approval button value is too long.");
-  const button = (text: string, action_id: string, style: "primary" | "danger") => ({
+  const button = (text: string, action_id: string, style?: "primary" | "danger") => ({
     type: "button" as const,
     text: { type: "plain_text" as const, text },
     action_id,
     value: card.value,
-    style,
+    ...(style && { style }),
   });
+  if (isTakeOver(card.call)) return takeOverMessage(card, button);
+  const { text: wait } = approvalWait(card.call);
   const blocks: AnyMessageBlock[] = [
     ...cardBlocks(card),
-    context("Carl does exactly this if you approve. This request expires in 24 hours."),
+    context(`Carl does exactly this if you approve. This request expires in ${wait}.`),
     {
       type: "actions",
       elements: [
@@ -139,6 +175,13 @@ export function approvalMessage(card: ApprovalCard) {
 
 /** The request after a decision: the same summary, no buttons, and who decided. */
 export function decidedMessage(card: ApprovalCard, decision: ApprovalDecision) {
+  if (isTakeOver(card.call)) {
+    const text =
+      decision.kind === "expired"
+        ? "The browser is closed: nobody handed it back."
+        : `${decision.kind === "approved" ? "Browser handed back" : "Browser closed"} by <@${decision.by}>.`;
+    return { text, blocks: [section(text)] };
+  }
   const outcome =
     decision.kind === "expired"
       ? "Expired: not run"

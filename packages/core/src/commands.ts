@@ -13,12 +13,15 @@ const connectionActions = connectionAction.options.join("|");
 
 export const commandUsage = {
   connect: "connect <preset|URL> [as <name>] [private]",
+  connectApi: "connect api <base URL> [as <name>] [private]",
   connections: "connections",
   manageConnection: `${connectionActions} <id>`,
   toolAccess: `connection <id> ${toolAccess.options.join("|")} <tool>`,
   reminder: "remind me tomorrow at 9am to send the invoice",
   recurring: "every Monday at 9 post a summary",
   recurringWithEnd: "every weekday at 9am until Jan 31, post a summary",
+  interval: "every 5 minutes check the open alerts",
+  watch: "watch https://example.com/changelog every 15 minutes and tell me what changed",
   webhook: "on webhook summarize the Linear issue in the payload",
   githubSchedule: "on github issue opened in owner/repo label bug: summarize the issue",
   schedules: "schedules",

@@ -14,6 +14,8 @@ import { MAX_HOME_FACTS, modelOptionValue } from "@carl/slack";
 import type { HomeState, KeyProvider, ModelOption } from "@carl/slack";
 import { z } from "zod";
 import type { McpCrypto } from "./mcp/crypto.js";
+import { checkModelKey } from "./model-key-check.js";
+import type { KeyCheck } from "./model-key-check.js";
 import { modelChoices, ownKeyDefault, sameModel } from "./model-choices.js";
 import { errorCode } from "./wiring/config.js";
 import type { RecordSetting } from "./workspace-audit.js";
@@ -184,6 +186,33 @@ export class WorkspaceHome {
     return keyProvider.options.some((provider) => this.stored(provider));
   }
 
+  private async openStoredKey(provider: KeyProvider) {
+    const { crypto, settings, workspace, logger } = this.services;
+    const sealed = settings.sealedKey(provider);
+    if (!crypto || sealed === undefined) return;
+    try {
+      return await crypto.open(workspace, provider, purpose(provider), sealed);
+    } catch (error) {
+      logger.warn("model_key.open_failed", { provider, code: errorCode(error) });
+    }
+  }
+
+  /**
+   * Self-host setup page only: the provider of the model Carl uses, which an admin may have changed
+   * in App Home, and whether its saved key works. The saved key stays here.
+   */
+  async checkStoredModelKey(
+    configured: ModelProvider,
+  ): Promise<{ provider: ModelProvider; check?: KeyCheck } | undefined> {
+    if (this.services.hosted) return;
+    const { current, source } = this.model(false);
+    const provider = source === "workspace" ? current.provider : configured;
+    const saved = keyProvider.safeParse(provider);
+    const key = saved.success ? await this.openStoredKey(saved.data) : undefined;
+    if (!saved.success || !key) return { provider };
+    return { provider, check: await checkModelKey(saved.data, key) };
+  }
+
   /**
    * For thread wiring only: the model to use, saved keys decrypted, whether the workspace is on
    * its own key, and the workspace instructions. Keys are decrypted only for self-host and for a
@@ -196,17 +225,12 @@ export class WorkspaceHome {
     choices: readonly ModelSpec[];
     instructions: string | undefined;
   }> {
-    const { crypto, settings, workspace, logger, hosted } = this.services;
+    const { settings, hosted } = this.services;
     const ownKey = hosted && (await this.isOwnKey(await this.services.currentOrg()));
     const keys: ModelKeys = {};
     for (const provider of hosted && !ownKey ? [] : providers) {
-      const sealed = settings.sealedKey(provider);
-      if (!crypto || sealed === undefined || !this.stored(provider)) continue;
-      try {
-        keys[provider] = await crypto.open(workspace, provider, purpose(provider), sealed);
-      } catch (error) {
-        logger.warn("model_key.open_failed", { provider, code: errorCode(error) });
-      }
+      const key = await this.openStoredKey(provider);
+      if (key !== undefined) keys[provider] = key;
     }
     const { current, source } = this.model(ownKey);
     const model = source === "environment" ? undefined : current;

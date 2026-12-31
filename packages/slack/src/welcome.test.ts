@@ -40,7 +40,26 @@ it("opens the installer's DM and posts a welcome as a top-level message", async 
 });
 
 it("offers a public channel picker, buttons for the first 24 presets and a skip", () => {
-  const { blocks } = welcomeMessage(welcome);
+  const { text, blocks } = welcomeMessage(welcome);
+  expect(text).toMatchInlineSnapshot(`
+    "Hi <@UINSTALLER>! Carl is set up in *Design &amp; &lt;Friends&gt;*.
+
+    DM me a question, or tag @Carl in a thread to get a summary or draft a reply. Tag @Carl with a GitHub issue link to ask me to open a pull request.
+
+    *Pick the channels I should learn from.* I read only the public channels you choose here, plus any channel someone invites me to. I join quietly and never post there. You can change this later in my App Home.
+
+    *Connect a tool* so I can use it for your team. I'll send you a link to finish in the browser.
+
+    <https://example.test/app|Add credits in your dashboard> to get started."
+  `);
+  expect(blocks.map(({ type }) => type)).toEqual([
+    "section",
+    "section",
+    "context",
+    "section",
+    "actions",
+    "section",
+  ]);
   const json = JSON.stringify(blocks);
   expect(json).toContain('"action_id":"onboarding:channels"');
   expect(json).toContain('"include":["public"]');

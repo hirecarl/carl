@@ -1,6 +1,6 @@
 import { UpstreamError, withAbort, workspaceId } from "@carl/core";
 import type { MemberId, WorkspaceId } from "@carl/core";
-import { SlackAPIClient, SlackAPIError } from "slack-web-api-client";
+import { SlackAPIClient, SlackAPIConnectionError, SlackAPIError } from "slack-web-api-client";
 import { z } from "zod";
 
 export interface TokenProvider {
@@ -24,6 +24,15 @@ const slackCode = z
   .string()
   .max(100)
   .regex(/^[a-z0-9_]+$/);
+
+/** A Slack error response or rate limit confirms the call was rejected. */
+export function isSlackRejection(error: unknown): boolean {
+  const cause = error instanceof UpstreamError ? error.cause : error;
+  return (
+    cause instanceof SlackAPIError ||
+    (cause instanceof SlackAPIConnectionError && cause.status === 429)
+  );
+}
 
 export function slackErrorCode(error: unknown): string {
   const cause = error instanceof UpstreamError ? error.cause : error;

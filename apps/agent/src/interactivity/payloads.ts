@@ -74,3 +74,8 @@ export function readField<Output>(schema: z.ZodType<Output>, value: unknown): Ou
   if (!parsed.success) throw new ValidationError("Invalid Slack interaction field");
   return parsed.data;
 }
+
+/** A button's value that holds JSON. */
+export const buttonJson = z.string().transform((text): unknown => JSON.parse(text));
+/** The name of the thread agent a button belongs to. */
+export const threadName = z.string().min(1).max(512);

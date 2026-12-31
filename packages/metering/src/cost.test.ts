@@ -3,7 +3,7 @@ import type { ModelSpec, PriceQuote } from "@carl/core";
 import { expect, it } from "vitest";
 import { actualModelCost, applyFee, maxModelCost, sandboxMaxCost } from "./cost.js";
 import { DEFAULT_MODEL_ID, PRICED_MODELS, modelPrice, quoteModelCost } from "./prices.js";
-import { quoteSandboxCost } from "./prices.js";
+import { quoteBrowserCost, quoteSandboxCost } from "./prices.js";
 
 const sonnet = { provider: "anthropic", id: DEFAULT_MODEL_ID } as const;
 const haiku = { ...sonnet, id: "claude-haiku-5-5" };
@@ -176,4 +176,10 @@ it("quotes the standard-1 pilot reservation and rounds elapsed usage up to micro
   expect(quoteSandboxCost(720)).toBe(14_804);
   expect(quoteSandboxCost(1)).toBe(21);
   expect(quoteSandboxCost(0)).toBe(0);
+});
+
+it("quotes cloud browser time at nine cents an hour, by started second", () => {
+  expect(quoteBrowserCost(3_600)).toBe(90_000);
+  expect(quoteBrowserCost(0.2)).toBe(25);
+  expect(quoteBrowserCost(0)).toBe(0);
 });
