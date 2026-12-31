@@ -9,10 +9,11 @@ import { StoppedSpend, tokenCount } from "./stopped-spend.js";
 import { estimateInput, upstreamFields } from "./task-helpers.js";
 import { withWorkspaceInstructions } from "./workspace-instructions.js";
 
-interface ToolLoopOptions<Result> {
+export interface ToolLoopOptions<Result> {
   readonly instructions: string;
   readonly tools: ToolSet;
   readonly toolEstimate: string;
+  /** Read before every step, like the tools: opening a browser moves both limits. */
   readonly maxSteps: number;
   readonly deadline: number;
   readonly signal: AbortSignal;
@@ -38,7 +39,7 @@ export async function runToolLoop<Result>(
   messages: ModelMessage[],
   options: ToolLoopOptions<Result>,
 ): Promise<Result | undefined> {
-  const { deadline, signal } = options;
+  const { signal } = options;
   const { billing, models, quote, clock, logger } = deps;
   const { maxOutputTokens, memberId, ref, id, signal: stop } = task;
   let retriesLeft = options.providerRetries;
@@ -47,7 +48,11 @@ export async function runToolLoop<Result>(
   const sessionId = await threadSessionId(ref);
   const progress = options.progress ?? { stepsUsed: 0 };
   const instructions = withWorkspaceInstructions(options.instructions, deps.workspaceInstructions);
-  for (let step = progress.stepsUsed; step < options.maxSteps && clock() < deadline; step++) {
+  for (
+    let step = progress.stepsUsed;
+    step < options.maxSteps && clock() < options.deadline;
+    step++
+  ) {
     signal.throwIfAborted();
     if (busyWait) {
       // After the failed step's hold was released, so a waiting task holds no credits.
@@ -129,7 +134,7 @@ export async function runToolLoop<Result>(
       // doesn't use up a step, and a call that produced nothing is released, not charged.
       if (!signal.aborted && !invocation.hasOutput && isProviderBusy(error)) {
         busyFailure = true;
-        const wait = busy.next(error, deadline - clock());
+        const wait = busy.next(error, options.deadline - clock());
         logger.warn(`${options.logPrefix}.model.busy`, {
           taskId: id,
           waitMs: wait ?? null,

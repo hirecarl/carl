@@ -78,6 +78,8 @@ With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on
 
 Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
 
+With the [cloud browser](apps/agent/README.md#let-carl-use-websites) enabled, Carl can use a website that has no connection. He asks before he submits anything, and you can watch, take over to sign in, and hand it back.
+
 ## Try it
 
 These are the five [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.

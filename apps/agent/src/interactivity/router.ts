@@ -1,4 +1,5 @@
 import { approvalRoute } from "./approval.js";
+import { browserRoute } from "./browser.js";
 import { handoverRoute } from "./handover.js";
 import { homeRoute } from "./home.js";
 import { onboardingRoute } from "./onboarding.js";
@@ -12,6 +13,7 @@ const routes: readonly InteractionRoute[] = [
   approvalRoute,
   onboardingRoute,
   handoverRoute,
+  browserRoute,
 ];
 
 export function routeInteraction(payload: unknown, context: InteractionContext): Promise<Response> {
