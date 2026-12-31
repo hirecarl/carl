@@ -14,21 +14,10 @@ import { ToolGate, requestApproval, resumedMessages } from "./approval.js";
 import { taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
-import { carlTools, carlToolsEstimate } from "./carl-tools.js";
-import {
-  Attachments,
-  csvInstruction,
-  deliverFiles,
-  fileToolEstimate,
-  fileTools,
-} from "./file-tools.js";
-import {
-  scheduleNotesLimit,
-  scheduleTools,
-  scheduleToolsEstimate,
-  scheduleWebhookBodyLimit,
-  startedOutside,
-} from "./schedule-tools.js";
+import { carlTools } from "./carl-tools.js";
+import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
+import { scheduleNotesLimit, scheduleWebhookBodyLimit, startedOutside } from "./schedule-tools.js";
+import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
 import type { ScheduledRun, TaskDependencies, TaskInput, TaskOutcome } from "./task.js";
@@ -264,29 +253,22 @@ async function runChatTask(
       taskSkills(task, deps),
     ]);
     messages.push(...skills.messages, ...(await media.messages()));
-    const tools = {
-      ...(commands ? carlTools(commands, gate) : {}),
-      ...skills.tools,
-      ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
-      ...fileTools(attachments),
-      ...analysis.tools,
-      ...media.tools,
-    };
-    const toolEstimates = [
-      commands ? carlToolsEstimate : "",
-      skills.estimate,
-      task.schedule ? scheduleToolsEstimate : "",
-      fileToolEstimate,
-      analysis.estimate,
-      media.estimate,
-    ];
+    const { tools, estimates } = sharedTools({
+      commands: commands && carlTools(commands, gate),
+      schedule: task.schedule,
+      outside,
+      attachments,
+      skills,
+      analysis,
+      media,
+    });
     stop?.throwIfAborted();
     const startedAt = clock();
     finalStepText = await runToolLoop(
       task,
       deps,
       messages,
-      browser.loop(tools, toolEstimates, {
+      browser.loop(tools, estimates, {
         instructions: [
           instructions,
           csvInstruction,

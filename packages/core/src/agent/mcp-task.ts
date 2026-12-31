@@ -20,14 +20,8 @@ import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
-import { carlTools, carlToolsEstimate } from "./carl-tools.js";
-import {
-  Attachments,
-  csvInstruction,
-  deliverFiles,
-  fileToolEstimate,
-  fileTools,
-} from "./file-tools.js";
+import { carlTools } from "./carl-tools.js";
+import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
   connectionToolsEstimate,
@@ -35,8 +29,9 @@ import {
   searchResultText,
 } from "./connection-tools.js";
 import { startingMessages, stoppedMessage } from "./run-task.js";
-import { scheduleTools, scheduleToolsEstimate, startedOutside } from "./schedule-tools.js";
+import { startedOutside } from "./schedule-tools.js";
 import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
+import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
@@ -282,28 +277,24 @@ export async function runMcpTask(
   });
 
   const skills = await taskSkills(task, deps);
+  const shared = sharedTools({
+    commands:
+      task.commands &&
+      carlTools(task.commands, gate, () => {
+        grantUntrusted = true;
+      }),
+    schedule: task.schedule,
+    outside,
+    attachments,
+    skills,
+    analysis,
+    media,
+  });
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
-    ...(task.commands
-      ? carlTools(task.commands, gate, () => {
-          grantUntrusted = true;
-        })
-      : {}),
-    ...skills.tools,
-    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
-    ...fileTools(attachments),
-    ...analysis.tools,
-    ...media.tools,
+    ...shared.tools,
   };
-  const toolEstimates = [
-    connectionToolsEstimate(Boolean(results)),
-    task.commands ? carlToolsEstimate : "",
-    skills.estimate,
-    task.schedule ? scheduleToolsEstimate : "",
-    fileToolEstimate,
-    analysis.estimate,
-    media.estimate,
-  ];
+  const toolEstimates = [connectionToolsEstimate(Boolean(results)), ...shared.estimates];
 
   let answer: string | undefined;
   let finalText: string | undefined;
