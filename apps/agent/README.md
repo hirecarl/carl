@@ -239,6 +239,8 @@ To stop a recurring task on a date, use `every weekday at 9am until Jan 31, post
 
 Use `@carl schedules` to see schedules you created and schedules that post to the current channel. Workspace admins and owners can see all schedules. The creator or a workspace admin or owner can use `@carl schedule run|pause|resume|delete <id>`. Charges count toward the creator's limits. If Carl pauses a schedule for a spending limit, address the limit before resuming. Mention `@carl` when starting a follow-up under a scheduled post in a new thread.
 
+If a schedule has no followers and nobody replies or reacts, Carl DMs the creator after 14 successful timer runs that are each at least a day old. The schedule keeps running.
+
 Use `@carl schedule follow <id>` to get each final result by DM after it posts to the destination channel. A schedule can have up to 20 followers. You need to be a full workspace member with access to the channel. Schedules that post to DMs or use private connections can't be followed. Carl's current Slack permissions can't verify private channel access.
 
 DM Carl `schedules` to see which IDs you follow. Use `schedule unfollow <id>` to stop the DMs. Carl checks access before each delivery and removes followers whose access it can't confirm. The schedule owner still pays for runs, and following gives you no permission to manage the schedule.

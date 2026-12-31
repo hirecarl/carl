@@ -12,6 +12,43 @@ const viewedHistoryLimit = 30;
 const viewedHistoryBytes = 12_000;
 const encoder = new TextEncoder();
 export const messageTimestamp = z.object({ ts: z.string().min(1) });
+const threadSignalPage = z.object({
+  messages: z.array(
+    z.object({
+      ...messageTimestamp.shape,
+      user: z.string().optional(),
+      bot_id: z.string().optional(),
+      app_id: z.string().optional(),
+      subtype: z.string().optional(),
+      reply_count: z.int().nonnegative().optional(),
+      reactions: z
+        .array(z.object({ count: z.int().nonnegative(), users: z.array(z.string()) }))
+        .optional(),
+    }),
+  ),
+  has_more: z.boolean().optional(),
+  response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
+});
+
+/** Just one page. The caller owns the lookup budget and pagination. */
+export function fetchThreadSignals(
+  client: SlackAPIClient,
+  ref: ThreadRef,
+  oldest: string | undefined,
+  inclusive: boolean,
+) {
+  return slackCall(
+    "conversations.replies",
+    () =>
+      client.conversations.replies({
+        channel: ref.channelId,
+        ts: ref.threadTs,
+        limit: 15,
+        ...(oldest && { oldest, inclusive }),
+      }),
+    threadSignalPage,
+  );
+}
 
 const slackMessage = z.object({
   ...messageTimestamp.shape,
@@ -252,9 +289,10 @@ export async function postMarkdown(
   client: SlackAPIClient,
   ref: { channelId: string; threadTs?: string },
   markdown: string,
+  onPost?: (ts: string) => void,
 ) {
   for (const part of markdownParts(markdown)) {
-    await slackCall(
+    const { ts } = await slackCall(
       "chat.postMessage",
       () =>
         client.call("chat.postMessage", {
@@ -266,6 +304,7 @@ export async function postMarkdown(
         }),
       messageTimestamp,
     );
+    onPost?.(ts);
   }
 }
 

@@ -33,6 +33,7 @@ import { readMessageLinks } from "./message-links.js";
 import {
   fetchChannelBefore,
   fetchThread,
+  fetchThreadSignals,
   fetchViewedChannel,
   messageTimestamp,
   onlyTrigger,
@@ -73,6 +74,7 @@ const authIdentity = z.object({
 export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
   private readonly client;
   private readonly identities = new Map<WorkspaceId, Promise<OwnIdentity>>();
+  private observedPost?: { ref: ThreadRef; onPost: (ts: string) => void };
 
   constructor(
     tokens: TokenProvider,
@@ -272,6 +274,21 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     await post(client, { channelId: await openDm(client, userId) }, text);
   }
 
+  async postScheduleCheckIn(
+    workspace: WorkspaceId,
+    member: MemberId,
+    text: string,
+    beforePost: () => Promise<boolean>,
+  ) {
+    const client = await this.client(workspace);
+    const channelId = await openDm(client, member);
+    if (await beforePost()) await postMessage(client, { channelId }, text);
+  }
+
+  async readThreadSignals(ref: ThreadRef, oldest: string | undefined, inclusive: boolean) {
+    return fetchThreadSignals(await this.client(ref.workspaceId), ref, oldest, inclusive);
+  }
+
   /** Builds the member's App Home from plain state and publishes it. Failures are logged. */
   async publishHome(
     workspaceId: WorkspaceId,
@@ -403,6 +420,20 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     }
   }
 
+  observePosts(ref: ThreadRef, onPost: (ts: string) => void) {
+    this.observedPost = { ref, onPost };
+  }
+
+  private postObserver({ workspaceId, channelId, threadTs }: ThreadRef) {
+    const observed = this.observedPost;
+    if (
+      observed?.ref.workspaceId === workspaceId &&
+      observed.ref.channelId === channelId &&
+      observed.ref.threadTs === threadTs
+    )
+      return observed.onPost;
+  }
+
   async openReplyStream(ref: ThreadRef, recipient: MemberId) {
     return openReplyStream(
       await this.client(ref.workspaceId),
@@ -410,6 +441,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       recipient,
       this.logger,
       this.clock,
+      this.postObserver(ref),
     );
   }
 
@@ -460,7 +492,12 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     const client = await this.client(ref.workspaceId);
     const post = format === "markdown" ? postMarkdown : postMessage;
     if (ref.channelId.startsWith("D")) {
-      await post(client, ref, text);
+      const onPost = this.postObserver(ref);
+      if (format === "markdown") await postMarkdown(client, ref, text, onPost);
+      else {
+        const { ts } = await postMessage(client, ref, text);
+        onPost?.(ts);
+      }
       return;
     }
     let channelId: string;
@@ -486,7 +523,8 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     await post(client, { channelId }, text);
     if (acknowledgment) {
       try {
-        await postMessage(client, ref, acknowledgment);
+        const { ts } = await postMessage(client, ref, acknowledgment);
+        this.postObserver(ref)?.(ts);
       } catch (error) {
         this.logger.warn("slack.dm.ack_failed", {
           workspaceId: ref.workspaceId,
@@ -518,6 +556,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
 
   async postMessage(ref: ThreadRef, markdown: string): Promise<string> {
     const { ts } = await postMessage(await this.client(ref.workspaceId), ref, markdown);
+    this.postObserver(ref)?.(ts);
     return ts;
   }
 

@@ -39,6 +39,7 @@ export function slackErrorCode(error: unknown): string {
   if (cause instanceof SlackAPIError) {
     return slackCode.safeParse(cause.error).data ?? "slack_api_error";
   }
+  if (cause instanceof SlackAPIConnectionError && cause.status === 429) return "ratelimited";
   if (cause instanceof Error && cause.name === "TimeoutError") return "timeout";
   return "upstream";
 }
