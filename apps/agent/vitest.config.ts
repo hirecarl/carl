@@ -106,9 +106,23 @@ export default defineConfig({
             "test/spend-loop.test.ts",
             "test/schedule-mcp.test.ts",
             "test/connections-api.test.ts",
+            "test/media-loop.test.ts",
             "test/wrangler-config.test.ts",
           ],
         },
+      }),
+      // A cap high enough to hold two images; the other projects keep theirs tight on purpose.
+      defineProject({
+        plugins: [
+          cloudflareTest({
+            wrangler,
+            remoteBindings: false,
+            miniflare: {
+              bindings: { ...bindings, SLACK_BOT_TOKEN: "fixture-slack-bot", MONTHLY_CAP_USD: "1" },
+            },
+          }),
+        ],
+        test: { name: "media", include: ["test/media-loop.test.ts"] },
       }),
       loopProject("hosted"),
       loopProject("selfhost"),

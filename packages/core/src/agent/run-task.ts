@@ -12,6 +12,7 @@ import type { MemberId, TaskId } from "../ids.js";
 import type { Logger } from "../log.js";
 import { ToolGate, requestApproval, resumedMessages } from "./approval.js";
 import { taskAnalysis } from "./analysis-tools.js";
+import { taskMedia } from "./media-tools.js";
 import { carlTools, carlToolsEstimate } from "./carl-tools.js";
 import {
   Attachments,
@@ -236,19 +237,28 @@ async function runChatTask(
     out.lastAppend = clock();
   };
 
+  const media = taskMedia(deps, {
+    task,
+    attachments,
+    deadline: clock() + maxTime,
+    signal,
+    gate,
+  });
+
   try {
     await chat.setStatus(ref, "thinking");
     const [messages, skills] = await Promise.all([
       startingMessages(task, deps, gate),
       taskSkills(task, deps),
     ]);
-    messages.push(...skills.messages);
+    messages.push(...skills.messages, ...(await media.messages()));
     const tools = {
       ...(commands ? carlTools(commands, gate) : {}),
       ...skills.tools,
       ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
       ...fileTools(attachments),
       ...analysis.tools,
+      ...media.tools,
     };
     stop?.throwIfAborted();
     const startedAt = clock();
@@ -257,6 +267,7 @@ async function runChatTask(
         instructions,
         csvInstruction,
         ...analysis.instructions,
+        ...media.instructions,
         ...(commands ? [commandInstruction] : []),
         ...(skills.instructions ? [skills.instructions] : []),
       ].join(" "),
@@ -267,6 +278,7 @@ async function runChatTask(
         task.schedule ? scheduleToolsEstimate : "",
         fileToolEstimate,
         analysis.estimate,
+        media.estimate,
       ]
         .filter(Boolean)
         .join("\n"),
@@ -286,6 +298,7 @@ async function runChatTask(
       // The step that asked is already settled; the task waits without a reservation.
       complete: ({ text, toolCalls, finishReason }) => {
         analysis.throwIfStopped();
+        media.throwIfStopped();
         if (gate.pending) return "";
         if (!toolCalls.length && finishReason === "stop") return text;
       },

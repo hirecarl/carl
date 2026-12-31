@@ -18,6 +18,7 @@ export * from "./ids.js";
 export * from "./inbound.js";
 
 export * from "./log.js";
+export * from "./media.js";
 export * from "./model.js";
 export * from "./money.js";
 export * from "./telemetry.js";
