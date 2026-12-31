@@ -40,6 +40,8 @@ Scheduled runs that still need a retry after the third delivery can reach the de
 
 Open `https://<worker>.workers.dev/setup` and replace your Slack app manifest with the prefilled JSON. If you prefer to set it up by hand, enable **Event Subscriptions** and **Interactivity & Shortcuts**, paste the two request URLs into those settings, and add the bot events listed in the prefilled manifest. Verify the Events API URL in Slack, then save the settings.
 
+If Carl isn't replying, open **Status** at the top of `/setup`. It shows whether Slack accepts your bot token, whether the configured model key works, and whether Slack events have arrived. If a Worker setting is missing or invalid, the page lists its name. Fix it under **Settings → Variables and Secrets**. Checks can take about a minute to reflect changes.
+
 The manifest requests `channels:read` and `channels:join` and subscribes to `channel_created` and `member_joined_channel`. Reinstall the app after updating an existing manifest, and update `SLACK_BOT_TOKEN` if Slack issues a new token. By installing with learning enabled, you authorize Carl to join the public channels an admin picks in App Home, process recent and new messages with your model provider, and keep short notes with Slack links. Tell your team before enabling it.
 
 Send Carl a DM or invite `@Carl` to a channel and mention it. Carl replies in the thread.

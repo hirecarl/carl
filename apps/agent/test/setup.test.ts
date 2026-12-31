@@ -1,14 +1,32 @@
 import { parseAgentEnv } from "@carl/config";
+import { memberId, workspaceId } from "@carl/core";
+import { modelOptionValue } from "@carl/slack";
+import { signSlackRequest } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
+import { getAgentByName } from "agents";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { generateKeyPairSync } from "node:crypto";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ingress } from "../src/ingress.js";
+import { modelChoices } from "../src/model-choices.js";
+import { selfHostIdentity } from "../src/wiring/knowledge-install.js";
 
 const network = setupNetwork();
 const origin = "https://carl.example.test";
+const authUrl = "https://slack.com/api/auth.test";
+const anthropicModels = "https://api.anthropic.com/v1/models";
+const openaiModels = "https://api.openai.com/v1/models";
+const identity = {
+  ok: true,
+  team_id: "T_PRIVATE_SETUP",
+  user_id: "U_PRIVATE_SETUP",
+  team: "A private team name",
+  user: "A private bot name",
+  url: "https://private-team.slack.com/",
+};
 const paths = [
   "/setup",
   "/setup/slack-manifest.json",
@@ -26,8 +44,12 @@ const configured = {
 beforeAll(() => {
   network.enable();
 });
+beforeEach(() => {
+  network.use(http.all("*", () => HttpResponse.error()));
+});
 afterEach(() => {
   network.resetHandlers();
+  vi.restoreAllMocks();
 });
 afterAll(() => {
   network.disable();
@@ -43,6 +65,48 @@ async function get(path: string, cookie?: string, bindings = env) {
   );
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+  return response;
+}
+
+function setupBindings(overrides?: Partial<Env>) {
+  return { ...env, SLACK_BOT_TOKEN: `fixture-slack-${crypto.randomUUID()}`, ...overrides };
+}
+
+function mockAuth(payload: object = identity) {
+  const auth = vi.fn(() => HttpResponse.json(payload));
+  network.use(http.post(authUrl, auth));
+  return auth;
+}
+
+async function setupPage(bindings: Env) {
+  const response = await get("/setup", undefined, bindings);
+  expect(response.status).toBe(200);
+  const page = await response.text();
+  const privateValues = [
+    bindings.SLACK_BOT_TOKEN,
+    bindings.SLACK_SIGNING_SECRET,
+    bindings.ANTHROPIC_API_KEY,
+    bindings.OPENAI_API_KEY,
+    identity.team_id,
+    identity.team,
+    identity.user_id,
+    identity.user,
+    identity.url,
+  ];
+  for (const value of privateValues) if (value) expect(page).not.toContain(value);
+  return page;
+}
+
+async function sendEvent(payload: object, signature: "signed" | "unsigned", bindings: Env) {
+  const body = JSON.stringify(payload);
+  const headers =
+    signature === "signed"
+      ? await signSlackRequest(body, bindings.SLACK_SIGNING_SECRET, Math.floor(Date.now() / 1_000))
+      : new Headers();
+  const context = createExecutionContext();
+  const request = new Request(`${origin}/slack/events`, { method: "POST", body, headers });
+  const response = await ingress.fetch(request, bindings, context);
+  await waitOnExecutionContext(context);
   return response;
 }
 
@@ -66,13 +130,261 @@ async function start() {
 }
 
 it("serves the setup status and HTTPS Slack request URLs", async () => {
-  const response = await ingress.request("http://carl.example.test/setup", {}, env);
+  mockAuth();
+  network.use(http.get(anthropicModels, () => HttpResponse.json({ data: [] })));
+  const response = await ingress.request("http://carl.example.test/setup", {}, setupBindings());
   const page = await response.text();
+  expect(page).toMatch(/<h2>Status<\/h2>[\s\S]*<h2>Slack<\/h2>/);
+  expect(page).toContain("Slack token: <strong>Works</strong>");
+  expect(page).toContain("Model key: <strong>Works</strong>");
+  expect(page).toContain("Slack events: <strong>None yet</strong>");
   expect(page).toContain(`${origin}/slack/events`);
   expect(page).toContain(`${origin}/slack/interactivity`);
   expect(page).toMatch(/GitHub App:\s*<strong>Not configured<\/strong>/);
   expect(page).toMatch(/Coding sandbox:\s*<strong>Unavailable<\/strong>/);
   expect(page).toMatch(/value="carl-[\da-f]{4}"/);
+});
+
+it("lists only the names of missing or invalid configuration settings", async () => {
+  const bindings = setupBindings({ SLACK_SIGNING_SECRET: "", GITHUB_APP_ID: "private-invalid" });
+  const auth = mockAuth();
+  const response = await get("/setup", undefined, bindings);
+  expect(response.status).toBe(503);
+  const page = await response.text();
+  for (const name of ["SLACK_SIGNING_SECRET", "GITHUB_APP_ID"]) {
+    expect(page).toContain(`<code>${name}</code>`);
+  }
+  expect(page).toContain("Settings → Variables and Secrets");
+  for (const value of [bindings.SLACK_BOT_TOKEN, bindings.ANTHROPIC_API_KEY, "private-invalid"]) {
+    expect(page).not.toContain(value);
+  }
+  expect(auth).not.toHaveBeenCalled();
+});
+
+it("keeps the generic unavailable page for other errors", async () => {
+  const bindings = new Proxy(env, {
+    get() {
+      throw new Error("private setup failure");
+    },
+  });
+  const response = await get("/setup", undefined, bindings);
+  expect(response.status).toBe(503);
+  const page = await response.text();
+  expect(page).toContain("Setup unavailable");
+  expect(page).not.toMatch(/private setup failure|Missing or invalid settings/);
+});
+
+it("skips checks on HEAD, manifest and hosted requests", async () => {
+  const auth = mockAuth();
+  const bindings = setupBindings();
+  const response = await ingress.request(`${origin}/setup`, { method: "HEAD" }, bindings);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe("");
+  expect((await get("/setup/slack-manifest.json", undefined, bindings)).status).toBe(200);
+  expect((await get("/setup", undefined, { ...bindings, CARL_MODE: "hosted" })).status).toBe(404);
+  expect(auth).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["token_revoked", "Rejected by Slack"],
+  ["ratelimited", "Could not check"],
+])("reports Slack %s without including provider details", async (error, status) => {
+  const auth = mockAuth({ ok: false, error, detail: "private provider error" });
+  const bindings = setupBindings();
+  for (const page of [await setupPage(bindings), await setupPage(bindings)]) {
+    expect(page).toContain(`Slack token: <strong>${status}</strong>`);
+    expect(page).toContain("Slack events: <strong>Could not check</strong>");
+    expect(page).toContain("Model key: <strong>Could not check</strong>");
+    expect(page).not.toMatch(/token_revoked|ratelimited|private provider error/);
+  }
+  expect(auth).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [401, "Rejected"],
+  [500, "Could not check"],
+])("reports model API HTTP %s without including the error body", async (status, label) => {
+  mockAuth();
+  network.use(
+    http.get(anthropicModels, () => HttpResponse.text("private model failure", { status })),
+  );
+  const page = await setupPage(setupBindings());
+  expect(page).toContain(`Model key: <strong>${label}</strong>`);
+  expect(page).not.toContain("private model failure");
+});
+
+it("reports an optional model key that has not been set", async () => {
+  mockAuth();
+  const model = vi.fn(() => HttpResponse.error());
+  network.use(http.get(openaiModels, model));
+  const page = await setupPage(setupBindings({ MODEL_PROVIDER: "openai", OPENAI_API_KEY: "" }));
+  expect(page).toContain("Model key: <strong>Not set</strong>");
+  expect(model).not.toHaveBeenCalled();
+});
+
+it("leaves Bedrock unchecked", async () => {
+  mockAuth();
+  const bindings = setupBindings({
+    MODEL_PROVIDER: "bedrock",
+    AWS_BEARER_TOKEN_BEDROCK: "fixture-bedrock",
+  });
+  const page = await setupPage(bindings);
+  expect(page).toContain("Model key: <strong>Not checked</strong>");
+  expect(page).not.toMatch(/Bedrock|fixture-bedrock/);
+});
+
+it.each([
+  { provider: "anthropic", key: `sk-ant-${"a".repeat(40)}`, url: anthropicModels },
+  { provider: "openai", key: `sk-${"o".repeat(40)}`, url: openaiModels },
+] as const)("checks the saved $provider key first", async ({ provider, key, url }) => {
+  const workspace = workspaceId.parse(`T_SETUP_SAVED_${provider}`);
+  mockAuth({ ...identity, team_id: workspace });
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, workspace);
+  expect(
+    await agent.saveModelKey({
+      workspaceId: workspace,
+      setBy: memberId.parse("U_SETUP_OWNER"),
+      input: { provider, key },
+    }),
+  ).toBe(true);
+
+  const probe = vi.fn((checked: string | null) => {
+    return checked === key || checked === `Bearer ${key}`
+      ? HttpResponse.json({ data: [] })
+      : HttpResponse.json({ error: "private rejected key" }, { status: 401 });
+  });
+  network.use(
+    http.get(url, ({ request }) =>
+      probe(request.headers.get("x-api-key") ?? request.headers.get("authorization")),
+    ),
+  );
+  const page = await setupPage(setupBindings({ MODEL_PROVIDER: provider, OPENAI_API_KEY: "" }));
+  expect(page).toContain("Model key: <strong>Works</strong>");
+  expect(page).not.toContain(key);
+  expect(page).not.toContain(workspace);
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it("checks the key of the model an admin chose in App Home", async () => {
+  const workspace = workspaceId.parse("T_SETUP_CHOSEN_MODEL");
+  const setBy = memberId.parse("U_SETUP_OWNER");
+  const key = `sk-${"c".repeat(40)}`;
+  mockAuth({ ...identity, team_id: workspace });
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, workspace);
+  await agent.saveModelKey({ workspaceId: workspace, setBy, input: { provider: "openai", key } });
+  const { model } = await agent.homeState({ workspaceId: workspace, memberId: setBy });
+  const chosen = modelChoices(false, (provider) => provider === "openai")[0];
+  if (!chosen) throw new Error("Expected an OpenAI model");
+  expect(model.current.provider).toBe("anthropic");
+  await agent.setDefaultModel({ workspaceId: workspace, setBy, value: modelOptionValue(chosen) });
+
+  const anthropic = vi.fn(() => HttpResponse.json({ data: [] }));
+  network.use(
+    http.get(anthropicModels, anthropic),
+    http.get(openaiModels, () => HttpResponse.json({}, { status: 401 })),
+  );
+  expect(await setupPage(setupBindings())).toContain("Model key: <strong>Rejected</strong>");
+  expect(anthropic).not.toHaveBeenCalled();
+});
+
+it("shares checks across concurrent requests and detects revocation after one minute", async () => {
+  const bindings = setupBindings();
+  const auth = mockAuth();
+  await selfHostIdentity(bindings.SLACK_BOT_TOKEN);
+  auth.mockClear();
+  const model = vi.fn(() => HttpResponse.json({ data: [] }));
+  network.use(http.get(anthropicModels, model));
+  const pages = await Promise.all([setupPage(bindings), setupPage(bindings)]);
+  for (const page of [...pages, await setupPage(bindings)]) {
+    expect(page).toContain("Slack token: <strong>Works</strong>");
+  }
+  expect(auth).toHaveBeenCalledOnce();
+  expect(model).toHaveBeenCalledOnce();
+
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+  auth.mockImplementation(() => HttpResponse.json({ ok: false, error: "token_revoked" }));
+  expect(await setupPage(bindings)).toContain("Slack token: <strong>Rejected by Slack</strong>");
+  expect(auth).toHaveBeenCalledTimes(2);
+  expect(model).toHaveBeenCalledOnce();
+});
+
+it("renders Slack setup and the GitHub form when a model provider hangs", async () => {
+  mockAuth();
+  const model = vi.fn(() => new Promise<Response>(() => undefined));
+  network.use(http.get(anthropicModels, model));
+  const page = await setupPage(setupBindings());
+  expect(model).toHaveBeenCalledOnce();
+  expect(page).toContain("Slack token: <strong>Works</strong>");
+  expect(page).toContain("Model key: <strong>Could not check</strong>");
+  expect(page).toContain('href="/setup/slack-manifest.json"');
+  expect(page).toContain('action="/github/new"');
+});
+
+it("records a signed Slack callback for its workspace after acknowledgement", async () => {
+  const team = workspaceId.parse("T_SETUP_EVENTS");
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const payload = { type: "event_callback", team_id: team, event: { type: "future_event" } };
+  const bindings = setupBindings({ MODEL_PROVIDER: "openai", OPENAI_API_KEY: "" });
+  mockAuth({ ...identity, team_id: team });
+  const page = await setupPage(bindings);
+  expect(page).toContain("Slack events: <strong>None yet</strong>");
+  expect(page).toContain("Request URL in Slack's Event Subscriptions");
+  expect(page).not.toContain(team);
+  expect((await sendEvent(payload, "unsigned", bindings)).status).toBe(401);
+  const challenge = { type: "url_verification", challenge: "fixture-challenge", team_id: team };
+  expect(await (await sendEvent(challenge, "signed", bindings)).text()).toBe(challenge.challenge);
+  expect(await agent.hasSetupSlackEvent()).toBe(false);
+
+  expect((await sendEvent(payload, "signed", bindings)).status).toBe(200);
+  expect(await agent.hasSetupSlackEvent()).toBe(true);
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+  const updated = await setupPage(bindings);
+  expect(updated).toContain("Slack events: <strong>Received</strong>");
+  expect(updated).not.toContain(team);
+});
+
+it("records nothing for a signed event in hosted mode", async () => {
+  const team = workspaceId.parse("T_SETUP_HOSTED");
+  const bindings = setupBindings({
+    CARL_MODE: "hosted",
+    SLACK_BOT_TOKEN: "",
+    SLACK_TOKEN_ENCRYPTION_KEY: btoa("x".repeat(32)),
+    CARL_FEE_BPS: "1000",
+  });
+  const event = { type: "event_callback", team_id: team, event: { type: "future_event" } };
+  expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
+  expect(await agent.hasSetupSlackEvent()).toBe(false);
+});
+
+it("retries a failed event write and skips lookups after success", async () => {
+  const team = workspaceId.parse("T_SETUP_EVENTS_RETRY");
+  const namespace = env.WORKSPACE_AGENT;
+  const lookup = vi.fn(namespace.idFromName.bind(namespace)).mockImplementationOnce(() => {
+    throw new Error("private storage failure");
+  });
+  const bindings = setupBindings({
+    WORKSPACE_AGENT: new Proxy(namespace, {
+      get(target, property) {
+        if (property === "idFromName") return lookup;
+        if (property === "get") return target.get.bind(target);
+        return undefined;
+      },
+    }),
+  });
+  const logs = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const event = { type: "event_callback", team_id: team, event: { type: "future_event" } };
+  expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  expect(logs.mock.calls).toEqual([
+    ['{"level":"warn","event":"setup.event.record_failed","fields":{"code":"upstream"}}'],
+  ]);
+  expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  const agent = await getAgentByName(namespace, team);
+  expect(await agent.hasSetupSlackEvent()).toBe(true);
 });
 
 it("rejects an invalid organization and hides the form when already configured", async () => {

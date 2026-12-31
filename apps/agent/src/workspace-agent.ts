@@ -43,6 +43,7 @@ import type {
   McpToolRequest,
   MemberId,
   MicroUsd,
+  ModelProvider,
   OrgId,
   Reservation,
   ReservationId,
@@ -239,6 +240,7 @@ const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
   .optional();
+const setupSlackEventKey = "setup:slack-event-received";
 
 const browserClaimsKey = "open-browsers";
 const browserClaims = z.array(z.object({ id: reservationId, expiresAt: z.int() })).default([]);
@@ -1696,6 +1698,18 @@ export class WorkspaceAgent extends Agent<Env> {
   /** Thread wiring only. The only path that returns stored model keys. */
   threadModel(workspace: WorkspaceId) {
     return this.settingsFor(workspace).home.threadModel();
+  }
+
+  checkSetupModelKey(workspace: WorkspaceId, configured: ModelProvider) {
+    return this.settingsFor(workspace).home.checkStoredModelKey(configured);
+  }
+
+  async recordSetupSlackEvent() {
+    if (this.config.CARL_MODE === "selfhost") await this.ctx.storage.put(setupSlackEventKey, true);
+  }
+
+  async hasSetupSlackEvent() {
+    return (await this.ctx.storage.get(setupSlackEventKey)) === true;
   }
 
   setDefaultModel(change: z.input<typeof modelChange>) {
