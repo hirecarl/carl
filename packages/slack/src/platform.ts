@@ -482,7 +482,16 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       return;
     }
     await post(client, { channelId }, text);
-    if (acknowledgment) await postMessage(client, ref, acknowledgment);
+    if (acknowledgment) {
+      try {
+        await postMessage(client, ref, acknowledgment);
+      } catch (error) {
+        this.logger.warn("slack.dm.ack_failed", {
+          workspaceId: ref.workspaceId,
+          slack_code: slackErrorCode(error),
+        });
+      }
+    }
   }
 
   async uploadFile(ref: ThreadRef, file: ChatFile, privateTo?: MemberId): Promise<void> {

@@ -854,6 +854,73 @@ it("runs nothing on reject, gives the model the rejection and deletes stored res
   await expectActivity(team, { status: "done", link: permalink(channel, threadTs) });
 }, 20_000);
 
+it("posts one notice in the member's thread when the final answer fails", async () => {
+  const team = workspaceId.parse("T_MEMBER_REPLY_FAILED");
+  const { connectionId } = await connectMetrics(team);
+  const model = scriptedModel([
+    callTool(`${connectionId}/get_report`, { query: "q3" }),
+    textStep("The Q3 report is ready."),
+  ]);
+  slack.length = 0;
+  const stopStream = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+  network.use(http.post("https://slack.com/api/chat.stopStream", stopStream));
+
+  await ask(team, requester, "<@U_CARL> use metrics to get the report", model);
+
+  expect(stopStream).toHaveBeenCalledOnce();
+  expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+  const posts = sent("chat.postMessage");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.fields).toMatchObject({ channel, thread_ts: threadTs });
+  expect(posts[0]?.fields.text).toContain("couldn't confirm that the answer was delivered");
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+  await expectActivity(team, { status: "failed" });
+});
+
+it.each(["approve", "reject"] as const)(
+  "posts one notice when the final answer fails after %s",
+  async (action) => {
+    const team = workspaceId.parse(`T_RESUMED_REPLY_FAILED_${action.toUpperCase()}`);
+    const { thread, row } = await askForReports(team);
+    slack.length = 0;
+    const stopStream = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+    network.use(http.post("https://slack.com/api/chat.stopStream", stopStream));
+
+    await thread.decideApproval(click(team, row, action, requester));
+
+    expect(stopStream).toHaveBeenCalledOnce();
+    const posts = sent("chat.postMessage");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.fields).toMatchObject({ channel, thread_ts: threadTs });
+    expect(posts[0]?.fields.text).toContain("couldn't confirm that the answer was delivered");
+    expect(sent("chat.postEphemeral")).toHaveLength(0);
+    expect(await onlyApproval(thread)).toMatchObject({
+      status: action === "approve" ? "approved" : "rejected",
+      state: null,
+    });
+    await expectActivity(team, { status: "failed" });
+  },
+);
+
+it("ends the approval when the answer and notice both fail", async () => {
+  const team = workspaceId.parse("T_RESUMED_NOTICE_FAILED");
+  const { thread, row } = await askForReports(team);
+  slack.length = 0;
+  const notice = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+  network.use(
+    http.post("https://slack.com/api/chat.stopStream", () =>
+      HttpResponse.json({ ok: false, error: "channel_not_found" }),
+    ),
+    http.post("https://slack.com/api/chat.postMessage", notice),
+  );
+
+  await thread.decideApproval(click(team, row, "approve", requester));
+
+  expect(notice).toHaveBeenCalledOnce();
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+  expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
+});
+
 it("runs the call once for a double click and a duplicate queue delivery", async () => {
   const team = workspaceId.parse("T_APPROVE_TWICE");
   const { model, thread, row, connectionId } = await askForReports(team);
@@ -1037,7 +1104,7 @@ it.each([
 });
 
 it.each([true, false])(
-  "uses a fallback only if Slack did not confirm the runner's failure reply (%s)",
+  "posts a thread notice only if Slack did not confirm the runner's failure reply (%s)",
   async (posted) => {
     const team = workspaceId.parse(`T_RESUME_REPLY_${String(posted)}`);
     const { model, thread, row } = await askForReports(team);
@@ -1061,7 +1128,10 @@ it.each([true, false])(
       expect(sent("chat.stopStream")[0]?.fields.markdown_text).toContain(
         "couldn't finish this MCP reply",
       );
-    expect(sent("chat.postEphemeral")).toHaveLength(posted ? 0 : 1);
+    expect(sent("chat.postMessage").map(({ fields }) => fields.text)).toEqual(
+      posted ? [] : [expect.stringContaining("I couldn't finish this request.")],
+    );
+    expect(sent("chat.postEphemeral")).toHaveLength(0);
     expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
   },
 );
