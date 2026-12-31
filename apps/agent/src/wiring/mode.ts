@@ -8,7 +8,7 @@ import { errorCode } from "./config.js";
 import type { agentConfig } from "./config.js";
 import { selfHostIdentity, selfHostLearningInstall } from "./knowledge-install.js";
 import type { KnowledgeInstall } from "./knowledge-install.js";
-import { ByokModelKeyProvider, PlatformModelKeyProvider, bedrockCredentials } from "./model.js";
+import { ByokModelKeyProvider, PlatformModelKeyProvider, environmentModelKeys } from "./model.js";
 import { hostedBilling, selfHostBilling } from "./workspace.js";
 import type { WorkspaceBilling, WorkspaceServices } from "./workspace.js";
 
@@ -69,13 +69,7 @@ function tokenKey(secret: string): Promise<CryptoKey> {
 }
 
 export function modeServices(env: Env, config: AgentConfig): ModeServices {
-  const keys = {
-    anthropic: config.ANTHROPIC_API_KEY,
-    bedrock: bedrockCredentials(config),
-    google: config.GOOGLE_GENERATIVE_AI_API_KEY,
-    openai: config.OPENAI_API_KEY,
-    openrouter: config.OPENROUTER_API_KEY,
-  };
+  const keys = environmentModelKeys(config);
   if (config.CARL_MODE === "selfhost") {
     return {
       async scheduleSlackInstall(workspace) {
