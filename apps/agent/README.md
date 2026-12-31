@@ -253,7 +253,7 @@ If Slack confirms that a schedule owner is deactivated, Carl fails the run, paus
 
 After `confirm`, Carl runs a recurring or webhook schedule once as a test in the same thread. The test run is charged like a normal run. It can use read tools, but Carl refuses tools that change other systems and explains what a real run would do. Carl skips the test for one-off reminders and for coding requests.
 
-Each run can read short notes that the previous run saved, up to 2,000 characters, so a weekly report can say what changed since last week. `@carl schedule runs <id>` lists the last 10 runs with their time, trigger, outcome, cost and a link to the thread.
+Each run can read short notes that the previous run saved, up to 2,000 characters, so a weekly report can say what changed since last week. `@carl schedule runs <id>` lists the last 10 runs with their time, trigger, outcome, cost and a link to the thread. If the hourly limit caused Carl to skip GitHub events or Slack messages in the last 30 days, it shows how many it skipped and when.
 
 ### Webhook triggers
 

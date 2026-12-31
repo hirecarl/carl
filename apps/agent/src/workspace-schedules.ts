@@ -93,6 +93,11 @@ const offerRow = z.object({
 });
 const offerTtl = 7 * 24 * 60 * 60_000;
 const countRow = z.object({ runs: z.int(), oldest: z.int().nullable() });
+const skipRow = z.object({
+  trigger: z.enum(["github", "slack"]),
+  count: z.int().positive(),
+  lastAt: z.int(),
+});
 const scheduleRow = z.object({
   id: z.string(),
   creator: z.string(),
@@ -435,6 +440,14 @@ export class WorkspaceSchedules {
     sql`CREATE TABLE IF NOT EXISTS schedule_slack_refusals (
       schedule_id TEXT NOT NULL, delivery_id TEXT NOT NULL, refused_at INTEGER NOT NULL,
       PRIMARY KEY (schedule_id, delivery_id)
+    )`;
+    sql`CREATE TABLE IF NOT EXISTS schedule_skips (
+      schedule_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      trigger TEXT NOT NULL CHECK (trigger IN ('github', 'slack')),
+      count INTEGER NOT NULL,
+      last_at INTEGER NOT NULL,
+      PRIMARY KEY (schedule_id, day, trigger)
     )`;
     // What members see in `schedule runs`; schedule_runs stays the delivery state machine.
     storage.transactionSync(() => {
@@ -1242,6 +1255,7 @@ export class WorkspaceSchedules {
       if (trigger === "slack" && deliveryId !== undefined)
         this.sql`INSERT INTO schedule_slack_refusals (schedule_id, delivery_id, refused_at)
           VALUES (${scheduleId}, ${deliveryId}, ${now})`;
+      if (trigger !== "webhook") this.recordSkip(scheduleId, trigger, now);
       const retryAfterMs = (oldest ?? now) + webhookWindowMs - now;
       return { kind: "limited", retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1_000)) };
     }
@@ -1253,6 +1267,23 @@ export class WorkspaceSchedules {
     // A failed send leaves the run queued; the hourly cleanup sends it again.
     await this.enqueue({ scheduleId, occurrence });
     return { kind: "accepted" };
+  }
+
+  private recordSkip(scheduleId: string, trigger: "github" | "slack", now: number) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    try {
+      this.sql`INSERT INTO schedule_skips (schedule_id, day, trigger, count, last_at)
+        VALUES (${scheduleId}, ${day}, ${trigger}, 1, ${now})
+        ON CONFLICT (schedule_id, day, trigger) DO UPDATE SET
+          count = count + 1, last_at = MAX(last_at, excluded.last_at)`;
+    } catch (error) {
+      this.services.logger.warn("schedule.skip_count.failed", {
+        workspaceId: this.workspaceId,
+        scheduleId,
+        trigger,
+        code: errorCode(error),
+      });
+    }
   }
 
   private runsInWindow(scheduleId: string, trigger: ScheduleTrigger, now: number) {
@@ -1616,11 +1647,16 @@ export class WorkspaceSchedules {
     const { tz, endAt, channelId, creator, connectionIds } = schedule;
     const privateDetails = channelId.startsWith("D") && creator !== scope.memberId;
     const runs = this.recentRuns(scheduleId);
+    const [skips] = this.sql`SELECT trigger, SUM(count) AS count, MAX(last_at) AS lastAt
+      FROM schedule_skips WHERE schedule_id = ${scheduleId} AND trigger = ${schedule.rule.kind}
+        AND last_at > ${Date.now() - keepRunsMs}
+      GROUP BY trigger`;
     return {
       tz,
       endAt,
       connectionIds: privateDetails ? [] : connectionIds,
       runs: privateDetails ? runs.map((run) => ({ ...run, reason: undefined })) : runs,
+      skips: skips ? skipRow.parse(skips) : null,
     };
   }
 
@@ -1647,6 +1683,7 @@ export class WorkspaceSchedules {
       this.sql`DELETE FROM schedule_drafts WHERE expires_at <= ${now}`;
       this.sql`DELETE FROM schedule_runs WHERE updated_at <= ${now - keepRunsMs}`;
       this.sql`DELETE FROM schedule_history WHERE finished_at <= ${now - keepRunsMs}`;
+      this.sql`DELETE FROM schedule_skips WHERE last_at <= ${now - keepRunsMs}`;
       this.sql`DELETE FROM schedule_slack_refusals WHERE refused_at <= ${now - keepRunsMs}`;
       // A one-off moves to done as soon as its timer fires, even if the queue send fails.
       const runs = this.sql`SELECT r.schedule_id AS scheduleId, r.occurrence FROM schedule_runs r

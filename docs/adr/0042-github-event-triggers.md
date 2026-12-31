@@ -17,7 +17,7 @@ A GitHub schedule stores the repository, event and optional label filter. The pi
 
 Matching schedules use the webhook run queue and recovery. Each accepts up to 10 runs in a rolling hour. Carl keeps the GitHub delivery ID with the run to deduplicate redeliveries. The chat or MCP runner gets a trimmed event in a separate user message labeled untrusted. Writes ask the creator for approval, and the payload is cleared when the run finishes. The schedule uses the existing destination, creator billing, spend limits and hosted org check.
 
-When the hourly limit makes Carl skip a GitHub event or Slack message, Carl DMs the schedule's creator at most once per rolling hour. Skipped events do not run later.
+When the hourly limit makes Carl skip a GitHub event or Slack message, Carl DMs the schedule's creator at most once per rolling hour. Skipped events do not run later. Run history shows how many events the limit caused Carl to skip in the last 30 days and when it last skipped one. Carl keeps daily totals and the latest skip time without keeping event contents.
 
 ## Consequences
 
