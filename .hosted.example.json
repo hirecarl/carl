@@ -2,5 +2,5 @@
   "accountId": "<cloudflare-account-id>",
   "d1": { "name": "<d1-database-name>", "id": "<d1-database-id>" },
   "web": { "name": "<web-worker-name>", "agentService": "<agent-worker-name>" },
-  "agent": { "vars": {} }
+  "agent": { "vars": {}, "browser": false }
 }

@@ -1,11 +1,15 @@
 import { decodeSlackMessage } from "./slack-message.js";
 import { z } from "zod";
 import { modelOptionValue } from "../model.js";
+import { checkOutboundUrl } from "../mcp/outbound.js";
 import type { ModelSpec } from "../model.js";
 import {
   addDays,
   endOfLocalDay,
+  isRepeating,
   localDate,
+  maxIntervalMinutes,
+  minIntervalMinutes,
   nextFire,
   scheduleRule,
   weekday,
@@ -26,6 +30,23 @@ const recurring =
   /^every\s+(.+?)(?:\s+at\b\s*|\s+(?=\d{1,2}(?::\d{2}(?:\s*[ap]m)?|\s*[ap]m)(?::\s|,?\s+use\s))|$)/i;
 const clock = /^(noon|midnight|\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]m)?)(?=\s|,|:(?:\s|$)|\.(?:\s|$)|$)/i;
 const extraTime = /^(?:and|or)\s+(?:at\s+)?(?:\d|noon\b|midnight\b)/i;
+const intervalPhrase = "every\\s+(?:(\\d{1,4})\\s*)?(minutes?|mins?|hours?|hrs?)(?![a-z])";
+const leadingInterval = new RegExp(`^${intervalPhrase}`, "i");
+const trailingInterval = new RegExp(`(?:^|\\s+)${intervalPhrase}[.!]?$`, "i");
+// "every minutes" is not a request, but "every hour" is.
+const interval = new RegExp(
+  `^every\\s+(?:\\d{1,4}\\s*(?:minutes?|mins?|hours?|hrs?)|minute|hour)(?![a-z])`,
+  "i",
+);
+const watch = new RegExp(
+  `^(?:(${intervalPhrase})\\s*[,:]?\\s*)?watch\\s+(?:(?:the|this)\\s+(?:page|feed)\\s+(?:at\\s+)?)?(<https?://[^>\\s]+>|https?://\\S+)`,
+  "i",
+);
+const defaultWatchMinutes = 60;
+const defaultWatchPrompt = "Tell me what changed.";
+const intervalHelp = `Carl can repeat a task as often as every ${String(minIntervalMinutes)} minutes and as rarely as every ${String(maxIntervalMinutes / 60)} hours.`;
+const watchHelp =
+  "Give a public HTTPS address without a user name or password, up to 2,000 characters.";
 const timeHelp =
   "I couldn't read the time. Try `remind me at 3pm to send the invoice` or `every Monday at 9 post a summary`.";
 const promptHelp = "Tell me what to do, in 2,000 characters or fewer.";
@@ -101,7 +122,7 @@ export function parseScheduleEndDate(
   tz: string,
   armedOccurrence: number | null = null,
 ): { error: string } | { endAt: number } {
-  if (rule.kind !== "weekly") return { error: "Only recurring schedules can have an end date." };
+  if (!isRepeating(rule)) return { error: "Only recurring schedules can have an end date." };
   const today = localDate(now, tz);
   const date = readEndDate(value.trim(), today);
   if (!date) return { error: endDateHelp };
@@ -127,6 +148,8 @@ export function chatCommand(text: string): string {
 export function isScheduleRequest(command: string): boolean {
   return (
     reminder.test(command) ||
+    watch.test(command) ||
+    interval.test(command) ||
     webhook.test(command) ||
     github.test(command) ||
     slackMessage.test(command) ||
@@ -293,6 +316,75 @@ function readSlackMessage(command: string, choices: readonly ModelSpec[]) {
   return readTriggeredPrompt(rule.data, tail.slice(head[0].length), choices);
 }
 
+function readInterval(count: string | undefined, unit: string): number | undefined {
+  const minutes = Number(count ?? 1) * (unit.toLowerCase().startsWith("h") ? 60 : 1);
+  return minutes >= minIntervalMinutes && minutes <= maxIntervalMinutes ? minutes : undefined;
+}
+
+/** The task of a repeating schedule: an optional model and end date, then the request text. */
+function readRepeating(
+  rule: ScheduleRule,
+  value: string,
+  choices: readonly ModelSpec[],
+  now: number,
+  tz: string,
+  fallback?: string,
+): Exclude<ParseResult, undefined> {
+  const selection = readModel(value.trim().replace(/^[,:]\s*/, ""), choices);
+  if ("error" in selection) return selection;
+  const { model, rest } = selection;
+  const clause = readEndClause(rest, choices);
+  if (clause && "error" in clause) return clause;
+  if (model && clause?.model) return { error: "Choose one model for this schedule." };
+  if (!clause && dateLikeUntil.test(rest)) return { error: endDateHelp };
+  const end = clause && parseScheduleEndDate(clause.date, rule, now, tz);
+  if (end && "error" in end) return end;
+  const pinned = model ?? clause?.model;
+  const prompt =
+    (clause ? clause.prompt : rest)
+      .replace(/^(?:(?:and|then)(?:\s+|$))?(?:to(?:\s+|$))?/i, "")
+      .trim() || fallback;
+  return prompt && schedulePrompt.safeParse(prompt).success
+    ? { rule, prompt, ...end, ...(pinned && { model: pinned }) }
+    : { error: promptHelp };
+}
+
+function readWatch(
+  command: string,
+  choices: readonly ModelSpec[],
+  now: number,
+  tz: string,
+): Exclude<ParseResult, undefined> {
+  const [head = "", leading, leadingCount, leadingUnit, raw = ""] = watch.exec(command) ?? [];
+  // Slack sends links as <url> or <url|label>, with &, < and > escaped.
+  const address = decodeSlackMessage(
+    raw.startsWith("<") ? (raw.slice(1, -1).split("|")[0] ?? "") : raw.replace(/[.,;:!?)\]]+$/, ""),
+  );
+  let url: string;
+  try {
+    url = checkOutboundUrl(address, { allowPrivate: false }).href;
+  } catch {
+    return { error: watchHelp };
+  }
+  let tail = command.slice(head.length).trim();
+  let count = leadingCount;
+  let unit = leading ? leadingUnit : undefined;
+  if (!unit) {
+    const afterUrl = leadingInterval.exec(tail);
+    const found = afterUrl ?? trailingInterval.exec(tail);
+    if (found) {
+      [, count, unit] = found;
+      tail = afterUrl ? tail.slice(found[0].length) : tail.slice(0, found.index);
+    }
+  }
+  const minutes = unit ? readInterval(count, unit) : defaultWatchMinutes;
+  if (minutes === undefined) return { error: intervalHelp };
+  const rule = scheduleRule.safeParse({ kind: "watch", url, minutes });
+  return rule.success
+    ? readRepeating(rule.data, tail, choices, now, tz, defaultWatchPrompt)
+    : { error: watchHelp };
+}
+
 export function parseSchedule(
   text: string,
   creator: string,
@@ -301,6 +393,14 @@ export function parseSchedule(
   choices: readonly ModelSpec[] = [],
 ): ParseResult {
   const command = chatCommand(text);
+  if (watch.test(command)) return readWatch(command, choices, now, tz);
+  if (interval.test(command)) {
+    const [head = "", count, unit = "minute"] = leadingInterval.exec(command) ?? [];
+    const minutes = readInterval(count, unit);
+    if (minutes === undefined) return { error: intervalHelp };
+    const rest = command.slice(head.length);
+    return readRepeating({ kind: "interval", minutes }, rest, choices, now, tz);
+  }
   if (slackMessage.test(command)) return readSlackMessage(command, choices);
   if (github.test(command)) return readGitHub(command, choices);
   if (webhook.test(command)) {

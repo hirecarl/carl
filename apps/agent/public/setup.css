@@ -33,7 +33,7 @@ a {
   text-underline-offset: 0.2em;
 }
 
-:where(a, button, input):focus-visible {
+:where(a, button, input, select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -142,7 +142,8 @@ label {
   color: var(--mute);
 }
 
-input {
+input,
+select {
   min-height: 44px;
   padding: 10px 12px;
   border: 1px solid var(--line);

@@ -1,4 +1,5 @@
 import { AutoTopUps, HostedAccess } from "@carl/billing";
+import type { MediaServices, ModelProvider } from "@carl/core";
 import { ConfigError, NotInstalledError } from "@carl/core";
 import type { Logger, MemberId, MicroUsd, ModelKeyProvider, OrgId, WorkspaceId } from "@carl/core";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
@@ -8,7 +9,8 @@ import { errorCode } from "./config.js";
 import type { agentConfig } from "./config.js";
 import { selfHostIdentity, selfHostLearningInstall } from "./knowledge-install.js";
 import type { KnowledgeInstall } from "./knowledge-install.js";
-import { ByokModelKeyProvider, PlatformModelKeyProvider, bedrockCredentials } from "./model.js";
+import { mediaServices } from "../media/services.js";
+import { ByokModelKeyProvider, PlatformModelKeyProvider, environmentModelKeys } from "./model.js";
 import { hostedBilling, selfHostBilling } from "./workspace.js";
 import type { WorkspaceBilling, WorkspaceServices } from "./workspace.js";
 
@@ -42,6 +44,13 @@ interface ModeServices {
    * uses Carl's keys, unless the workspace runs on its own key: then only `stored` is used.
    */
   models(fetcher?: typeof fetch, stored?: StoredModelKeys, ownKey?: boolean): ModelKeyProvider;
+  /** Images and speech with the same keys as `models`. `chat` is the task's model provider. */
+  media(
+    chat: ModelProvider,
+    stored: StoredModelKeys,
+    ownKey: boolean,
+    fetcher?: typeof fetch,
+  ): MediaServices;
   billing(services: WorkspaceServices): WorkspaceBilling;
   /** Hosted only: auto top-up settings, shared with the web dashboard through D1. */
   autoTopUps?: AutoTopUps;
@@ -69,13 +78,7 @@ function tokenKey(secret: string): Promise<CryptoKey> {
 }
 
 export function modeServices(env: Env, config: AgentConfig): ModeServices {
-  const keys = {
-    anthropic: config.ANTHROPIC_API_KEY,
-    bedrock: bedrockCredentials(config),
-    google: config.GOOGLE_GENERATIVE_AI_API_KEY,
-    openai: config.OPENAI_API_KEY,
-    openrouter: config.OPENROUTER_API_KEY,
-  };
+  const keys = environmentModelKeys(config);
   if (config.CARL_MODE === "selfhost") {
     return {
       async scheduleSlackInstall(workspace) {
@@ -106,6 +109,13 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
         await workspace.clearKnowledge(team, occurredAt, undefined, undefined, since);
       },
       models: (fetcher, stored = {}) => new ByokModelKeyProvider(keys, stored, fetcher),
+      media: (chat, stored, _ownKey, fetcher) =>
+        mediaServices(
+          { google: stored.google ?? keys.google, openai: stored.openai ?? keys.openai },
+          chat,
+          "selfhost",
+          fetcher,
+        ),
       billing: (services) => selfHostBilling(config.MONTHLY_CAP_USD, services),
     };
   }
@@ -192,6 +202,19 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
             config.AI_GATEWAY_BASE_URL,
             fetcher,
             config.OPENAI_BASE_URL,
+          ),
+    media: (chat, stored, ownKey, fetcher) =>
+      ownKey
+        ? mediaServices(stored, chat, "own-key", fetcher)
+        : mediaServices(
+            {
+              google: keys.google,
+              // A custom OpenAI endpoint has its own model names and prices, so no media there.
+              openai: config.OPENAI_BASE_URL ? undefined : keys.openai,
+            },
+            chat,
+            "hosted",
+            fetcher,
           ),
     billing: (services) =>
       hostedBilling(

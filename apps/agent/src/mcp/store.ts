@@ -3,13 +3,21 @@ import {
   mcpPreset,
   memberId,
   orgId,
+  restCredential,
   searchWords,
   toolSearchText,
   workspaceId,
 } from "@carl/core";
-import type { MemberId } from "@carl/core";
+import type { MemberId, RestToolRow } from "@carl/core";
 import { z } from "zod";
 
+/** A REST API's settings (ADR 0050). `credential` is null until the setup form is submitted. */
+const restApi = z.object({
+  credential: restCredential.nullable(),
+  /** Its GET requests may change data, so every call asks. */
+  askReads: z.boolean(),
+});
+export type RestApi = z.output<typeof restApi>;
 const status = z.enum(["pending", "active", "needs_auth", "disabled", "failed"]);
 const connectionRow = z.object({
   id: connectionId,
@@ -25,8 +33,15 @@ const connectionRow = z.object({
   sdk_server_id: connectionId,
   origin_channel: z.string().min(1),
   origin_thread_ts: z.string().min(1),
+  /** Set for a REST API, whose `url` is its base URL. Null for an MCP server. */
+  api: z
+    .string()
+    .transform((value) => restApi.parse(JSON.parse(value)))
+    .nullable(),
 });
 export type McpConnection = z.output<typeof connectionRow>;
+/** An MCP server's row can leave `api` out. */
+type NewConnection = Omit<McpConnection, "api"> & Partial<Pick<McpConnection, "api">>;
 export type McpStatus = z.output<typeof status>;
 
 export const toolAnnotations = z
@@ -38,7 +53,7 @@ const toolRow = z.object({
   description: z.string(),
   input_schema: z.string(),
   annotations: z.string(),
-});
+}) satisfies z.ZodType<RestToolRow>;
 
 export type McpToolRow = z.output<typeof toolRow>;
 export type ToolAccess = "allow" | "deny" | "always";
@@ -53,7 +68,7 @@ const staleRow = z.object({ connection_id: connectionId });
 const columnRow = z.object({ name: z.string() });
 
 const valueRow = z.object({ sealed: z.string() });
-type CredentialKind = "bearer" | "oauth-app";
+type CredentialKind = "bearer" | "oauth-app" | "rest-api";
 const schemaRow = z.object({ sql: z.string() });
 const oauthStateRow = z.object({
   status,
@@ -83,7 +98,7 @@ const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
   sdk_server_id TEXT NOT NULL UNIQUE, origin_channel TEXT NOT NULL, origin_thread_ts TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_error_code TEXT,
   link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER, oauth_used_state TEXT,
-  oauth_requested_by TEXT
+  oauth_requested_by TEXT, api TEXT
 )`;
 /** Tables whose rows reference a connection. */
 const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy"] as const;
@@ -117,7 +132,7 @@ export class McpStore {
     const connectionColumns = columnRow
       .array()
       .parse(sql.exec("PRAGMA table_info(mcp_connections)").toArray());
-    for (const added of ["oauth_used_state", "oauth_requested_by"])
+    for (const added of ["oauth_used_state", "oauth_requested_by", "api"])
       if (!connectionColumns.some(({ name }) => name === added))
         sql.exec(`ALTER TABLE mcp_connections ADD COLUMN ${added} TEXT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS mcp_credentials (
@@ -228,20 +243,20 @@ export class McpStore {
     );
   }
 
-  create(row: McpConnection, sealedApp?: string) {
+  create(row: NewConnection, sealedApp?: string) {
     this.storage.transactionSync(() => {
       this.insert(row);
       if (sealedApp) this.saveCredential(row.id, "oauth-app", sealedApp);
     });
   }
 
-  private insert(row: McpConnection) {
+  private insert(row: NewConnection) {
     const now = Date.now();
     this.sql.exec(
       `INSERT INTO mcp_connections
       (id, workspace_id, org_id, name, preset, url, auth, visibility, owner_member_id,
-        status, sdk_server_id, origin_channel, origin_thread_ts, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        status, sdk_server_id, origin_channel, origin_thread_ts, created_at, updated_at, api)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       row.id,
       row.workspace_id,
       row.org_id,
@@ -257,6 +272,7 @@ export class McpStore {
       row.origin_thread_ts,
       now,
       now,
+      row.api ? JSON.stringify(row.api) : null,
     );
   }
 
@@ -327,6 +343,14 @@ export class McpStore {
       );
       this.state(row, "pending");
       this.issueLink(row.id, null);
+    });
+  }
+
+  /** Saves a REST API's settings with the credential they describe. */
+  saveApi(row: McpConnection, api: RestApi, sealed: string) {
+    this.storage.transactionSync(() => {
+      this.saveCredential(row.id, "rest-api", sealed);
+      this.sql.exec("UPDATE mcp_connections SET api = ? WHERE id = ?", JSON.stringify(api), row.id);
     });
   }
 
