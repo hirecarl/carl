@@ -347,6 +347,18 @@ Slack admins can choose **Always allow** on eligible approval cards. Grants main
 
 Full workspace members can ask `@Carl what are my open Linear issues this week?`, `@Carl what's in the Jira release?` or `@Carl use tavily to find recent reports`. For a custom connection, say `use <name>`, as in `@Carl use reports to find the latest summary`. Carl sends answers that use private connections by DM.
 
+### Connect a REST API
+
+For a service without an MCP server, an admin can connect its HTTP API: `@Carl connect api https://api.example.com/v1 as billing`. Add `private` to keep it to yourself. On hosted Carl you can also use **Add any REST API** on the dashboard's Connections page. Include any version prefix in the base URL, because Carl never sends a request outside it.
+
+The setup link opens a form for the credential: a bearer token, an API key in a header or query parameter, or a username and password. Enter it only there, never in Slack. You can also add the API's OpenAPI 3 document as a URL or a file, up to 4 MiB of JSON or 1 MiB of YAML. Carl then offers up to 500 of its operations as tools. Without one, Carl writes the requests itself.
+
+Carl runs GET requests without asking unless the path or arguments look like a change. If the API's GET requests can change data, choose that in the form and Carl asks each time. Admins can allow a POST, PUT or PATCH operation with `@Carl connection <id> allow <tool>`. DELETE requests, and any change on an API without an OpenAPI document, always ask.
+
+Say `use <name>` to use the API, as in `@Carl use billing to list unpaid invoices`. Carl doesn't test the credential at setup. If the API refuses it later, use `@Carl reconnect <id>`, where you can also upload a newer document. See [ADR 0050](../../docs/adr/0050-rest-api-connections.md) for the limits.
+
+### Use your connections
+
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
 
 ## Local development

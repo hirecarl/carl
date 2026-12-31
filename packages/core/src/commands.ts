@@ -13,6 +13,7 @@ const connectionActions = connectionAction.options.join("|");
 
 export const commandUsage = {
   connect: "connect <preset|URL> [as <name>] [private]",
+  connectApi: "connect api <base URL> [as <name>] [private]",
   connections: "connections",
   manageConnection: `${connectionActions} <id>`,
   toolAccess: `connection <id> ${toolAccess.options.join("|")} <tool>`,

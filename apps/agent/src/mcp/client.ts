@@ -253,6 +253,8 @@ export class WorkspaceMcpClient {
   }
 
   async remove(row: McpConnection) {
+    // The SDK never knew a REST API.
+    if (row.api) return;
     await this.manager.removeServer(row.sdk_server_id);
   }
 

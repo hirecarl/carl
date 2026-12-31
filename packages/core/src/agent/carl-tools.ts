@@ -77,7 +77,9 @@ const inputs = {
       .min(1)
       .max(2_048)
       // Examples only: every preset would cost each task more than all the other tools.
-      .describe("An app's preset key, such as linear, github or google-sheets, or a URL"),
+      .describe(
+        "An app's preset key, such as linear, github or google-sheets, an MCP URL, or api <base URL> for a REST API",
+      ),
     name: z.string().max(32).optional(),
     private: z.boolean().optional(),
   }),
@@ -104,7 +106,7 @@ const inputs = {
 
 const descriptions: Record<CarlToolName, string> = {
   connect:
-    "Send a setup link for a preset or MCP URL. Use name to label a custom server and private to limit access to the member.",
+    "Send a setup link. Use name to label a custom server or API and private to limit access to the member.",
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
   manage_connection: `${same(commandUsage.manageConnection)} A member approves disconnect first.`,
   set_tool_access: same(commandUsage.toolAccess),

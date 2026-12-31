@@ -47,6 +47,16 @@ export * from "./mcp/contracts.js";
 export * from "./mcp/outbound.js";
 export * from "./mcp/presets.js";
 export { compactInput, searchDescription, searchWords, toolSearchText } from "./mcp/tool-search.js";
+export { importOpenApi, openApiLimits } from "./rest/openapi.js";
+export {
+  argumentsNameChange,
+  genericRestTools,
+  requestLine,
+  restCredential,
+  restRequest,
+  restTarget,
+} from "./rest/request.js";
+export type { RestCredential, RestRequest, RestTarget, RestToolRow } from "./rest/request.js";
 export * from "./sealed-envelope.js";
 export * from "./agent/mcp-task.js";
 export { readPage, resultHandle, taskResultLimit } from "./agent/task-results.js";

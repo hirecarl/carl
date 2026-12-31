@@ -1,22 +1,28 @@
 import { z } from "zod";
 
-export async function readLimitedText(body: ReadableStream | null, limit: number) {
-  const reader = body?.getReader();
-  if (!reader) return;
+/** The body's text up to `limit` bytes, and whether that is all of it. */
+export async function readTextStart(body: ReadableStream, limit: number) {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = "";
   for (;;) {
     const chunk = await reader.read();
-    if (chunk.done) return text + decoder.decode();
+    if (chunk.done) return { text: text + decoder.decode(), complete: true };
     const value = z.instanceof(Uint8Array).parse(chunk.value);
-    bytes += value.byteLength;
-    if (bytes > limit) {
+    if (bytes + value.byteLength > limit) {
       await reader.cancel();
-      return;
+      text += decoder.decode(value.subarray(0, limit - bytes), { stream: true });
+      return { text, complete: false };
     }
+    bytes += value.byteLength;
     text += decoder.decode(value, { stream: true });
   }
+}
+
+export async function readLimitedText(body: ReadableStream | null, limit: number) {
+  const read = body && (await readTextStart(body, limit));
+  return read?.complete ? read.text : undefined;
 }
 
 const oauthError = z.object({

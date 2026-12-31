@@ -28,6 +28,8 @@ export const pendingCall = z.discriminatedUnion("kind", [
     connectionName: z.string().min(1),
     tool: z.string().min(1).max(128),
     args: toolArguments,
+    /** A REST API's tool: the method and address this call sends. */
+    request: z.string().optional(),
     copies: z
       .array(z.object({ toolCallId, args: toolArguments }))
       .max(maxEmailCopies - 1)
@@ -243,7 +245,12 @@ export function describePendingCall(call: PendingCall): {
   readonly connection?: string;
   readonly description?: string;
 } {
-  if (call.kind === "mcp") return { tool: call.tool, connection: call.connectionName };
+  if (call.kind === "mcp") {
+    const { tool, connectionName: connection, request } = call;
+    // The tool's name comes from the API's document, so show what the call really does.
+    const shown = request && request.length > 500 ? `${request.slice(0, 500)}…` : request;
+    return { tool, connection, ...(shown && { description: `Sends ${shown}` }) };
+  }
   const action = plain(call.args.action);
   const subject = subjects[call.tool];
   if (!action || !subject) return { tool: call.tool };
