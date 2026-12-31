@@ -20,6 +20,7 @@ import { scheduleNotesLimit, scheduleWebhookBodyLimit, startedOutside } from "./
 import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
+import { clearTaskStatus, deliverTaskReply, failTaskReply } from "./task-reply.js";
 import type { ScheduledRun, TaskDependencies, TaskInput, TaskOutcome } from "./task.js";
 import { summaryInstruction } from "./reply-summary.js";
 import { runToolLoop } from "./tool-loop.js";
@@ -314,7 +315,7 @@ async function runChatTask(
       };
       if (await requestApproval(deps.approvals, gate, state)) deps.onReplyPosted?.();
       logger.info("approval.waiting", { taskId: task.id, tool: gate.pending.tool });
-      await chat.setStatus(ref, "");
+      await clearTaskStatus(task, deps);
       return { outcome: "waiting" };
     }
     const ms = clock() - startedAt;
@@ -325,24 +326,17 @@ async function runChatTask(
       taskId: task.id,
       measurements: { ms },
     });
-    // A tool may have already posted its result privately, leaving the model nothing to add.
-    const tail = out.buffer || (out.written ? undefined : emptyReply);
-    if (out.reply) {
-      await out.reply.finish(tail);
-      deps.onReplyPosted?.();
-    }
-    if (task.capturePublicReply && out.reply && tail) publicReply += tail;
-    await deliverFiles(chat, ref, memberId, pending, false, logger);
-    logger.info("slack.reply.finished", { taskId: task.id });
   } catch (error) {
     const { reply, buffer } = out;
     if (stop?.aborted) {
-      const cleanup: Promise<unknown>[] = [chat.setStatus(ref, "")];
       // Slack may have already closed the stream; the reply stream then posts the rest instead.
       const note = `${buffer}\n\n_${stoppedMessage}_`;
-      const posted = reply ? reply.finish(note) : chat.postMessage(ref, stoppedMessage);
-      cleanup.push(posted.then(deps.onReplyPosted));
-      await settleCleanup(task.id, logger, error, cleanup);
+      await settleCleanup(task.id, logger, error, [
+        clearTaskStatus(task, deps),
+        deliverTaskReply(task, deps, false, () =>
+          reply ? reply.finish(note) : chat.postMessage(ref, stoppedMessage),
+        ),
+      ]);
       logger.info("slack.reply.finished", { taskId: task.id, outcome: "stopped" });
       return { outcome: "done" };
     }
@@ -356,25 +350,47 @@ async function runChatTask(
       (error instanceof ValidationError && error.message === stepLimitMessage)
         ? error.message
         : failureMessage);
-    const cleanup: Promise<unknown>[] = [chat.setStatus(ref, "")];
-    if (reply) cleanup.push(reply.fail(reason).then(deps.onReplyPosted));
-    else if (
-      message &&
-      task.prompt === undefined &&
-      isPrivateLimit(error) &&
-      chat.postPrivateMessage
-    )
-      cleanup.push(
-        replyPrivately(chat, ref, task.memberId, message, privateLimitAck).then(deps.onReplyPosted),
-      );
-    else if (!message || task.prompt === undefined)
-      cleanup.push(chat.postMessage(ref, reason).then(deps.onReplyPosted));
-    await settleCleanup(task.id, logger, error, cleanup);
+    const status = clearTaskStatus(task, deps);
+    if (reply) {
+      const posted = await failTaskReply(task, deps, () => reply.fail(reason));
+      await status;
+      if (!posted) throw error;
+    } else {
+      const cleanup: Promise<unknown>[] = [status];
+      if (message && task.prompt === undefined && isPrivateLimit(error) && chat.postPrivateMessage)
+        cleanup.push(
+          replyPrivately(chat, ref, task.memberId, message, privateLimitAck).then(
+            deps.onReplyPosted,
+          ),
+        );
+      else if (!message || task.prompt === undefined)
+        cleanup.push(chat.postMessage(ref, reason).then(deps.onReplyPosted));
+      await settleCleanup(task.id, logger, error, cleanup);
+    }
     logger.info("slack.reply.finished", { taskId: task.id, outcome: message ? "limit" : "error" });
     if (!message) throw error;
     return { outcome: "limit", message };
   }
-  await chat.setStatus(ref, "");
+  try {
+    // A tool may have already posted its result privately, leaving the model nothing to add.
+    const { reply } = out;
+    const tail = out.buffer || (out.written ? undefined : emptyReply);
+    if (reply) {
+      try {
+        await deliverTaskReply(task, deps, true, () => reply.finish(tail));
+      } catch (error) {
+        // No member is waiting on a scheduled run, so its own thread shows that the reply failed.
+        if (task.schedule || task.prompt !== undefined)
+          await failTaskReply(task, deps, () => reply.fail(failureMessage));
+        throw error;
+      }
+    }
+    if (task.capturePublicReply && reply && tail) publicReply += tail;
+    await deliverFiles(chat, ref, memberId, pending, false, logger);
+    logger.info("slack.reply.finished", { taskId: task.id });
+  } finally {
+    await clearTaskStatus(task, deps);
+  }
   return {
     outcome: "done",
     ...(publicReply && !stop?.aborted && { publicReply, finalStepText: finalStepText ?? "" }),

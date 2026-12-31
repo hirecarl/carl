@@ -67,6 +67,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly approvals?: ApprovalRequester;
   /** Records a confirmed reply before any remaining task cleanup. */
   readonly onReplyPosted?: () => void;
+  /** Records a notice attempt even if Slack cannot confirm it. Used to avoid a second notice. */
+  readonly onReplyNoticeAttempted?: () => void;
   readonly chat: ChatPlatform;
   readonly models: ModelKeyProvider;
   readonly telemetry: Telemetry;

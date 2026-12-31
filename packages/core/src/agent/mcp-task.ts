@@ -34,6 +34,7 @@ import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
 import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
+import { clearTaskStatus, deliverTaskReply } from "./task-reply.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
 import type { ResultReadOptions, ResultStore } from "./task-results.js";
 import { summaryInstruction } from "./reply-summary.js";
@@ -412,25 +413,27 @@ export async function runMcpTask(
       logger.info("approval.waiting", { taskId: id, tool: gate.pending?.tool });
       return { outcome: { outcome: "waiting" }, reconnect: [...reconnect] };
     }
-    answer = answer.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
-    if (privateReply) {
-      await replyPrivately(
-        chat,
-        ref,
-        memberId,
-        answer,
-        "I sent you the answer in a direct message.",
-        "markdown",
-      );
-    } else {
-      const reply = await chat.openReplyStream(ref, memberId);
-      await reply.finish(answer);
-    }
-    deps.onReplyPosted?.();
+    const finalAnswer = answer.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
+    answer = finalAnswer;
+    await deliverTaskReply(task, deps, outcome.outcome === "done" && !atCallLimit, async () => {
+      if (privateReply) {
+        await replyPrivately(
+          chat,
+          ref,
+          memberId,
+          finalAnswer,
+          "I sent you the answer in a direct message.",
+          "markdown",
+        );
+      } else {
+        const reply = await chat.openReplyStream(ref, memberId);
+        await reply.finish(finalAnswer);
+      }
+    });
     if (!stop?.aborted) await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
   } finally {
     await analysis.dispose();
-    if (!task.privateReply) await chat.setStatus(ref, "");
+    if (!task.privateReply) await clearTaskStatus(task, deps);
   }
   if (
     outcome.outcome === "done" &&

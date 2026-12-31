@@ -923,16 +923,17 @@ export class ThreadAgent extends Agent<Env> {
       by: job.memberId,
       ...(grant === "saved" && { alwaysAllowed: true }),
     });
-    const reply = { posted: false };
+    const reply = { handled: false };
     try {
       const { state } = decided;
       if (state) {
         if (!approve && row.call.tool === "take_over_browser")
           await this.browser.close(row.task_id);
         await this.resume(decided, state, approve, wiring, () => {
-          reply.posted = true;
+          if (reply.handled) return;
+          reply.handled = true;
           try {
-            // Record the confirmed reply before anything else can fail or the object restarts.
+            // Settle before cleanup or a restart can cause another notice.
             this.approvals.finish(row.id, approve ? "approved" : "rejected");
           } catch (error) {
             logger.warn("approval.reply_record.failed", { ...fields, code: errorCode(error) });
@@ -941,7 +942,7 @@ export class ThreadAgent extends Agent<Env> {
       }
     } catch (error) {
       const code = errorCode(error);
-      if (!reply.posted) return this.settleInterruptedApproval(decided, code);
+      if (!reply.handled) return this.settleInterruptedApproval(decided, code);
       logger.error("approval.resume.failed", { ...fields, code });
     }
     this.approvals.finish(row.id, approve ? "approved" : "rejected");
@@ -1335,6 +1336,7 @@ export class ThreadAgent extends Agent<Env> {
     const deps = {
       ...this.taskDeps(task, wiring, this.approvalsFor(context, wiring)),
       onReplyPosted,
+      onReplyNoticeAttempted: onReplyPosted,
     };
     const { mcp } = state;
     if (state.kind !== "mcp" || !mcp) return runTask({ ...task, signal }, deps);
