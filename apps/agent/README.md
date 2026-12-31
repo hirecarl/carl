@@ -65,6 +65,27 @@ Analysis needs no GitHub App. Its scripts run without internet access and get da
 
 **Cloudflare verification:** The Deploy button flow and running containers on Cloudflare still need a live test.
 
+### Let Carl use websites
+
+Carl can open a website in a cloud browser when no connected service covers it. The browser runs on [Cloudflare Browser Run](https://developers.cloudflare.com/browser-run/), which works on Workers Free (10 minutes a day) and Paid (10 hours a month included, then $0.09 an hour). It is off until you add the binding.
+
+1. Add this line to the root `wrangler.jsonc`, or to `env.sandbox` in `apps/agent/wrangler.jsonc` if you deploy with `pnpm deploy:sandbox`:
+
+   ```jsonc
+   "browser": { "binding": "BROWSER" },
+   ```
+
+2. Deploy. Cloudflare documents no other step or permission for the binding. If the deploy is refused, remove the line and deploy again.
+3. Ask Carl to open a public page, for example `@Carl open example.com and send me a screenshot`.
+
+To turn it off, remove the line and deploy again. For local development, add the same line: `wrangler dev` runs a local Chrome, without the live view.
+
+**Watch or take over.** When Carl opens a browser, he sends you a private message with **Watch** and **Take control**. If a site needs a sign-in, a code, a card number or a CAPTCHA, Carl asks you to do that part and press **Hand back to Carl**. He can't see the page until you do. Only the person who asked gets a link, and it opens for one minute.
+
+**Approvals.** Carl reads pages and follows links alone. Before he types, submits, buys, sends or changes anything, he shows you what he will do and waits up to 10 minutes.
+
+**Limits.** A browser stays open for up to 20 minutes, and a workspace can have two open. Its time counts toward the spend limits below and shows as server time on receipts. Sign-ins are gone when the browser closes. Carl doesn't upload or download files in it, and scheduled tasks can't use it. [ADR 0054](../../docs/adr/0054-cloud-browser.md) lists what Carl can't block.
+
 ## 5. Set spend limits or switch to OpenRouter
 
 Set `MONTHLY_CAP_USD` for the workspace and `DEFAULT_MEMBER_LIMIT_USD` for each member. Carl applies both limits to model and sandbox usage.
@@ -76,6 +97,22 @@ Workspace admins can also change these from Carl's **Home** tab in Slack. They c
 For local development, put the key and model settings in `apps/agent/.dev.vars` and restart Wrangler. A metered free model for development is `google/gemma-4-31b-it:free`. Free endpoints may log prompts or use them for training. Use non-sensitive Slack messages with those endpoints. [OpenRouter privacy policy](https://openrouter.ai/privacy)
 
 Claude Fable 5.2 and Claude Opus 5.6 are available on your own Anthropic or Amazon Bedrock account, not on hosted credits. They require 30-day prompt retention unless your account is approved for zero data retention. [Anthropic's retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+
+## Images and audio
+
+Ask Carl to draw something, then ask for a change in the same thread ("make the background blue"). Ask him to read a text aloud to get an MP3. Carl attaches the file in the thread.
+
+| Key                                   | Images                   | Spoken audio                |
+| ------------------------------------- | ------------------------ | --------------------------- |
+| `GOOGLE_GENERATIVE_AI_API_KEY`        | `gemini-nano-banana-2.1` | `gemini-3.8-flash-lite-tts` |
+| `OPENAI_API_KEY`                      | `gpt-image-2.6-flare`    | none                        |
+| Anthropic, Bedrock or OpenRouter only | none                     | none                        |
+
+Set the key as a Worker secret, or save it in App Home. With both, images go to OpenAI if the chat model is OpenAI's, else to Google. Without a suitable key, Carl says the feature is off. No Slack scope or reinstall is needed.
+
+The provider bills each call to your account, and Carl counts it toward the spend limits: about $0.03 to $0.05 an image and $0.02 a minute of speech at [Google](https://ai.google.dev/gemini-api/docs/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing) list prices on 2026-12-29. One reply can make up to three images and two audio files, within 4 MiB in total.
+
+Carl keeps the images he made in a thread for 7 days (at most 10) so you can ask for changes. He can't edit images that people attach. Speech uses the provider's standard voices and is labeled as AI-generated. More in [ADR 0053](../../docs/adr/0053-images-speech-and-transcription.md).
 
 ## Upgrade Carl
 
@@ -173,6 +210,22 @@ Scheduled tasks can use workspace skills and their creator's personal ones. Sche
 ## Scheduled tasks
 
 Mention `@carl` in Slack or send a DM with `remind me tomorrow at 9am to send the invoice` or `every Monday at 9 post a summary`. Carl shows what will run, where it will post, the next run in your Slack time zone, and an estimated cost. Reply `confirm` or `cancel` in that thread within 30 minutes.
+
+### Short intervals
+
+Use `every 5 minutes check the open alerts` or `every 2 hours post a summary` to repeat a task, from every 5 minutes to every 24 hours. You can add `with <model>` and `until <date>` as for other schedules. The preview shows how many runs that is a day and the most they can cost, and every run posts. Carl skips an interval run while the one before it is still going.
+
+### Watch a page or feed
+
+Send `@carl watch https://example.com/changelog and tell me what changed`, then reply `confirm`. Carl checks the address every hour, or as often as you say: `watch https://example.com/feed.xml every 15 minutes and summarize new posts`. The shortest interval is 5 minutes.
+
+A check without a change costs nothing and posts nothing. For an RSS or Atom feed, a change is a new entry. For a page, Carl compares the text a visitor reads, so scripts and markup don't count. The first check, made when you confirm, saves what the address holds and reports nothing. Each change starts one charged run, at most 10 an hour. What Carl read is untrusted data, so writes in that run need your approval.
+
+The address must be public HTTPS, without a user name or password, and serve a web page, plain text or a feed of up to 1 MiB. Pages that show their content only with JavaScript can't be watched. After three failed checks in a row Carl sends you one DM and checks less often until the address works again. A workspace can watch 20 addresses.
+
+`schedules`, `schedule pause|resume|delete <id>`, `schedule <id> until <date>`, handover and followers work as for other schedules. `schedule run <id>` starts a run with what the last check saw. People who can see the schedule can see the address.
+
+### Times, connections and models
 
 Use `every Monday at 9am use linear and github: write a weekly pulse` to include both connections. A schedule can use up to four connections. If any is private, send the Slack request in your DM with Carl and the results will post there. In the dashboard, select the connections when you set up the task. If access to any saved connection is lost, Carl pauses the schedule and DMs its owner.
 
@@ -346,6 +399,18 @@ Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id
 Slack admins can choose **Always allow** on eligible approval cards. Grants mainly apply in DMs and scheduled runs. Carl still asks after reading outside content, including earlier channel messages fetched for a new mention or a recalled fact. Use the `ask` command above to undo the grant.
 
 Full workspace members can ask `@Carl what are my open Linear issues this week?`, `@Carl what's in the Jira release?` or `@Carl use tavily to find recent reports`. For a custom connection, say `use <name>`, as in `@Carl use reports to find the latest summary`. Carl sends answers that use private connections by DM.
+
+### Connect a REST API
+
+For a service without an MCP server, an admin can connect its HTTP API: `@Carl connect api https://api.example.com/v1 as billing`. Add `private` to keep it to yourself. On hosted Carl you can also use **Add any REST API** on the dashboard's Connections page. Include any version prefix in the base URL, because Carl never sends a request outside it.
+
+The setup link opens a form for the credential: a bearer token, an API key in a header or query parameter, or a username and password. Enter it only there, never in Slack. You can also add the API's OpenAPI 3 document as a URL or a file, up to 4 MiB of JSON or 1 MiB of YAML. Carl then offers up to 500 of its operations as tools. Without one, Carl writes the requests itself.
+
+Carl runs GET requests without asking unless the path or arguments look like a change. If the API's GET requests can change data, choose that in the form and Carl asks each time. Admins can allow a POST, PUT or PATCH operation with `@Carl connection <id> allow <tool>`. DELETE requests, and any change on an API without an OpenAPI document, always ask.
+
+Say `use <name>` to use the API, as in `@Carl use billing to list unpaid invoices`. Carl doesn't test the credential at setup. If the API refuses it later, use `@Carl reconnect <id>`, where you can also upload a newer document. See [ADR 0050](../../docs/adr/0050-rest-api-connections.md) for the limits.
+
+### Use your connections
 
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
 

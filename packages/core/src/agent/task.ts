@@ -1,7 +1,9 @@
 import type { AnalysisServices } from "../analysis.js";
+import type { TaskBrowser } from "../browser.js";
 import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
 import type { InboundMessage } from "../inbound.js";
+import type { MediaServices, MediaStore } from "../media.js";
 import type { ModelKeyProvider, ModelSpec } from "../model.js";
 import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
@@ -37,6 +39,8 @@ export interface ScheduledRun {
   readonly payload?: string | undefined;
   readonly slackPayload?: boolean | undefined;
   readonly githubPayload?: boolean | undefined;
+  /** The payload is what a watched page or feed holds. */
+  readonly watchPayload?: boolean | undefined;
   /** A webhook-only schedule's run without a payload, such as its test run. */
   readonly noPayload?: boolean | undefined;
   /** The run after `confirm`: tools that change other systems are refused and notes aren't saved. */
@@ -79,6 +83,12 @@ export interface TaskDependencies extends StoppedBilling {
   readonly skills?: SkillSource;
   /** Runs Python for analysis. Without it, the run_python tool is not offered. */
   readonly analysis?: AnalysisServices;
+  /** Images and speech (ADR 0053), with this thread's record of them. */
+  readonly media?: MediaServices & { readonly store: MediaStore };
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
+  /** A cloud browser for a member's own request. Without it, no browser tool is offered. */
+  readonly browser?: TaskBrowser;
+  /** Without `browser`: one sentence on how an admin turns it on, for the model. */
+  readonly browserUnavailable?: string;
 }

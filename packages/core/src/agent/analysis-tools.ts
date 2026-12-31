@@ -68,6 +68,7 @@ interface AnalysisToolOptions {
   readonly billing: BillingGate;
   readonly clock: () => number;
   readonly logger: Logger;
+  /** Read before every run: opening a browser moves it. */
   readonly deadline: number;
   readonly signal: AbortSignal;
   /** The full text of a stored tool result, or undefined when the handle is unknown. */
@@ -81,7 +82,7 @@ const encoder = new TextEncoder();
  * secrets, and its only output is this reply, so a run cannot write anywhere else.
  */
 export function analysisTools(options: AnalysisToolOptions) {
-  const { services, attachments, task, billing, clock, logger, deadline } = options;
+  const { services, attachments, task, billing, clock, logger } = options;
   let used = false;
   let stopped: Error | undefined;
   let previous = Promise.resolve();
@@ -111,7 +112,8 @@ export function analysisTools(options: AnalysisToolOptions) {
   }
 
   async function run(input: z.output<typeof inputSchema>, signal: AbortSignal) {
-    const remaining = Math.floor((deadline - clock()) / 1_000) - analysisLimits.marginSeconds;
+    const remaining =
+      Math.floor((options.deadline - clock()) / 1_000) - analysisLimits.marginSeconds;
     if (remaining < analysisLimits.minSeconds)
       return "Carl has too little time left in this reply to run code.";
     const seconds = Math.min(input.timeoutSec, remaining);
@@ -241,6 +243,15 @@ export function taskAnalysis(
       dispose: () => Promise.resolve(),
     };
   }
-  const run = analysisTools({ ...options, services: analysis, billing, clock, logger });
+  const run = analysisTools({
+    ...options,
+    services: analysis,
+    billing,
+    clock,
+    logger,
+    get deadline() {
+      return options.deadline;
+    },
+  });
   return { ...run, estimate: analysisToolEstimate, instructions: [analysisInstruction] };
 }

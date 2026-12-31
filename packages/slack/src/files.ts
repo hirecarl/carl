@@ -19,6 +19,10 @@ export function validateFileSize(bytes: Uint8Array): void {
 const officeType = "application/vnd.openxmlformats-officedocument";
 const contentTypes = new Map([
   ["pdf", "application/pdf"],
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["webp", "image/webp"],
+  ["mp3", "audio/mpeg"],
   ["docx", `${officeType}.wordprocessingml.document`],
   ["pptx", `${officeType}.presentationml.presentation`],
   ["xlsx", `${officeType}.spreadsheetml.sheet`],

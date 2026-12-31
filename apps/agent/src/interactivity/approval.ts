@@ -2,14 +2,11 @@ import { APPROVAL_ACTIONS } from "@carl/slack";
 import { z } from "zod";
 import { approvalId, approvalJob, withinAckBudget } from "../job.js";
 import { errorCode } from "../wiring/config.js";
-import { readField } from "./payloads.js";
+import { buttonJson, readField, threadName } from "./payloads.js";
 import { acknowledged } from "./types.js";
 import type { InteractionRoute } from "./types.js";
 
-const buttonValue = z
-  .string()
-  .transform((text): unknown => JSON.parse(text))
-  .pipe(z.object({ thread: z.string().min(1).max(512), id: approvalId }));
+const buttonValue = buttonJson.pipe(z.object({ thread: threadName, id: approvalId }));
 const container = z.object({ channel_id: z.string(), message_ts: z.string() });
 
 /**

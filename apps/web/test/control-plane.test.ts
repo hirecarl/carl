@@ -1917,6 +1917,26 @@ it("lists and starts connections for the signed-in Slack member through the agen
     orgId: owner.org,
     action: { kind: "connect-own-app", target, private: false, app },
   });
+
+  const api = { intent: "connect-api", team: "TCONNECT", target: "https://api.example/v1" };
+  await submit({ ...api, name: "billing", private: "on" });
+  expect(run).toHaveBeenLastCalledWith({
+    workspaceId: "TCONNECT",
+    memberId: "UWebConnect",
+    orgId: owner.org,
+    action: { kind: "connect-api", target: api.target, name: "billing", private: true },
+  });
+  await submit({ ...api, name: "" });
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: { kind: "connect-api", target: api.target, private: false },
+    }),
+  );
+  const refusedRuns = run.mock.calls.length;
+  await expect(
+    submit({ ...api, name: "", target: "http://api.example/v1" }),
+  ).resolves.toMatchObject({ notice: "Check the connection details and try again." });
+  expect(run).toHaveBeenCalledTimes(refusedRuns);
 });
 
 it("creates and uploads skills from the dashboard, and refuses files that aren't a skill", async () => {

@@ -10,6 +10,7 @@ import {
   ToolLimitError,
   ValidationError,
   auditRetentionMs,
+  browserLimits,
   auditRowLimit,
   describeSchedule,
   githubScheduleRepo,
@@ -84,6 +85,7 @@ import {
   ownAppPurpose,
   preRegisteredSignIn,
 } from "./mcp/oauth.js";
+import { RestClient } from "./mcp/rest.js";
 import { McpStore } from "./mcp/store.js";
 import { WorkspaceMcp, mcpSetupRequired } from "./mcp/workspace.js";
 import type {
@@ -237,6 +239,14 @@ const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
   .optional();
+
+const browserClaimsKey = "open-browsers";
+const browserClaims = z.array(z.object({ id: reservationId, expiresAt: z.int() })).default([]);
+
+async function openBrowsers(storage: DurableObjectTransaction) {
+  const claims = browserClaims.parse(await storage.get(browserClaimsKey));
+  return claims.filter(({ expiresAt }) => expiresAt > Date.now());
+}
 
 export class WorkspaceAgent extends Agent<Env> {
   private services?: {
@@ -476,13 +486,16 @@ export class WorkspaceAgent extends Agent<Env> {
         const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
         return { role, choices, defaultModel };
       },
-      arm: async (payload) =>
+      arm: async (payload, repeating) =>
         (
-          await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
-            idempotent: true,
-            retry: { maxAttempts: 3 },
-          })
+          await this.schedule(
+            new Date(payload.occurrence),
+            repeating ? "fireCadence" : "fireSchedule",
+            payload,
+            { idempotent: true, retry: { maxAttempts: 3 } },
+          )
         ).id,
+      paused: () => carlPaused(this.env),
       cancel: (id) => this.cancelSchedule(id),
       enqueue: async (job) => {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
@@ -593,6 +606,7 @@ export class WorkspaceAgent extends Agent<Env> {
         chat,
         currentOrg,
         audit: this.audit.setting,
+        rest: new RestClient(store, cipher, allowPrivate),
         webUrl: config.CARL_MODE === "hosted" ? config.CARL_WEB_URL : undefined,
         client: new WorkspaceMcpClient(
           this.mcp,
@@ -1112,6 +1126,11 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.schedulesFor().fire(scheduleOccurrence.parse(payload), id);
   }
 
+  /** Timers of interval and watch schedules. See `ScheduleServices.arm`. */
+  fireCadence(payload: ScheduleOccurrence, timer?: { id: string }) {
+    return this.fireSchedule(payload, timer);
+  }
+
   offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
     const request = handoverRequest.parse(raw);
     return this.schedulesFor(request.workspaceId).offerHandover(request);
@@ -1527,6 +1546,28 @@ export class WorkspaceAgent extends Agent<Env> {
       taskId: held.taskId,
       actualMicroUsd: settled.amount,
       releasedMicroUsd: held.amount - settled.amount,
+    });
+  }
+
+  /** Counts open browsers per workspace. A claim that nobody released ends by itself. */
+  async claimBrowser(id: ReservationId, expiresAt: number): Promise<boolean> {
+    const claim = { id: reservationId.parse(id), expiresAt: z.int().parse(expiresAt) };
+    return this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      if (open.length >= browserLimits.perWorkspace) return false;
+      await storage.put(browserClaimsKey, [...open, claim]);
+      return true;
+    });
+  }
+
+  async releaseBrowser(id: ReservationId): Promise<void> {
+    const claim = reservationId.parse(id);
+    await this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      await storage.put(
+        browserClaimsKey,
+        open.filter((other) => other.id !== claim),
+      );
     });
   }
 

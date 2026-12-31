@@ -46,6 +46,12 @@ export interface Connection {
 export type Action =
   | { readonly kind: "connect"; readonly target: string; readonly private: boolean }
   | {
+      readonly kind: "connect-api";
+      readonly target: string;
+      readonly private: boolean;
+      readonly name?: string;
+    }
+  | {
       readonly kind: "connect-own-app";
       readonly target: string;
       readonly private: boolean;
