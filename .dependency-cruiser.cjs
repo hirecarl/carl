@@ -30,7 +30,7 @@ module.exports = {
     {
       name: "only-tests-import-testing",
       severity: "error",
-      from: { pathNot: ["\\.test\\.ts$", "^packages/testing/"] },
+      from: { pathNot: ["\\.test\\.ts$", "^apps/agent/test/fixtures/", "^packages/testing/"] },
       to: { path: "^(packages/testing/|@carl/testing(?:/|$))" },
     },
     {

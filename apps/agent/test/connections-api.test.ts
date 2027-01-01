@@ -1642,3 +1642,36 @@ hosted("saves settings and spend limits when the audit insert fails", async () =
     }),
   ).resolves.toEqual([]);
 });
+
+hosted("shows and changes a connection's level, and refuses a member left out", async () => {
+  const { team, org } = await install("access-level");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const member = { ...caller, memberId: memberId.parse("U_WEB_MEMBER") };
+  expect((await startTavily(caller)).status).toBe(302);
+  const [connection] = (await api().list(caller)).connections;
+  const id = connection?.id ?? "";
+
+  await expect(
+    api().run({ ...member, action: { kind: "members", id, level: "read" } }),
+  ).resolves.toMatchObject({
+    text: expect.stringContaining("Only the connection's owner") as string,
+  });
+  await api().run({ ...caller, action: { kind: "members", id, level: "read" } });
+  await expect(api().detail({ ...caller, id })).resolves.toMatchObject({
+    connection: { readOnly: true, setsLevel: true },
+  });
+  await expect(api().detail({ ...member, id })).resolves.toMatchObject({
+    connection: { readOnly: true },
+  });
+
+  await expect(
+    api().changeSettings({
+      ...caller,
+      action: { kind: "member-access", mode: "chosen", members: [] },
+    }),
+  ).resolves.toEqual({ notice: "Saved who can use Carl." });
+  await expect(api().settings(caller)).resolves.toMatchObject({ chosenMembers: [] });
+  await expect(api().list(member)).resolves.toMatchObject({ role: "ineligible" });
+  await expect(api().detail({ ...member, id })).resolves.toEqual({ role: "ineligible" });
+  await expect(api().settings(member)).resolves.toEqual({ role: "ineligible" });
+});

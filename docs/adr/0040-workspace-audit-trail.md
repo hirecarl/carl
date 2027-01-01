@@ -15,6 +15,8 @@ Log changes to an existing schedule's webhook with the schedule ID. If a setting
 
 The hosted dashboard checks Slack membership and workspace admin access without a plan check. It reads settled charges for the selected workspace and top-ups for the organization that funds it from the existing billing ledgers. Skip zero-cost settlements and group charges by task and member using the latest paid settlement time. All events can show up to 200 spend entries alongside the retained audit events. The Spend filter shows up to 1,000 spend entries.
 
+An admin can download the log as CSV from the Activity log page: a range of UTC days with the page's filter, up to 10,000 rows, newest first, in pages of 500. The agent checks admin access on every page, each export is recorded in the log, and cells that a spreadsheet would run as formulas are neutralized. An export holds no more than the log retains.
+
 ## Consequences
 
 The log starts collecting decisions and settings changes when this ships. Existing settled charges and top-ups can appear immediately. Instructions, prompts, messages, tool arguments, and credentials stay out of the audit table.

@@ -6,6 +6,7 @@ import {
   connectionAction,
   memoryAction,
   scheduleAction,
+  scheduleEditAction,
   toolAccess,
 } from "../commands.js";
 import type { CarlToolName } from "../commands.js";
@@ -50,7 +51,15 @@ export interface CarlCommands {
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
 const scheduleManagement = z.object({
   id: scheduleId,
-  action: z.enum([...scheduleAction.options, "set_end_date", "handover", "follow", "unfollow"]),
+  action: z.enum([
+    ...scheduleAction.options,
+    ...scheduleEditAction.options,
+    "set_end_date",
+    "handover",
+    "follow",
+    "unfollow",
+  ]),
+  value: z.string().min(1).max(2_000).optional(),
   endDate: z.string().max(64).nullable().optional(),
   member: memberId.optional(),
 });
@@ -113,7 +122,7 @@ const descriptions: Record<CarlToolName, string> = {
   create_schedule: `Draft to confirm. Examples: \`${commandUsage.recurringWithEnd}\`, \`on message "phrase" in <#C1>: task\`, \`watch <URL> every 5 minutes\`. model: requested ID.`,
   list_schedules: `List schedules and IDs. ${same(commandUsage.schedules)}`,
   manage_schedule:
-    "Follow/unfollow result DMs. Delete asks first. set_end_date takes endDate or null. handover takes a Slack member ID.",
+    "set_task/time/model draft with value. Reply confirm to save. set_end_date takes endDate or null. handover takes member ID. Delete asks first.",
   list_schedule_runs: same(commandUsage.scheduleRuns),
   schedule_webhook: `${same(commandUsage.scheduleWebhook)} Create also replaces the URL. A member approves delete first.`,
   remember: `Save a fact for this conversation. ${same(commandUsage.remember)}`,

@@ -137,7 +137,7 @@ export async function runMcpTask(
   const attachments = new Attachments();
   const pending = attachments.files;
   const saved = task.resume?.state;
-  const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted ?? task.outside);
   const browser = taskBrowser(deps, {
     attachments,
     gate,
@@ -149,8 +149,7 @@ export async function runMcpTask(
     },
   });
   const { signal } = browser;
-  const { schedule } = task;
-  const outside = startedOutside(schedule, saved);
+  const outside = startedOutside(task, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   let grantUntrusted =
     (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
@@ -437,9 +436,8 @@ export async function runMcpTask(
   }
   if (
     outcome.outcome === "done" &&
-    task.capturePublicReply &&
+    (privateReply ? task.capturePrivateReply : task.capturePublicReply) &&
     finalText &&
-    !privateReply &&
     !stop?.aborted
   ) {
     outcome = { outcome: "done", publicReply: answer };

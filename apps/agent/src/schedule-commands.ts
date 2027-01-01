@@ -1,5 +1,4 @@
 import {
-  ModelPriceUnavailableError,
   chatCommand,
   commandUsage,
   describeSchedule,
@@ -16,21 +15,9 @@ import {
   scheduleAction,
   scheduleWebhookBodyLimit,
   scheduleZone,
-  findMcpPreset,
 } from "@carl/core";
-import type {
-  InboundMessage,
-  Logger,
-  MemberProfiles,
-  MicroUsd,
-  ModelSpec,
-  OrgId,
-  RepoAccess,
-} from "@carl/core";
-import { parseGitHubReference } from "@carl/github";
+import type { InboundMessage } from "@carl/core";
 import { sameModel } from "./model-choices.js";
-import { mcpSetupRequired, scheduleClauseNames } from "./mcp/workspace.js";
-import type { RouteResult } from "./mcp/workspace.js";
 import type {
   ScheduleChange,
   ScheduleFollowChange,
@@ -39,48 +26,32 @@ import type {
 } from "./schedule-records.js";
 import { escapeSlack } from "@carl/slack";
 import { channelLink, slackScheduleDescription } from "./schedule-handover-card.js";
+import {
+  draftScheduleEdit,
+  editedScheduleReply,
+  parseScheduleEdit,
+  scheduleEditConflict,
+} from "./schedule-edit-commands.js";
+import {
+  confirmSchedulePrompt,
+  frequencyLines,
+  missingSchedule,
+  readProfile,
+  routeSchedulePrompt,
+  scheduleCodingLines,
+  scheduleConnectionLines,
+  schedulePromptText,
+  scheduleQuote,
+} from "./schedule-preview.js";
+import type { ScheduleCommands, ScheduleCommandsStore } from "./schedule-preview.js";
 import { shortSlackPrompt } from "./slack-text.js";
-import { errorCode } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 import { webhookRunsPerWindow } from "./workspace-schedules.js";
 
-type ScheduleCommandsStore = Pick<
-  WorkspaceAgent,
-  | "saveScheduleDraft"
-  | "confirmScheduleDraft"
-  | "cancelScheduleDraft"
-  | "listWorkspaceSchedules"
-  | "listFollowedSchedules"
-  | "changeScheduleFollow"
-  | "changeSchedule"
-  | "changeScheduleEndDate"
-  | "listScheduleRuns"
-  | "changeScheduleWebhook"
-  | "offerScheduleHandover"
->;
 type SavedSchedule = Extract<
   Awaited<ReturnType<WorkspaceAgent["confirmScheduleDraft"]>>,
   { kind: "saved" }
 >;
-
-export interface ScheduleCommands {
-  readonly store: () => Promise<ScheduleCommandsStore>;
-  readonly profiles: MemberProfiles;
-  readonly logger: Logger;
-  readonly orgId: OrgId | undefined;
-  readonly clock: () => number;
-  readonly defaultModel: ModelSpec;
-  readonly modelChoices: readonly ModelSpec[];
-  readonly quote: (prompt: string, webhook: boolean, model: ModelSpec) => MicroUsd;
-  readonly githubAccess?: (repo: string) => Promise<RepoAccess>;
-  readonly route?: (prompt: string) => Promise<RouteResult>;
-  /** The agent's public origin. Schedule webhooks need it. */
-  readonly agentUrl: string | undefined;
-  /** Sends text only the member sees. The command's reply says where it went. */
-  readonly sendPrivately: (text: string) => Promise<void>;
-  /** Runs a test of a schedule `confirm` just saved, after the reply is posted. */
-  readonly testRun?: (schedule: ScheduleRecord) => void;
-}
 
 export const scheduleHelp =
   `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.interval}\`, \`${commandUsage.watch}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
@@ -90,6 +61,7 @@ export const scheduleHelp =
   `\`${commandUsage.scheduleRuns}\` for recent runs and \`${commandUsage.scheduleWebhook}\` for a webhook URL. ` +
   `To end a recurring schedule, try \`${commandUsage.recurringWithEnd}\`. ` +
   `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.` +
+  ` To edit a schedule, use \`${commandUsage.setScheduleTask}\`, \`${commandUsage.setScheduleTime}\` or \`${commandUsage.setScheduleModel}\`.` +
   " Use `schedule <id> handover @member` to offer a handover. " +
   "Use `schedule follow <id>` for result DMs or `schedule unfollow <id>` to stop. DM Carl `schedules` to see what you follow.";
 const noDraft =
@@ -97,10 +69,6 @@ const noDraft =
 const webhookSetup =
   "Schedule webhooks need `CARL_AGENT_URL`, the public URL of Carl's agent. Ask whoever runs Carl to set it.";
 const forbidden = "Only the creator or a workspace admin or owner can change this schedule.";
-
-function missingSchedule(id: string) {
-  return `I couldn't find schedule ${id}. Use \`schedules\` to check the ID.`;
-}
 
 function endLine(endAt: number | null, tz: string) {
   return endAt === null ? [] : [`Ends: ${formatScheduleEnd(endAt, tz)}`];
@@ -202,18 +170,6 @@ function changeReply(
   }
 }
 
-async function readProfile(
-  { profiles, logger }: ScheduleCommands,
-  { workspaceId, userId }: InboundMessage,
-): ReturnType<MemberProfiles["memberProfile"]> {
-  try {
-    return await profiles.memberProfile(workspaceId, userId);
-  } catch (error) {
-    logger.warn("schedule.member_profile.failed", { code: errorCode(error) });
-    return { isAdmin: false };
-  }
-}
-
 /** Replies to a saved schedule, sends a webhook URL privately, and queues the test run. */
 async function savedReply(
   message: InboundMessage,
@@ -249,7 +205,13 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
     const result = await (await deps.store()).confirmScheduleDraft(owner);
     if (result.kind === "missing") return missingDraft;
     if (result.kind === "elapsed") return "That time has passed. Send a new scheduling request.";
-    if (result.kind === "model_refused" || result.kind === "connection_refused")
+    if (result.kind === "edit_conflict") return scheduleEditConflict(result.id, result.reason);
+    if (result.kind === "edited") return editedScheduleReply(result.schedule);
+    if (
+      result.kind === "model_refused" ||
+      result.kind === "connection_refused" ||
+      result.kind === "edit_refused"
+    )
       return result.error;
     return savedReply(message, deps, result);
   }
@@ -261,6 +223,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
   if (!explicit) return;
   if (/^(schedules|schedule\s+list)$/i.test(command)) return listSchedules(message, deps);
   if (/^schedule\b/i.test(command)) {
+    const edit = parseScheduleEdit(command);
+    if (edit) return draftScheduleEdit(message, deps, edit.id, edit.action, edit.value);
     const [, handoverId, recipient] =
       /^schedule\s+([a-z2-7]{6})\s+handover\s+(cancel|<@[A-Z0-9_]+>)$/i.exec(command) ?? [];
     if (handoverId && recipient) {
@@ -448,23 +412,6 @@ export async function changeWebhook(
   }
 }
 
-const minutesPerDay = 24 * 60;
-
-/** How often an interval or watch schedule runs, and what that can add up to. */
-function frequencyLines(rule: ScheduleRecord["rule"], daily: string | undefined) {
-  if (rule.kind === "interval") {
-    const runs = String(Math.ceil(minutesPerDay / rule.minutes));
-    return [
-      `That is up to ${runs} runs and posts a day${daily ? `, about ${daily} a day at most` : ""}. A run is skipped while the one before it is still going.`,
-    ];
-  }
-  if (rule.kind !== "watch") return [];
-  const most = Math.min(Math.ceil(minutesPerDay / rule.minutes), webhookRunsPerWindow * 24);
-  return [
-    `Checks are free. Only a change starts a run, so at most ${String(most)} a day and ${String(webhookRunsPerWindow)} an hour. Writes in those runs ask you first.`,
-  ];
-}
-
 /** Saves a draft from a scheduling request and previews it, or says why it can't. */
 export async function draftSchedule(
   message: InboundMessage,
@@ -503,28 +450,15 @@ export async function draftSchedule(
   if (next === undefined && !webhook && !event)
     return "That time has passed. Choose a future time.";
 
-  if (!deps.route && scheduleClauseNames(prompt).some((name) => findMcpPreset(name)))
-    return mcpSetupRequired;
-  const route = await deps.route?.(prompt);
-  if (route?.kind === "refused") return route.message;
-  const connections = route?.kind === "connections" ? route.connections : [];
-  const personal = connections.find((connection) => connection.private);
+  const route = await routeSchedulePrompt(prompt, deps);
+  if ("error" in route) return route.error;
+  const { connections, personal } = route;
   if (personal && (trigger !== "direct" || !channelId.startsWith("D"))) {
     return `${escapeSlack(personal.name)} is a private connection, so this schedule can only post in your DM with Carl. Send the request to Carl in a direct message.`;
   }
-
-  let cost: string | undefined;
-  let daily: string | undefined;
-  try {
-    const micros = deps.quote(prompt, webhook || event, model ?? deps.defaultModel);
-    const perRun = Math.ceil(micros / 10_000) * 10_000;
-    cost = formatUsd(microUsd(perRun));
-    if (rule.kind === "interval")
-      daily = formatUsd(microUsd(perRun * Math.ceil(minutesPerDay / rule.minutes)));
-  } catch (error) {
-    if (!(error instanceof ModelPriceUnavailableError)) throw error;
-    if (!model) return error.message;
-  }
+  const quote = scheduleQuote(deps, prompt, rule, webhook || event, model ?? null);
+  if ("error" in quote) return quote.error;
+  const { cost, daily } = quote;
   const destination = messageTs === threadTs ? null : threadTs;
   const refusal = await (
     await deps.store()
@@ -539,15 +473,10 @@ export async function draftSchedule(
   });
   if (refusal) return refusal.error;
   const location = channelLink(channelId);
-  const escapedPrompt = escapeSlack(prompt);
-  const previewPrompt =
-    rule.kind === "once"
-      ? escapedPrompt.replace(/^Remind &lt;(@[A-Z0-9_]+)&gt; to /, "Remind <$1> to ")
-      : escapedPrompt;
   return [
-    `*Prompt*\n${previewPrompt}`,
+    `*Prompt*\n${schedulePromptText(prompt, rule)}`,
     `Posts in ${destination ? `this thread in ${location}` : location}.`,
-    ...connections.map(({ name, id }) => `Uses the ${escapeSlack(name)} connection (\`${id}\`).`),
+    ...scheduleConnectionLines(connections),
     ...(personal ? ["Its results post only in this DM because it uses a private connection."] : []),
     next === undefined
       ? webhook
@@ -563,9 +492,7 @@ export async function draftSchedule(
       ? `Uses model \`${modelOptionValue(model)}\`.`
       : `Uses the workspace default model at run time (currently \`${escapeSlack(modelOptionValue(deps.defaultModel))}\`).`,
     ...(zone.success ? [] : ["I couldn't find a valid Slack profile time zone, so I'm using UTC."]),
-    cost
-      ? `Estimated cost up to ${cost} per run.`
-      : "A cost estimate is unavailable for this model.",
+    quote.line,
     ...frequencyLines(rule, daily),
     ...(event
       ? ["Carl charges each run to you."]
@@ -576,8 +503,8 @@ export async function draftSchedule(
               ? "Confirming runs a test now at the same estimated cost."
               : "Confirming runs a test now.",
           ]),
-    ...(!event && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
+    ...scheduleCodingLines(prompt, event),
     `People in the destination channel and workspace admins and owners can see part of this prompt${watch ? " and the address" : ""} in \`schedules\`.`,
-    "Reply `confirm` in this thread to save it, or `cancel`.",
+    confirmSchedulePrompt,
   ].join("\n");
 }

@@ -20,3 +20,4 @@ export * from "./hosted-access.js";
 export { dailyOrgSpend } from "./daily-spend.js";
 export { taskCharges } from "./task-charges.js";
 export { usageExport } from "./usage-export.js";
+export * from "./workspace-wipe.js";

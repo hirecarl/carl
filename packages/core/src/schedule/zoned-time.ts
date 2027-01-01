@@ -36,18 +36,22 @@ export const minIntervalMinutes = 5;
 export const maxIntervalMinutes = 24 * 60;
 const intervalMinutes = z.int().min(minIntervalMinutes).max(maxIntervalMinutes);
 
-export const scheduleRule = z.discriminatedUnion("kind", [
+export const clockScheduleRule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("interval"), minutes: intervalMinutes }),
-  z.object({
-    kind: z.literal("watch"),
-    url: z.url({ protocol: /^https$/ }).max(2_000),
-    minutes: intervalMinutes,
-  }),
   z.object({ kind: z.literal("once"), date: isoDate, time: wallTime }),
   z.object({
     kind: z.literal("weekly"),
     days: z.array(z.int().min(0).max(6)).min(1).max(7),
     time: wallTime,
+  }),
+]);
+
+export const scheduleRule = z.discriminatedUnion("kind", [
+  ...clockScheduleRule.options,
+  z.object({
+    kind: z.literal("watch"),
+    url: z.url({ protocol: /^https$/ }).max(2_000),
+    minutes: intervalMinutes,
   }),
   z.object({ kind: z.literal("webhook") }),
   githubScheduleRule,

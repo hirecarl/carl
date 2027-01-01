@@ -6,6 +6,7 @@ import { loadWorkspaceData } from "./dashboard-settings.js";
 function title({ kind, channelId, prompt }: ActivityRow, names: ReadonlyMap<string, string>) {
   if (kind === "schedule") return prompt ?? "Scheduled task";
   if (kind === "test") return "Test run of a scheduled task";
+  if (kind === "api") return "An app used your API token";
   if (channelId.startsWith("D")) return "You messaged Carl";
   const name = names.get(channelId);
   // Private, shared and archived channels aren't in the directory, and it can be unavailable.

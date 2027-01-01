@@ -1,4 +1,4 @@
-import { auditFilter } from "@carl/core";
+import { auditExportLimit, auditFilter } from "@carl/core";
 import type { AuditFilter } from "@carl/core";
 import { Link } from "react-router";
 import { auditPage } from "../../src/audit.js";
@@ -20,7 +20,7 @@ const labels = {
 } satisfies Record<AuditFilter, string>;
 
 export default function ActivityLog({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
-  const { filter, notice, rows, team } = loaderData;
+  const { days, filter, notice, rows, team } = loaderData;
   return (
     <>
       <PageTitle title="Activity log">Recent workspace events. Times are in UTC.</PageTitle>
@@ -39,6 +39,24 @@ export default function ActivityLog({ loaderData }: Pick<Route.ComponentProps, "
               </Link>
             ))}
           </nav>
+          <form className="inline-form" action="/app/activity-log.csv">
+            <input type="hidden" name="team" value={team} />
+            <input type="hidden" name="type" value={filter} />
+            <label>
+              From{" "}
+              <input className="field" type="date" name="from" defaultValue={days.from} required />
+            </label>
+            <label>
+              To <input className="field" type="date" name="to" defaultValue={days.to} required />
+            </label>
+            <button className="btn" type="submit">
+              Download CSV
+            </button>
+          </form>
+          <p>
+            The file holds up to {auditExportLimit.toLocaleString("en-US")} events of the chosen
+            filter. The download is recorded in this log.
+          </p>
           <section className="panel table-scroll" aria-label="Activity log entries">
             {rows.length ? (
               <table>

@@ -53,6 +53,8 @@ interface RuntimeOptions {
   readonly storage: DurableObjectStorage;
   readonly config: ReturnType<typeof agentConfig>;
   readonly install: () => Promise<KnowledgeInstall | undefined>;
+  /** When the workspace was last wiped. Carl reads no history from before it. */
+  readonly since: () => number | undefined;
   readonly model: KnowledgeModel;
   readonly logger: Logger;
 }
@@ -216,6 +218,7 @@ export class KnowledgeRuntime {
               ? Math.min(15, config.HISTORY_PAGE_SIZE)
               : config.HISTORY_PAGE_SIZE,
           days: config.BACKFILL_DAYS,
+          since: this.options.since() ?? 0,
         },
         active,
         now,

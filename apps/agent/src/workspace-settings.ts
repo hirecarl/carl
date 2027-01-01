@@ -36,6 +36,10 @@ const modelKey = "default_model";
 const alwaysAllowKey = "always_allow_button";
 const instructionsKey = "workspace_instructions";
 const sealedKey = (provider: KeyProvider) => `model_key:${provider}`;
+const chosenMembersKey = "chosen_members";
+
+/** The members an admin limited Carl to (ADR 0058). */
+export const chosenMembersInput = z.array(memberId).max(100);
 
 /** Workspace settings chosen in App Home, kept in the WorkspaceAgent's SQLite. */
 export class WorkspaceSettings {
@@ -76,6 +80,23 @@ export class WorkspaceSettings {
     const value = workspaceInstructionsInput.parse(text);
     if (value) this.set(instructionsKey, value, setBy, now);
     else this.sql`DELETE FROM workspace_settings WHERE key = ${instructionsKey}`;
+  }
+
+  /** Null means everyone in the workspace may use Carl. Admins always may. */
+  chosenMembers(): MemberId[] | null {
+    const value = this.get(chosenMembersKey);
+    if (value === undefined) return null;
+    const parsed = chosenMembersInput.safeParse(JSON.parse(value));
+    // An unreadable list leaves only the admins in, never everyone.
+    return parsed.success ? parsed.data : [];
+  }
+
+  setChosenMembers(members: MemberId[] | null, setBy: MemberId, now: number) {
+    if (members === null) this.sql`DELETE FROM workspace_settings WHERE key = ${chosenMembersKey}`;
+    else {
+      const value = JSON.stringify(chosenMembersInput.parse(members));
+      this.set(chosenMembersKey, value, setBy, now);
+    }
   }
 
   /** The sealed envelope; only the WorkspaceAgent can open it. */

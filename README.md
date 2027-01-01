@@ -76,6 +76,8 @@ You can also [schedule a reminder or recurring task](apps/agent/README.md#schedu
 
 Save how your team does a job as a [skill](apps/agent/README.md#skills), and Carl follows it whenever it fits. Try `@Carl skill add weekly-report`.
 
+On hosted Carl you can also start tasks from scripts and other AI apps, with a [REST API, an MCP server and an OpenAI-compatible endpoint](apps/agent/README.md#api).
+
 With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report, a Word document or a slide deck with tables and charts. Carl attaches the file in the thread.
 
 Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
@@ -115,6 +117,8 @@ Carl can also watch a public page or feed and only run when it changes: `@Carl w
 To choose a model for this schedule, use `@Carl every Monday at 9 with claude-opus-5-5 post a summary`. The model must be available in your workspace's model settings.
 
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
+
+Use `@Carl schedules` to find the ID of a schedule you created. Change it with `@Carl schedule <id> task: <new task>`, `@Carl schedule <id> time: <new timing>` or `@Carl schedule <id> model <model id|default>`. Reply `confirm` in the preview's thread to save the change.
 
 **4. Notes to action items.** Needs no integrations.
 

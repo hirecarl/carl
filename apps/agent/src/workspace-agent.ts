@@ -10,6 +10,7 @@ import {
   ToolLimitError,
   ValidationError,
   auditRetentionMs,
+  auditExportPageSize,
   browserLimits,
   auditRowLimit,
   describeSchedule,
@@ -32,6 +33,7 @@ import {
   graceNudge,
 } from "@carl/core";
 import type {
+  AuditCursor,
   AuditRow,
   AuditSetting,
   DeferredStoppedCharge,
@@ -63,9 +65,13 @@ import {
   slackErrorCode,
 } from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
-import { Agent } from "agents";
+import { Agent, getAgentByName } from "agents";
 import { z } from "zod";
+import { threadAgentName } from "./job.js";
 import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-status.js";
+import { apiAccessChange, apiCaller, apiJob, isApiTask } from "./public-api/contracts.js";
+import type { ApiJob, ApiResult, apiRequest } from "./public-api/contracts.js";
+import { WorkspaceApi } from "./public-api/workspace-api.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
@@ -100,6 +106,7 @@ import type {
 import {
   draftOwner,
   draftSchedule,
+  scheduleEditDraft,
   newSchedule,
   handoverDecision,
   handoverRequest,
@@ -152,10 +159,16 @@ import { modeServices } from "./wiring/mode.js";
 import { carlPaused } from "./pause.js";
 import { bedrockCredentials } from "./wiring/model.js";
 import { generationId, lookupGeneration } from "./wiring/openrouter-stopped.js";
+import { reservationKeyPrefix } from "./wiring/workspace.js";
 import type { BillingAccount, WorkspaceBilling } from "./wiring/workspace.js";
 import { WorkspaceActivity, activityChange, activityScope } from "./workspace-activity.js";
 import type { ActivityChange } from "./workspace-activity.js";
-import { WorkspaceAudit, approvalAudit, auditRequest } from "./workspace-audit.js";
+import {
+  WorkspaceAudit,
+  approvalAudit,
+  auditExportRequest,
+  auditRequest,
+} from "./workspace-audit.js";
 import type { ApprovalAudit } from "./workspace-audit.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
@@ -182,7 +195,9 @@ import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
-import { WorkspaceSettings } from "./workspace-settings.js";
+import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
+import { WorkspaceWipe } from "./workspace-wipe.js";
+import { permalinkThread } from "./schedule-report.js";
 import {
   WorkspaceSkills,
   savedSkill,
@@ -193,6 +208,7 @@ import {
 import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
+const wipeTickSeconds = 60;
 // Cloudflare can retain a queue delivery for up to 14 days.
 const dropNoticeTtlMs = 14 * claimTtlMs;
 const dropNoticePrefix = "drop-notice:";
@@ -205,6 +221,8 @@ const spendRequest = z.object({
   modelSpec: modelSpec.optional(),
 });
 const eventIdentifier = z.string().min(1);
+const claimDeliveryId = eventIdentifier.optional();
+const deliveryAttempts = z.int().positive().optional();
 const expectedOrgId = orgId.optional();
 const stoppedRetrySeconds = 60;
 const stoppedDeadlineMs = 24 * 60 * 60 * 1_000;
@@ -229,6 +247,12 @@ type ReserveResult =
 export type TaskAdmission =
   { kind: "ok" } | { kind: "plan_inactive" } | { kind: "no_key" } | { kind: "not_installed" };
 
+const admissionRefusals = {
+  plan_inactive: "plan_inactive",
+  no_key: "no_model_key",
+  not_installed: "unavailable",
+} as const;
+
 const alwaysAllowRequest = z.object({
   workspaceId,
   actor: mcpActor,
@@ -238,6 +262,11 @@ const alwaysAllowRequest = z.object({
 });
 const alwaysAllowClick = alwaysAllowRequest.extend({ expiresAt: z.int(), id: z.string().min(1) });
 const alwaysAllowSetting = z.object({ workspaceId, setBy: memberId, shown: z.boolean() });
+const chosenMembersChange = z.object({
+  workspaceId,
+  setBy: memberId,
+  members: chosenMembersInput.nullable(),
+});
 
 const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
@@ -284,7 +313,10 @@ export class WorkspaceAgent extends Agent<Env> {
     currentOrg: () => Promise<OrgId | undefined>;
   };
   private autoTopUp?: WorkspaceAutoTopUp;
+  private api?: WorkspaceApi;
   private skills?: WorkspaceSkills;
+  private readonly wipe = new WorkspaceWipe(this.ctx.storage);
+  private wipeDeps?: Parameters<WorkspaceWipe["tick"]>[0];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -367,6 +399,7 @@ export class WorkspaceAgent extends Agent<Env> {
           if ((orgId ?? null) !== schedule.orgId) return null;
           const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
           if (!(await slack.isFullWorkspaceMember(account, member))) return null;
+          if (!(await this.mayUseCarl(account, member))) return null;
           const { channelId, creator } = schedule;
           const canAccess = channelId.startsWith("D")
             ? member === creator && (await new SlackChannels(token).openDm(member)) === channelId
@@ -405,6 +438,8 @@ export class WorkspaceAgent extends Agent<Env> {
         }
       },
       deactivated: (member) => chat.isDeactivated(account, member),
+      mayUse: (member) => this.mayUseCarl(account, member),
+      role: (member) => chat.memberRole(account, member),
       connectionError: async ({ channelId, memberId }, orgId, ids) => {
         const route = await this.mcpScheduleRoute({
           actor: { memberId, orgId },
@@ -416,7 +451,7 @@ export class WorkspaceAgent extends Agent<Env> {
         if (personal && !channelId.startsWith("D"))
           return `${escapeSlack(personal.name)} is a private connection. Schedule results must go to your DM with Carl.`;
       },
-      notifyAdmins: async (schedule) => {
+      notifyAdmins: async (schedule, why) => {
         const { id, creator, status } = schedule;
         try {
           const recipients = (await admins.list())
@@ -442,7 +477,7 @@ export class WorkspaceAgent extends Agent<Env> {
             status === "done"
               ? `Carl skipped a run of finished schedule ${id}`
               : `Carl paused schedule ${id}`;
-          const text = `${outcome} because its owner is deactivated in Slack. ${action}`;
+          const text = `${outcome} because its owner ${why}. ${action}`;
           for (const member of recipients) {
             try {
               await chat.postDirectMessage(account, member, text);
@@ -469,6 +504,8 @@ export class WorkspaceAgent extends Agent<Env> {
             return "Schedules that post to the owner's DM cannot be handed over.";
           if (!(await chat.isFullWorkspaceMember(account, member)))
             return "The recipient must be an active full member of this Slack workspace.";
+          if (!(await this.mayUseCarl(account, member)))
+            return "A workspace admin hasn't let the recipient use Carl.";
           if (schedule.connectionIds.length) {
             const selected = await this.mcpTools({
               actor: { memberId: member, orgId: schedule.orgId ?? undefined },
@@ -558,6 +595,42 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
     });
     this.planUrl = mode.topUpUrl;
+    this.api = new WorkspaceApi({
+      storage: this.ctx.storage,
+      workspace: account,
+      logger,
+      currentOrg,
+      audit: (org, actor, detail) => {
+        this.audit.record(org, {
+          id: crypto.randomUUID(),
+          at: Date.now(),
+          actor,
+          detail,
+          link: null,
+        });
+      },
+      role: (member) => chat.memberRole(account, member),
+      mayUse: (member) => this.mayUseCarl(account, member),
+      refusal: async () => {
+        if (carlPaused(this.env)) return "paused";
+        const { kind } = await this.admit(account);
+        if (kind !== "ok") return admissionRefusals[kind];
+      },
+      openThread: async (member, text) => {
+        const { token } = await mode.credentials(account);
+        const channelId = await new SlackChannels(token).openDm(member);
+        const ref = { workspaceId: account, channelId, threadTs: "" };
+        return { channelId, threadTs: await chat.postMessage(ref, text) };
+      },
+      enqueue: async (job) => {
+        await this.env.CARL_JOBS.send(job);
+      },
+      stop: async (ref, task) => {
+        const thread = await getAgentByName(this.env.THREAD_AGENT, threadAgentName(ref));
+        return thread.stopApiTask(ref, task);
+      },
+      tokens: async (task) => (await billing.receipt(task))?.tokens,
+    });
     this.spending = {
       ledger,
       limits,
@@ -587,6 +660,8 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
       audit: this.audit.setting,
       install: () => mode.learningInstall(account),
+      // A wipe also covers history Carl would read again.
+      since: () => this.wipe.doneAt(),
       model: new KnowledgeModel({
         storage,
         logger,
@@ -606,21 +681,7 @@ export class WorkspaceAgent extends Agent<Env> {
         },
         billing: {
           reserve: (request, org, id, ownKey) => this.reserve(request, org, id, ownKey),
-          close: async (id, org, actual) => {
-            const { billing } = this.ready();
-            const original = await billing.accountForReservation(id, org);
-            if (!original) return;
-            const rows = await original.ledger.entries(original.account, { reservationId: id });
-            if (
-              rows.some((row) => row.kind === "reserve") &&
-              !rows.some((row) => row.kind === "settle" || row.kind === "release")
-            ) {
-              if (actual === undefined) await this.release(id, org);
-              else await this.settle(id, actual, org);
-            } else {
-              await billing.forget(id);
-            }
-          },
+          close: (id, org, actual) => this.closeReservation(id, actual, org),
         },
       }),
     });
@@ -719,11 +780,149 @@ export class WorkspaceAgent extends Agent<Env> {
     }
     this.sql`CREATE TABLE IF NOT EXISTS event_claims (
       event_id TEXT PRIMARY KEY NOT NULL,
-      claimed_at INTEGER NOT NULL
+      claimed_at INTEGER NOT NULL,
+      delivery_id TEXT
     )`;
+    if (!this.sql`PRAGMA table_info(event_claims)`.some(({ name }) => name === "delivery_id")) {
+      this.sql`ALTER TABLE event_claims ADD COLUMN delivery_id TEXT`;
+    }
+    // A rolled-back worker renews expired claims by updating only claimed_at.
+    // Fresh claims use INSERT OR REPLACE, so this trigger only clears legacy renewals.
+    this.sql`CREATE TRIGGER IF NOT EXISTS event_claims_clear_delivery
+      AFTER UPDATE OF claimed_at ON event_claims WHEN NEW.delivery_id IS NOT NULL
+      BEGIN
+        UPDATE event_claims SET delivery_id = NULL WHERE event_id = NEW.event_id;
+      END`;
     await this.schedule("0 * * * *", "cleanupClaims");
     // Mondays 15:00 UTC. Cron schedules dedupe by callback, expression and payload.
     await this.schedule("0 15 * * 1", "weeklyUsageReport", undefined, { idempotent: true });
+    const disarm = async () => {
+      for (const { id, callback } of await this.listSchedules())
+        if (callback === "tickWipe") await this.cancelSchedule(id);
+    };
+    const arm = async () => {
+      await this.scheduleEvery(wipeTickSeconds, "tickWipe");
+    };
+    const hosted = mode.wipe;
+    this.wipeDeps = {
+      storage,
+      logger,
+      arm,
+      disarm,
+      isAdmin: (member) => admins.isAdmin(member),
+      currentOrg,
+      notifyAdmins: async (text) => {
+        try {
+          for (const member of await admins.list())
+            await chat.postDirectMessage(account, member, text);
+        } catch (error) {
+          logger.warn("wipe.notice_failed", { code: errorCode(error) });
+        }
+      },
+      name: async () => {
+        const { token } = await mode.credentials(account);
+        return (await new SlackChannels(token).identity()).team ?? account;
+      },
+      hosted: hosted && {
+        billing: (org) => hosted.billing(account, org),
+        installedOrg: () => hosted.installedOrg(account),
+        remove: (org, startedAt) => hosted.remove(account, org, startedAt),
+      },
+      audit: (org, member, action) => {
+        this.audit.setting(org, member, { kind: "wipe", action });
+      },
+      earlierThreads: () => this.earlierThreads(),
+      wipeThread: async (name) => {
+        await (await getAgentByName(this.env.THREAD_AGENT, name)).wipe();
+      },
+      closeReservations: () => this.closeReservations(),
+      restart: async () => {
+        await this.mcp.closeAllConnections();
+        await this.onStart();
+      },
+    };
+    // A wipe that was waiting or running when this object stopped carries on.
+    if (this.wipe.state()) await arm();
+  }
+
+  wipePreview(workspace: WorkspaceId, member: MemberId) {
+    return this.wipe.preview(memberId.parse(member), this.wipeFor(workspace));
+  }
+
+  requestWipe(workspace: WorkspaceId, member: MemberId, typed: string) {
+    return this.wipe.request(
+      memberId.parse(member),
+      z.string().max(200).parse(typed),
+      this.wipeFor(workspace),
+    );
+  }
+
+  cancelWipe(workspace: WorkspaceId, member: MemberId) {
+    return this.wipe.cancel(memberId.parse(member), this.wipeFor(workspace));
+  }
+
+  async tickWipe() {
+    await this.wipe.tick(this.wipeFor(workspaceId.parse(this.name)));
+  }
+
+  enterThread(name: string, at?: number) {
+    return this.wipe.enter(z.string().min(1).max(512).parse(name), z.number().optional().parse(at));
+  }
+
+  private wipeFor(workspace: WorkspaceId) {
+    return this.owned(workspace, this.wipeDeps, "Workspace wipe");
+  }
+
+  /** Threads known from before Carl listed them: recent tasks and scheduled task threads. */
+  private earlierThreads() {
+    const rows = z.array(z.object({ channel: z.string(), thread: z.string() })).parse(
+      this.sql`SELECT channel_id AS channel, COALESCE(thread_ts, 'schedule-' || id) AS thread
+          FROM schedules
+          UNION SELECT s.channel_id, r.anchor_ts FROM schedule_runs AS r
+            JOIN schedules AS s ON s.id = r.schedule_id WHERE r.anchor_ts IS NOT NULL`,
+    );
+    const recent = z
+      .array(z.object({ channel: z.string(), link: z.string() }))
+      .parse(this.sql`SELECT channel_id AS channel, link FROM activity WHERE link IS NOT NULL`);
+    for (const { channel, link } of recent) {
+      const thread = permalinkThread(link);
+      if (thread) rows.push({ channel, thread });
+    }
+    return rows.map(({ channel, thread }) =>
+      threadAgentName({
+        workspaceId: workspaceId.parse(this.name),
+        channelId: channel,
+        threadTs: thread,
+      }),
+    );
+  }
+
+  private async closeReservations() {
+    for (const { callback, payload } of await this.listSchedules()) {
+      if (callback !== "finishStoppedCharge") continue;
+      const { reservationId: id, fallback } = stoppedTimer.parse(payload);
+      await this.closeReservation(id, fallback);
+    }
+    const open = await this.ctx.storage.list({ prefix: reservationKeyPrefix });
+    for (const key of open.keys())
+      await this.closeReservation(reservationId.parse(key.slice(reservationKeyPrefix.length)));
+  }
+
+  /** Settles a reservation still open at `actual`, or releases it when the cost is unknown. */
+  private async closeReservation(id: ReservationId, actual?: MicroUsd, org?: OrgId) {
+    const { billing } = this.ready();
+    const original = await billing.accountForReservation(id, org);
+    if (!original) return;
+    const rows = await original.ledger.entries(original.account, { reservationId: id });
+    if (
+      rows.some((row) => row.kind === "reserve") &&
+      !rows.some((row) => row.kind === "settle" || row.kind === "release")
+    ) {
+      if (actual === undefined) await this.release(id, org);
+      else await this.settle(id, actual, org);
+    } else {
+      await billing.forget(id);
+    }
   }
 
   override createMcpOAuthProvider(callbackUrl: string) {
@@ -894,6 +1093,44 @@ export class WorkspaceAgent extends Agent<Env> {
     return true;
   }
 
+  /** Whether an admin's choice lets this member use Carl (ADR 0058). Admins always may. */
+  async mayUseCarl(workspace: WorkspaceId, member: MemberId): Promise<boolean> {
+    const settings = this.settingsFor(workspaceId.parse(workspace));
+    const chosen = settings.storage.chosenMembers();
+    return chosen === null || chosen.includes(member) || (await settings.admins.isAdmin(member));
+  }
+
+  chosenMembers(workspace: WorkspaceId) {
+    return this.settingsFor(workspaceId.parse(workspace)).storage.chosenMembers();
+  }
+
+  async setChosenMembers(raw: z.input<typeof chosenMembersChange>) {
+    const { workspaceId: workspace, setBy, members } = chosenMembersChange.parse(raw);
+    const settings = this.settingsFor(workspace);
+    if (!(await settings.admins.isAdmin(setBy))) return false;
+    const org = await settings.currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      const unique = members && [...new Set(members)].sort();
+      const before = settings.storage.chosenMembers();
+      if (JSON.stringify(unique) === JSON.stringify(before)) return;
+      const at = Date.now();
+      settings.storage.setChosenMembers(unique, setBy, at);
+      this.audit.record(org, {
+        id: crypto.randomUUID(),
+        actor: setBy,
+        at,
+        link: null,
+        detail: { kind: "member_access", chosen: unique?.length ?? null },
+      });
+    });
+    return true;
+  }
+
+  /** True once a day for each refused member, who then gets one note. */
+  claimRefusalNote(member: MemberId, workspace: WorkspaceId): boolean {
+    return this.claim(`refusal-note:${member}`, workspace, claimTtlMs) === "claimed";
+  }
+
   async callMcpTool(request: McpToolRequest) {
     return (
       (await this.integrations?.call(request)) ?? {
@@ -924,36 +1161,65 @@ export class WorkspaceAgent extends Agent<Env> {
     );
   }
 
-  claimEvent(eventId: string, workspace: WorkspaceId): boolean {
-    return this.claim(eventIdentifier.parse(eventId), workspace, claimTtlMs);
+  /** False for a duplicate, and for an event a workspace wipe has passed. */
+  claimEvent(
+    eventId: string,
+    workspace: WorkspaceId,
+    delivery: { deliveryId?: string; attempts?: number; sentAt?: number } = {},
+  ): boolean {
+    if (this.wipe.blocks(delivery.sentAt)) return false;
+    const attemptCount = deliveryAttempts.parse(delivery.attempts);
+    const result = this.claim(
+      eventIdentifier.parse(eventId),
+      workspace,
+      claimTtlMs,
+      claimDeliveryId.parse(delivery.deliveryId) ?? null,
+    );
+    if (result === "reclaimed") {
+      this.logger.info("event.reclaimed", {
+        eventId,
+        workspaceId: workspace,
+        attempts: attemptCount,
+      });
+    }
+    return result !== "duplicate";
   }
 
   claimDropNotice(key: string, workspace: WorkspaceId): boolean {
-    return this.claim(
-      `${dropNoticePrefix}${eventIdentifier.parse(key)}`,
-      workspace,
-      dropNoticeTtlMs,
+    return (
+      this.claim(`${dropNoticePrefix}${eventIdentifier.parse(key)}`, workspace, dropNoticeTtlMs) ===
+      "claimed"
     );
   }
 
-  private claim(key: string, workspace: WorkspaceId, ttlMs: number): boolean {
+  private claim(
+    key: string,
+    workspace: WorkspaceId,
+    ttlMs: number,
+    deliveryId: string | null = null,
+  ) {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
     const now = Date.now();
-    const rows = this.sql`INSERT INTO event_claims (event_id, claimed_at)
-      VALUES (${key}, ${now}) ON CONFLICT (event_id)
-      DO UPDATE SET claimed_at = excluded.claimed_at
-      WHERE event_claims.claimed_at <= ${now - ttlMs} RETURNING event_id`;
-    return rows.length === 1;
+    const rows = this.sql`INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id)
+      SELECT ${key}, ${now}, ${deliveryId} WHERE NOT EXISTS (
+        SELECT 1 FROM event_claims WHERE event_id = ${key} AND claimed_at > ${now - ttlMs}
+      ) RETURNING event_id`;
+    if (rows.length === 1) return "claimed";
+    if (deliveryId === null) return "duplicate";
+    const owned = this.sql`SELECT event_id FROM event_claims
+      WHERE event_id = ${key} AND delivery_id = ${deliveryId}`;
+    return owned.length === 1 ? "reclaimed" : "duplicate";
   }
 
   /** Lets the queue retry an event whose run failed before Carl could reply. */
-  releaseEvent(eventId: string, workspace: WorkspaceId) {
+  releaseEvent(eventId: string, workspace: WorkspaceId, deliveryId?: string) {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
-    this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}`;
+    this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}
+      AND delivery_id IS ${claimDeliveryId.parse(deliveryId) ?? null}`;
   }
 
   async cleanupClaims() {
@@ -964,6 +1230,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.cleanup();
     this.audit.cleanup();
     this.skills?.cleanup();
+    this.api?.cleanup();
     const schedules = this.schedulesFor();
     await schedules.cleanup(now);
     await schedules.unread.cleanup(now);
@@ -976,6 +1243,20 @@ export class WorkspaceAgent extends Agent<Env> {
       throw new ValidationError("Schedule destination does not match the draft thread");
     }
     return this.schedulesFor(scope.workspaceId).saveDraft(scope, value);
+  }
+
+  scheduleForEdit(owner: DraftOwner, id: string) {
+    const scope = draftOwner.parse(owner);
+    const { scheduleId } = scheduleLookup.parse({ workspaceId: scope.workspaceId, scheduleId: id });
+    return Promise.resolve(this.schedulesFor(scope.workspaceId).scheduleForEdit(scope, scheduleId));
+  }
+
+  saveScheduleEditDraft(owner: DraftOwner, draft: z.input<typeof scheduleEditDraft>) {
+    const scope = draftOwner.parse(owner);
+    return this.schedulesFor(scope.workspaceId).saveEditDraft(
+      scope,
+      scheduleEditDraft.parse(draft),
+    );
   }
 
   confirmScheduleDraft(owner: DraftOwner) {
@@ -1085,6 +1366,28 @@ export class WorkspaceAgent extends Agent<Env> {
     if (change.workspaceId !== this.name)
       throw new ValidationError("Activity workspace does not match this agent");
     this.activity?.record(change);
+    if (isApiTask(change.taskId)) this.api?.record(change);
+  }
+
+  /** One request with an API token (ADR 0055). The token itself says who is asking. */
+  async apiRequest(raw: z.input<typeof apiRequest>): Promise<ApiResult> {
+    if (this.wipe.blocks()) return { kind: "refused", code: "unavailable" };
+    return this.owned(workspaceId.parse(this.name), this.api, "Workspace API").handle(raw);
+  }
+
+  claimApiTask(raw: ApiJob) {
+    const job = apiJob.parse(raw);
+    return this.owned(job.workspaceId, this.api, "Workspace API").claim(job);
+  }
+
+  /** For the dashboard, which checks that the caller is an active full member. */
+  async apiAccess(raw: z.input<typeof apiCaller>, rawChange?: z.input<typeof apiAccessChange>) {
+    const { workspaceId: workspace, memberId: member, orgId: org } = apiCaller.parse(raw);
+    const change = apiAccessChange.optional().parse(rawChange);
+    const api = this.owned(workspace, this.api, "Workspace API");
+    const admin = await this.isWorkspaceAdmin(workspace, member);
+    const result = change && (await api.change(member, org, admin, change));
+    return { admin, result, ...api.overview(member, org, admin) };
   }
 
   async dashboardActivity(raw: z.input<typeof activityScope>) {
@@ -1127,6 +1430,43 @@ export class WorkspaceAgent extends Agent<Env> {
       ...event,
       detail: { ...detail, ...(connection && { connection }) },
     });
+  }
+
+  /**
+   * One page of the audit log as a CSV export reads it, for an admin of this organization. The
+   * first page is recorded in the log itself, after it is read.
+   */
+  async dashboardAuditExport(
+    raw: z.input<typeof auditExportRequest>,
+  ): Promise<{ rows: AuditRow[]; next?: AuditCursor | undefined } | undefined> {
+    const {
+      workspaceId: workspace,
+      memberId: member,
+      orgId: org,
+      ...query
+    } = auditExportRequest.parse(raw);
+    const { admins, currentOrg } = this.settingsFor(workspace);
+    if (!(await admins.isAdmin(member)) || (await currentOrg()) !== org) return;
+    const { filter, from, to, before } = query;
+    const events = this.audit.page(org, query, auditExportPageSize);
+    let spend: AuditRow[] = [];
+    if (filter === "all" || filter === "spend") {
+      if (!this.env.DB) throw new ConfigError(["DB"]);
+      // The log shows 90 days, so the export does too.
+      const since = Math.max(Date.now() - auditRetentionMs, from - 1);
+      const keys = this.spendFor(workspace).ledger.paidSettlementKeys(since);
+      spend = await auditSpend(this.env.DB, org, since, keys, auditExportPageSize, {
+        until: to,
+        before,
+      });
+    }
+    // Newest first, ties broken by ID the way SQLite compares it, so the next page can resume.
+    const rows = [...events, ...spend]
+      .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
+      .slice(0, auditExportPageSize);
+    if (!before) this.audit.setting(org, member, { kind: "audit_export", filter, from, to });
+    const last = rows.length === auditExportPageSize ? rows.at(-1) : undefined;
+    return { rows, next: last && { at: last.at, id: last.id } };
   }
 
   async dashboardAudit(raw: z.input<typeof auditRequest>): Promise<AuditRow[] | undefined> {
@@ -1336,6 +1676,10 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async observeKnowledge(raw: ChannelObservation) {
     const observation = channelObservation.parse(raw);
+    const { event } = observation;
+    // Messages from before a wipe must not teach Carl again.
+    if (this.wipe.blocks(event.kind === "observed" ? Number(event.message.ts) * 1_000 : undefined))
+      return;
     const knowledge = this.knowledgeFor(observation.workspaceId);
     const session = await knowledge.begin();
     if (!session || session.store.current()?.generation !== session.install.generation) return;
@@ -1368,6 +1712,7 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   async tickKnowledge() {
+    if (this.wipe.blocks()) return;
     const knowledge = this.knowledgeFor(workspaceId.parse(this.name));
     await knowledge.tick();
     await this.stopIdleKnowledge(knowledge);
@@ -1380,6 +1725,8 @@ export class WorkspaceAgent extends Agent<Env> {
     removedGeneration?: string,
     reinstalledAt?: number,
   ) {
+    // The wipe clears everything, and a late uninstall event must not write to what is left.
+    if (this.wipe.blocks(occurredAt)) return;
     const knowledge = this.knowledgeFor(workspace);
     const { config } = this;
     const generation =
@@ -1392,8 +1739,12 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
+    this.api?.clear(removedOrg, reinstall);
     this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
+    // The rest of a hosted workspace's data follows, unless Carl is already back (ADR 0060).
+    if (removedOrg && reinstall === undefined)
+      await this.wipe.uninstalled(removedOrg, this.wipeFor(workspace));
   }
 
   recallKnowledge(scope: MemoryScope, request: string, user?: string, internalChannel?: boolean) {

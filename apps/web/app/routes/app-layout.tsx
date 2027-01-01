@@ -6,12 +6,14 @@ import {
   Cpu,
   CreditCard,
   Gauge,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
   Plug,
   ScrollText,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { Fragment, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
@@ -73,6 +75,7 @@ const groups = [
       ["Instructions", "/app/instructions", ScrollText],
       ["Model and keys", "/app/model", Cpu],
       ["Spend limits", "/app/limits", Gauge],
+      ["API", "/app/api", KeyRound],
     ],
   },
   {
@@ -80,6 +83,7 @@ const groups = [
     pages: [
       ["Usage", "/app/usage", ChartColumn],
       ["Billing", "/app/billing", CreditCard],
+      ["Delete data", "/app/delete", Trash2],
     ],
   },
 ] as const;

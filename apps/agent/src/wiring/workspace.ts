@@ -129,6 +129,9 @@ interface HostedServices {
   readonly planLaunchAt?: number;
 }
 
+/** Where a workspace keeps the organization each open hosted reservation belongs to. */
+export const reservationKeyPrefix = "billing:reservation:";
+
 export function hostedBilling(
   { database, access, installations, feeBps, planLaunchAt }: HostedServices,
   caps: { readonly sandboxDaily: number; readonly toolDaily: number },
@@ -146,7 +149,7 @@ export function hostedBilling(
       logger,
       ...(ownKey && { ownKey }),
     });
-  const storageKey = (id: ReservationId) => `billing:reservation:${id}`;
+  const storageKey = (id: ReservationId) => `${reservationKeyPrefix}${id}`;
   const linkedOrg = async () => (await (await installations()).find(workspaceId))?.orgId;
 
   // The plan decides whether a task starts; the own-key switch decides who pays for the AI.

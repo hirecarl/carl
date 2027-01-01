@@ -16,6 +16,7 @@ import {
   runMcpTask,
   runTask,
   taskId,
+  workspaceId as workspaceSchema,
 } from "@carl/core";
 import type {
   ApprovalRequester,
@@ -28,9 +29,11 @@ import type {
   ScheduledRun,
   SuspendedTask,
   TaskDependencies,
+  TaskId,
   TaskInput,
   TaskOutcome,
   ThreadRef,
+  WorkspaceId,
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { escapeSlack, receiptText } from "@carl/slack";
@@ -66,6 +69,8 @@ import { memoryCommand } from "./memory-commands.js";
 import { sameModel } from "./model-choices.js";
 import { carlPaused, pausedMessage } from "./pause.js";
 import { chooseReplyModel, parseReplyModel } from "./reply-model.js";
+import { apiJob, isApiTask } from "./public-api/contracts.js";
+import type { ApiJob } from "./public-api/contracts.js";
 import { scheduleCommand } from "./schedule-commands.js";
 import { scheduleOccurrence, scheduleRunKey } from "./schedule-records.js";
 import type {
@@ -82,13 +87,18 @@ import { skillCommand } from "./skill-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
 import { ThreadActivity, taskLink } from "./thread-activity.js";
+import { eraseStorage } from "./storage-erase.js";
+import { wipeCommand } from "./wipe-commands.js";
 import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
 import { slackPlatform } from "./wiring/slack.js";
 import { wireThread } from "./wiring/thread.js";
 
 const recentMessageLimit = 1_024;
+const apiThreadKey = "api-thread";
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
+const notChosen =
+  "A workspace admin chose who can use Carl, and you're not on the list. Ask an admin to add you.";
 const privateRefusal = "I couldn't run this. I sent you a direct message with the reason.";
 const sentPrivately = "I sent you the answer in a direct message.";
 const noKeyMessage =
@@ -98,6 +108,14 @@ const browserUnavailable =
 const approvedCallFailed =
   "Carl couldn't finish what was approved. Nothing more will run; ask again to retry.";
 type ThreadWiring = Awaited<ReturnType<typeof wireThread>>;
+
+/** Hosted Carl asks for a wipe on the dashboard, where it shows what is deleted first. */
+function wipeDashboardUrl(env: Env) {
+  const config = agentConfig(env);
+  return config.CARL_MODE === "hosted" && config.CARL_WEB_URL
+    ? new URL("/app/delete", config.CARL_WEB_URL).href
+    : undefined;
+}
 
 /** A scheduled run carries its checked connection selection and schedule ID. */
 interface TaskOptions {
@@ -211,6 +229,7 @@ async function checkScheduleConnections(
 
 export class ThreadAgent extends Agent<Env> {
   private readonly executor = new SerialJobExecutor();
+  private recentMessageTs: string[] | undefined;
   protected readonly wireTask = wireThread;
   private readonly activity = new ThreadActivity(this.ctx);
   /** Aborts the run in progress when the member presses Stop in Slack. */
@@ -233,6 +252,9 @@ export class ThreadAgent extends Agent<Env> {
     this.media.expire();
   }
 
+  /** Set while a workspace wipe clears this thread, so queued work gives up. */
+  private wiping = false;
+
   /** The thread's cloud browser (ADR 0054). Tests give it a fake one. */
   protected browserBinding = () => this.env.BROWSER;
   private readonly browser = new ThreadBrowser({
@@ -241,6 +263,45 @@ export class ThreadAgent extends Agent<Env> {
     workspace: (id) => getAgentByName(this.env.WORKSPACE_AGENT, id),
     watch: (on) => this.watchBrowser(on),
   });
+
+  /** Stops what this thread is doing and deletes what it holds (ADR 0060). */
+  async wipe(): Promise<void> {
+    this.wiping = true;
+    try {
+      this.running?.abort();
+      await this.executor.run(async () => {
+        await this.browser.closeAll();
+        try {
+          await this.env.CODE_SANDBOX?.getByName(this.name).destroy();
+        } catch (error) {
+          // An idle container stops by itself, and holds no data afterwards.
+          agentLogger().warn("wipe.sandbox_failed", { code: errorCode(error) });
+        }
+        await this.activity.settled();
+        await this.erase();
+      });
+    } finally {
+      this.wiping = false;
+    }
+  }
+
+  private async erase() {
+    eraseStorage(this.ctx.storage);
+    this.recentMessageTs = undefined;
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  /**
+   * Puts the thread on its workspace's list before it stores anything. False while a wipe runs, or
+   * for work from before one.
+   */
+  private async enter(workspaceId: WorkspaceId, at?: number) {
+    if (this.wiping) return false;
+    const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
+    const { admitted, stale } = await workspace.enterThread(this.name, at);
+    if (stale) await this.erase();
+    return admitted;
+  }
 
   async run(rawJob: MessageJob): Promise<"failed-before-reply" | undefined> {
     const { message: inbound, eventId } = messageJob.parse(rawJob);
@@ -252,6 +313,7 @@ export class ThreadAgent extends Agent<Env> {
     await this.executor.run(async () => {
       const { workspaceId, channelId, threadTs, userId, messageTs } = inbound;
       const ref = { workspaceId, channelId, threadTs };
+      if (!(await this.enter(workspaceId, Number(messageTs) * 1_000))) return;
       let recorded: (() => Promise<void>) | undefined;
       let needsNotice = true;
       try {
@@ -259,10 +321,14 @@ export class ThreadAgent extends Agent<Env> {
         // Slack can deliver one post with different event IDs. The post is recorded when the run
         // ends, so a run the platform cut short (a restart) can be retried by the queue.
         const key = "recent-message-ts";
-        const seen = (await this.ctx.storage.get<string[]>(key)) ?? [];
+        const seen = (this.recentMessageTs ??= (await this.ctx.storage.get<string[]>(key)) ?? []);
         if (seen.includes(messageTs)) return;
-        recorded = () =>
-          this.ctx.storage.put(key, [...seen.slice(1 - recentMessageLimit), messageTs]);
+        recorded = () => {
+          const recent = [...seen.slice(1 - recentMessageLimit), messageTs];
+          // A live agent can still deduplicate if writing the completion record fails.
+          this.recentMessageTs = recent;
+          return this.ctx.storage.put(key, recent);
+        };
 
         const wiring = await this.wireTask(this.env, workspaceId, undefined, inbound);
         const {
@@ -278,9 +344,19 @@ export class ThreadAgent extends Agent<Env> {
           admins,
         } = wiring;
         // Guests, restricted accounts and other workspaces' members can't spend this workspace's credits.
-        if (await chat.isOutsider(workspaceId, userId)) {
+        const refusal = (await chat.isOutsider(workspaceId, userId))
+          ? notEligible
+          : (await (await workspace()).mayUseCarl(workspaceId, userId))
+            ? undefined
+            : notChosen;
+        if (refusal) {
           needsNotice = false;
-          await replyPrivately(deps.chat, ref, userId, notEligible);
+          // A follow-up may not be meant for Carl, so it gets no note.
+          if (
+            inbound.trigger !== "follow-up" &&
+            (await (await workspace()).claimRefusalNote(userId, workspaceId))
+          )
+            await chat.postPrivateMessage(ref, userId, refusal, "");
           return;
         }
         const request = parseReplyModel(inbound.text);
@@ -294,6 +370,8 @@ export class ThreadAgent extends Agent<Env> {
           trigger: message,
           text: message.text,
           commands: carlCommands(message, wiring),
+          // Carl quoted an API request here, and its text may come from outside.
+          outside: (await this.ctx.storage.get(apiThreadKey)) === true,
         };
         const command = request ? undefined : parseMcpCommand(message);
         const usage =
@@ -347,7 +425,11 @@ export class ThreadAgent extends Agent<Env> {
           };
           const reply = request
             ? undefined
-            : ((await scheduleCommand(message, schedules)) ??
+            : ((await wipeCommand(message, {
+                store: workspace,
+                dashboardUrl: wipeDashboardUrl(this.env),
+              })) ??
+              (await scheduleCommand(message, schedules)) ??
               (await memoryCommand(message, memory(message))) ??
               (await knowledgeCommand(message, knowledge(message))));
           if (reply) {
@@ -406,11 +488,62 @@ export class ThreadAgent extends Agent<Env> {
     return outcome;
   }
 
+  /** Runs a request from the public API in the thread it opened in the member's DM (ADR 0055). */
+  runApiTask(rawJob: ApiJob): Promise<void> {
+    const job = apiJob.parse(rawJob);
+    if (job.thread !== this.name) throw new ValidationError("API task does not match this agent");
+    // Setup counts as running, so a stop sent during it isn't lost.
+    const run = async (signal: AbortSignal) => {
+      const { workspaceId, taskId: id } = job;
+      // The thread's own timestamp dates the job, so one from before a wipe is dropped.
+      const openedAt = Number(job.thread.split(":").at(-1)) * 1_000;
+      if (!(await this.enter(workspaceId, openedAt))) return;
+      const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
+      await this.ctx.storage.put(apiThreadKey, true);
+      const request = await workspace.claimApiTask(job);
+      if (!request) return;
+      const { ref, memberId, prompt: text } = request;
+      // No trigger kind: a coding task needs a member's own message in Slack.
+      const trigger = { ...ref, messageTs: ref.threadTs, userId: memberId, eventId: id, text };
+      try {
+        // An admin may have removed the member while the request waited.
+        if (!(await workspace.mayUseCarl(workspaceId, memberId)))
+          throw new ValidationError("This member can no longer use Carl");
+        const wiring = await this.wireTask(this.env, workspaceId, undefined, trigger);
+        const { model, maxOutputTokens } = wiring;
+        const commands = carlCommands(trigger, wiring);
+        const task = { id, ref, memberId, model, maxOutputTokens, trigger, text, commands };
+        const capture = { capturePublicReply: true, capturePrivateReply: true };
+        await this.executeTask({ ...task, ...capture, outside: true, signal }, wiring);
+      } catch (error) {
+        agentLogger().error("api.task.failed", { workspaceId, taskId: id, code: errorCode(error) });
+        // Does nothing when the run already reported its own end.
+        this.activity.record(
+          { id, ref, memberId },
+          { workspace: () => Promise.resolve(workspace) },
+          undefined,
+          { event: "finish", status: "failed", link: null },
+        );
+      }
+    };
+    return this.executor.run(() => this.whileRunning(run));
+  }
+
+  /** Stops one API task. True when it was waiting for an approval. */
+  async stopApiTask(ref: ThreadRef, rawId: TaskId) {
+    const id = taskId.parse(rawId);
+    const waiting = this.approvals.pendingFor(id);
+    for (const approval of waiting) await this.expire(approval, "Stopped. Carl ran nothing more.");
+    if (!waiting.length) this.stop(ref);
+    return waiting.length > 0;
+  }
+
   runSchedule(rawJob: ScheduleJob, finalDelivery = false): Promise<void> {
     const job = scheduleJob.parse(rawJob);
     const lastDelivery = z.boolean().parse(finalDelivery);
     return this.executor.run(async () => {
       const { workspaceId, scheduleId, occurrence } = job;
+      if (!(await this.enter(workspaceId))) return;
       const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
       const destination = await workspace.scheduleDestination(job);
       if (!destination) return;
@@ -457,7 +590,7 @@ export class ThreadAgent extends Agent<Env> {
         };
         const pauseUnavailable = async (
           pause: NonNullable<ScheduleFinish["pause"]>,
-          failure?: Pick<ScheduleFinish, "unavailableConnectionId" | "reason">,
+          failure?: Pick<ScheduleFinish, "unavailableConnectionId" | "unavailableModel" | "reason">,
         ) => {
           started = true;
           failedEarly();
@@ -470,7 +603,7 @@ export class ThreadAgent extends Agent<Env> {
             provider: modelOverride.provider,
             modelId: modelOverride.id,
           });
-          await pauseUnavailable("model_unavailable");
+          await pauseUnavailable("model_unavailable", { unavailableModel: modelOverride });
           return;
         }
         // Recheck access as the creator before posting or charging. RPC errors retry the run.
@@ -537,14 +670,17 @@ export class ThreadAgent extends Agent<Env> {
           schedule,
           capturePublicReply: true,
         };
-        permalink = taskLink(chat, ref, id);
+        const runLink = taskLink(chat, ref, id);
+        permalink = runLink;
         started = true;
-        const result = await this.executeTask({ ...input, text: prompt }, thread, {
-          route,
-          scheduleId,
-          modelOverride,
-          permalink,
-        });
+        const result = await this.whileRunning((signal) =>
+          this.executeTask({ ...input, text: prompt, signal }, thread, {
+            route,
+            scheduleId,
+            modelOverride,
+            permalink: runLink,
+          }),
+        );
         const report = {
           ...attempt,
           cost: meter.cost(),
@@ -798,6 +934,10 @@ export class ThreadAgent extends Agent<Env> {
   /** A live link to the browser, for the member who opened it and nobody else. */
   async browserLink(rawRequest: { readonly member: MemberId; readonly control: boolean }) {
     const { member, control } = browserLinkRequest.parse(rawRequest);
+    const [segment = ""] = this.name.split(":");
+    const account = workspaceSchema.parse(decodeURIComponent(segment));
+    const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, account);
+    if (!(await workspace.mayUseCarl(account, member))) return { kind: "refused" as const };
     return this.browser.link(member, control);
   }
 
@@ -835,6 +975,7 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   private async decide(job: ApprovalJob) {
+    if (!(await this.enter(job.workspaceId))) return;
     const logger = agentLogger();
     const fields = { approvalId: job.approvalId, workspaceId: job.workspaceId };
     const row = this.approvals.get(job.approvalId);
@@ -880,6 +1021,10 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("approval.refused", { ...fields, code: "not_requester_or_admin" });
       return;
     }
+    // A member an admin has since removed gets nothing run for them, whoever clicks (ADR 0058).
+    const workspace = await wiring.workspace();
+    if (!(await workspace.mayUseCarl(job.workspaceId, row.requester)))
+      return this.closeForRemovedMember(row, job, wiring);
     const now = Date.now();
     const always = job.decision === "always";
     const grant = always ? await this.grantAlwaysAllow(row, job, wiring) : undefined;
@@ -957,6 +1102,19 @@ export class ThreadAgent extends Agent<Env> {
     }
     this.approvals.finish(row.id, approve ? "approved" : "rejected");
     await this.cleanUpApproval(row);
+  }
+
+  private async closeForRemovedMember(row: ApprovalRow, job: ApprovalJob, wiring: ThreadWiring) {
+    const decided = this.approvals.decide(row.id, "rejected", job.memberId, Date.now());
+    if (!decided) return this.answerStaleClick(row.id, job, wiring);
+    this.approvals.finish(row.id, "rejected");
+    await this.cleanUpApproval(row);
+    await this.updateCard(decided, wiring, { kind: "rejected", by: job.memberId });
+    await wiring.chat.postEphemeral(
+      cardRef(row),
+      job.memberId,
+      `Carl didn't run it: <@${row.requester}> can no longer use Carl.`,
+    );
   }
 
   private async settleInterruptedApproval(row: ApprovalRow, code = "interrupted") {
@@ -1076,12 +1234,12 @@ export class ThreadAgent extends Agent<Env> {
     const { tool } = describePendingCall(row.call);
     const wait = approvalWait(row.call).text;
     const text =
-      row.call.kind !== "browser"
+      reason ??
+      (row.call.kind !== "browser"
         ? `The request to run ${slackToolName(tool)} expired after ${wait}, so Carl didn't run it.`
-        : (reason ??
-          (row.call.tool === "take_over_browser"
-            ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
-            : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`));
+        : row.call.tool === "take_over_browser"
+          ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
+          : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`);
     await wiring.chat.postMessage(cardRef(row), text);
     if (row.call.kind === "browser")
       await this.sendReceipt(rowTask(row), { outcome: "done" }, wiring);
@@ -1192,6 +1350,7 @@ export class ThreadAgent extends Agent<Env> {
               memberId: row.requester,
               isAdmin: false,
               action: "pause",
+              unavailableModel: modelOverride,
             });
           }
           await wiring.chat.postPrivateMessage(
@@ -1356,7 +1515,8 @@ export class ThreadAgent extends Agent<Env> {
       model: modelOverride ?? wiring.model,
       maxOutputTokens: wiring.maxOutputTokens,
       resume: { state, result, copyResults },
-      capturePublicReply: scheduleId !== null,
+      capturePublicReply: scheduleId !== null || isApiTask(row.task_id),
+      capturePrivateReply: isApiTask(row.task_id),
       ...(trigger ? { trigger, commands: carlCommands(trigger, wiring) } : {}),
       ...(schedule && { schedule }),
     };
@@ -1403,7 +1563,7 @@ export class ThreadAgent extends Agent<Env> {
       media: { ...wiring.media, store: this.media },
       // Only a member's own message opens a browser: a scheduled or outside run has nobody to
       // approve an action or take over (ADR 0054).
-      ...(approvals && task.trigger && !task.schedule
+      ...(approvals && task.trigger && !task.schedule && !isApiTask(task.id)
         ? this.browserBinding()
           ? { browser: this.browser.forTask(this.browserContext(task, wiring)) }
           : { browserUnavailable }
@@ -1611,7 +1771,13 @@ export class ThreadAgent extends Agent<Env> {
       wiring,
       {
         event: "start",
-        kind: task.schedule?.testRun ? "test" : scheduleId ? "schedule" : "message",
+        kind: task.schedule?.testRun
+          ? "test"
+          : scheduleId
+            ? "schedule"
+            : isApiTask(task.id)
+              ? "api"
+              : "message",
         scheduleId: scheduleId ?? null,
         channelId: task.ref.channelId,
       },

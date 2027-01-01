@@ -130,6 +130,8 @@ interface WebConnection {
   readonly host: string;
   readonly status: McpConnection["status"];
   readonly private: boolean;
+  /** Members other than the owner and admins can only read with it. */
+  readonly readOnly: boolean;
 }
 export interface WebConnections {
   readonly role: MemberRole;
@@ -146,6 +148,8 @@ interface TaskRole {
 export const mcpSetupRequired =
   "Ask the operator to set CARL_AGENT_URL and MCP_TOKEN_ENCRYPTION_KEY to enable connections.";
 const adminRequired = "Only a Slack workspace admin or owner can do that.";
+const levelRefused =
+  "Only the connection's owner or a Slack workspace admin or owner can change what other members may do.";
 const missing = "I couldn't find that connection. Use `connections` to check the ID.";
 const askAdmin = "This connection needs authorization. Ask an admin to reconnect it.";
 const accessDenied = "MCP connections are available to full members of this Slack workspace.";
@@ -440,7 +444,8 @@ export class WorkspaceMcp {
       .flatMap((row) => {
         const status = row.status.replace("_", " ");
         if (row.visibility === "workspace" || row.owner_member_id === member) {
-          return [{ name: row.name, preset: row.preset, status }];
+          const level = row.read_only ? " · read only for members" : "";
+          return [{ name: row.name, preset: row.preset, status: status + level }];
         }
         return admin ? [{ name: "Private connection", status }] : [];
       });
@@ -466,6 +471,7 @@ export class WorkspaceMcp {
       host: new URL(row.url).host,
       status: row.status,
       private: row.visibility === "private",
+      readOnly: row.read_only,
     }));
     return {
       role,
@@ -491,6 +497,8 @@ export class WorkspaceMcp {
         host: new URL(row.url).host,
         status: row.status,
         private: row.visibility === "private",
+        readOnly: row.read_only,
+        ...(this.setsLevel(row, actor, role) && { setsLevel: true }),
         ...(role === "admin" && this.store.credential(id, "oauth-app") && { ownAppSaved: true }),
         tools: this.toolsFor(row).map(({ name, policy, alwaysAllowed }) => ({
           name,
@@ -562,6 +570,12 @@ export class WorkspaceMcp {
 
   private owns(row: McpConnection, actor: McpActor) {
     return row.visibility === "private" && row.owner_member_id === actor.memberId;
+  }
+
+  /** Only a shared connection has a level, set by its owner or an admin. */
+  private setsLevel(row: McpConnection, actor: McpActor, role: MemberRole) {
+    if (row.visibility !== "workspace" || role === "ineligible") return false;
+    return role === "admin" || row.owner_member_id === actor.memberId;
   }
 
   private role(actor: McpActor, id?: TaskId): Promise<MemberRole> {
@@ -731,6 +745,10 @@ export class WorkspaceMcp {
           acknowledgment: "I sent you a direct message.",
         };
       }
+      if (action.kind === "members") {
+        if (!this.setsLevel(row, actor, role)) return { text: levelRefused };
+        return this.setLevel(row, action.level === "read", actor);
+      }
       if (!admin) return { text: adminRequired };
       return this.manage(row, action, actor);
     });
@@ -748,7 +766,9 @@ export class WorkspaceMcp {
       const access =
         row.visibility === "private"
           ? `private, owner ${escapeSlack(row.owner_member_id)}`
-          : "workspace";
+          : row.read_only
+            ? "workspace, read only for members"
+            : "workspace";
       const tools = this.toolsFor(row);
       const grants = tools
         .filter(({ alwaysAllowed }) => alwaysAllowed)
@@ -921,6 +941,7 @@ export class WorkspaceMcp {
       auth: api ? "none" : preset ? mcpPresets[preset].auth : "oauth",
       owner_member_id: actor.memberId,
       status: "pending",
+      read_only: false,
       sdk_server_id: id,
       origin_channel: ref.channelId,
       origin_thread_ts: ref.threadTs,
@@ -962,6 +983,20 @@ export class WorkspaceMcp {
       ownAppPurpose(row.org_id),
       JSON.stringify(app),
     );
+  }
+
+  private setLevel(row: McpConnection, readOnly: boolean, actor: McpActor) {
+    if (row.read_only !== readOnly) {
+      this.store.setReadOnly(row, readOnly);
+      this.auditConnection(row, actor.memberId, readOnly ? "read_only" : "read_write");
+    }
+    const name = escapeSlack(row.name);
+    return {
+      text: readOnly
+        ? `Other members can now only read with ${name}. Its owner and workspace admins can still make changes.`
+        : `Other members can now read and make changes with ${name}.`,
+      acknowledgment: "I sent you a direct message.",
+    };
   }
 
   private async manage(
@@ -1127,7 +1162,7 @@ export class WorkspaceMcp {
     if (!result.selected && !visible.some(({ status }) => status === "active")) return result;
     const role = await this.role(actor, taskId);
     const available = visible.filter(({ id }) => !mentioned?.excluded.has(id));
-    result.catalog.push(...this.catalog(this.usable(available, actor, role)));
+    result.catalog.push(...this.catalog(this.usable(available, actor, role), actor, role));
     if (!result.selected) return result;
     if (role === "ineligible") {
       result.notices.push(accessDenied);
@@ -1197,7 +1232,11 @@ export class WorkspaceMcp {
   }
 
   /** Usable connections with at least one tool that isn't Off, described without server text. */
-  private catalog(rows: readonly McpConnection[]): McpCatalogEntry[] {
+  private catalog(
+    rows: readonly McpConnection[],
+    actor: McpActor,
+    role: MemberRole,
+  ): McpCatalogEntry[] {
     return rows.flatMap((row) => {
       if (this.toolsFor(row).every(({ policy }) => policy === "off")) return [];
       const summary = row.preset
@@ -1210,7 +1249,9 @@ export class WorkspaceMcp {
         {
           connectionId: row.id,
           name: row.name,
-          summary,
+          summary: this.readsOnly(row, actor, role)
+            ? `${summary}; read only for this member, so don't try to change anything`
+            : summary,
           private: isPrivate,
           ...(row.preset && { preset: row.preset }),
         },
@@ -1364,6 +1405,16 @@ export class WorkspaceMcp {
     return result;
   }
 
+  /** Whether this member may only read with this connection (ADR 0058). */
+  private readsOnly(row: McpConnection, actor: McpActor, role: MemberRole) {
+    return (
+      row.read_only &&
+      row.visibility === "workspace" &&
+      role !== "admin" &&
+      row.owner_member_id !== actor.memberId
+    );
+  }
+
   /** One cached tool's policy facts, from the admin's overrides. */
   private policyTool(
     row: McpConnection,
@@ -1411,11 +1462,15 @@ export class WorkspaceMcp {
   }
 
   /**
-   * The enforcement point: Off never runs, a test run calls only known reads, and Ask runs only a
-   * call a member approved. Arguments are checked first, so a member is never asked to approve a
+   * The enforcement point: Off never runs, a member with read only access and a test run call only
+   * known reads, and Ask runs only a call a member approved. Arguments are checked first, so a member is never asked to approve a
    * call that can't run.
    */
-  private checkTool(row: McpConnection, request: z.output<typeof mcpToolRequest>) {
+  private checkTool(
+    row: McpConnection,
+    request: z.output<typeof mcpToolRequest>,
+    role: MemberRole,
+  ) {
     const tool = this.store.tools(row.id).find(({ name }) => name === request.tool);
     if (!tool) return refused("unknown_tool", "Carl refused a tool the server did not advertise.");
     const facts = this.policyTool(row, tool, this.store.toolAccess(row.id), request.args);
@@ -1431,6 +1486,20 @@ export class WorkspaceMcp {
       request.args,
     );
     if (policy === "off") return refused("tool_off", "Carl refused a tool that is turned off.");
+    // Whatever an admin or a grant allows to run, only a known read is a read. A grant on a read
+    // doesn't stop it being one.
+    const ungranted = facts.access === "always" ? { ...facts, access: null } : facts;
+    if (
+      this.readsOnly(row, request.actor, role) &&
+      !isKnownRead(ungranted, { preset: pinnedPreset(row) })
+    ) {
+      return refused(
+        "read_only",
+        `${row.name} is read only for this member, and this tool can make changes. Only the ` +
+          "connection's owner or a workspace admin can make changes with it. Tell the member, " +
+          "and don't retry.",
+      );
+    }
     if (request.readOnly && !isKnownRead(facts, connection)) {
       const real =
         policy === "ask"
@@ -1493,7 +1562,7 @@ export class WorkspaceMcp {
       role,
     );
     if (!row || code !== "active") return refused(code, message);
-    const denied = this.checkTool(row, request);
+    const denied = this.checkTool(row, request, role);
     if (denied) return denied;
     if (request.deadline !== undefined && Date.now() >= request.deadline) {
       return refused("timeout", "The MCP task ran out of time.");
@@ -1507,7 +1576,7 @@ export class WorkspaceMcp {
       }
       const remaining = request.deadline === undefined ? Infinity : request.deadline - Date.now();
       return (
-        this.checkTool(row, request) ??
+        this.checkTool(row, request, role) ??
         (await this.services.client.call(row, request.tool, request.args, remaining))
       );
     } catch (error) {

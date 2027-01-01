@@ -16,6 +16,11 @@ function formatCell(cell: CsvCell): string {
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+/** One line of a CSV, with text that a spreadsheet would run as a formula made harmless. */
+export function csvLine(cells: readonly CsvCell[]): string {
+  return `${cells.map(formatCell).join(",")}\r\n`;
+}
+
 export function buildCsv(
   columns: readonly string[],
   rows: readonly (readonly CsvCell[])[],
@@ -31,7 +36,7 @@ export function buildCsv(
   for (const row of [columns, ...rows]) {
     if (row.length !== columns.length)
       throw new ValidationError("Every CSV row must match the column count.");
-    const bytes = encoder.encode(`${row.map(formatCell).join(",")}\r\n`);
+    const bytes = encoder.encode(csvLine(row));
     size += bytes.byteLength;
     if (size > csvLimits.bytes) throw new ValidationError("CSV files can be up to 1 MiB.");
     chunks.push(bytes);

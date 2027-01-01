@@ -122,6 +122,14 @@ export interface AutoTopUpHome {
   readonly dashboardUrl: string | undefined;
 }
 
+/** Who may use Carl (ADR 0058). */
+export interface WhoMayUseHome {
+  /** Null means everyone in the workspace. Admins always may. */
+  readonly chosen: readonly MemberId[] | null;
+  /** Self-hosted only: App Home offers the change. Hosted admins use the web dashboard. */
+  readonly editable: boolean;
+}
+
 /** Everything App Home shows one member. Admin-only data is absent for members. */
 export interface HomeState {
   readonly isAdmin: boolean;
@@ -132,6 +140,8 @@ export interface HomeState {
   readonly aiMode?: AiModeHome;
   /** Workspace instructions Carl adds to every task. Admins edit them; members read them. */
   readonly instructions?: string | undefined;
+  /** Admins only. */
+  readonly whoMayUse?: WhoMayUseHome | undefined;
   readonly connections: ConnectionsHome;
   readonly spend: SpendHome;
   readonly memory: MemoryHome;
