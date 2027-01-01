@@ -90,6 +90,8 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
       const logger = agentLogger(config.LOG_LEVEL);
       const slack = slackPlatform(this.env, config, logger);
       const stub = await getAgentByName(this.env.WORKSPACE_AGENT, workspace);
+      // A member an admin left out gets nothing from the dashboard either (ADR 0058).
+      if (!(await stub.mayUseCarl(workspace, member))) return undefined;
       return {
         stub,
         workspace,
@@ -149,6 +151,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
         ? await found.stub.dashboardAlwaysAllow(input.workspaceId, input.memberId)
         : undefined,
       instructions: isAdmin ? instructions : instructionsPreview(instructions),
+      chosenMembers: state.whoMayUse?.chosen,
       spend: isAdmin ? spend : { member: spend.member },
       memory: isAdmin
         ? memory

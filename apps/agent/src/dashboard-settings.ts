@@ -6,12 +6,21 @@ import { learningChannelIds } from "./knowledge-runtime.js";
 import { limitAmountHelp, readLimitAmount } from "./limit-amount.js";
 import { saveCheckedModelKey } from "./model-key-save.js";
 import { memoryDeletion, modelChange } from "./workspace-home.js";
-import { keyProvider, workspaceInstructionsInput } from "./workspace-settings.js";
+import {
+  chosenMembersInput,
+  keyProvider,
+  workspaceInstructionsInput,
+} from "./workspace-settings.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 
 const amount = z.string().max(24);
 export const settingsChange = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("always-allow"), shown: z.boolean() }),
+  z.object({
+    kind: z.literal("member-access"),
+    mode: z.enum(["everyone", "chosen"]),
+    members: chosenMembersInput,
+  }),
   z.object({ kind: z.literal("instructions"), text: workspaceInstructionsInput }),
   z.object({ kind: z.literal("model"), value: modelChange.shape.value }),
   z.object({ kind: z.literal("mode"), mode: z.enum(["credits", "own"]) }),
@@ -27,6 +36,7 @@ type Change = z.output<typeof settingsChange>;
 type SettingsStore = Pick<
   DurableObjectStub<WorkspaceAgent>,
   | "setAlwaysAllow"
+  | "setChosenMembers"
   | "setWorkspaceInstructions"
   | "setDefaultModel"
   | "setAiMode"
@@ -51,6 +61,12 @@ export async function changeSettings(
       return (await store.setAlwaysAllow({ ...by, shown: action.shown }))
         ? "Approval button setting saved."
         : "Only a Slack workspace admin or owner can change this setting.";
+    case "member-access": {
+      const members = action.mode === "everyone" ? null : action.members;
+      return (await store.setChosenMembers({ ...by, members }))
+        ? "Saved who can use Carl."
+        : "Only a Slack workspace admin or owner can change this setting.";
+    }
     case "instructions":
       await store.setWorkspaceInstructions({ ...by, text: action.text });
       return "Workspace instructions saved.";

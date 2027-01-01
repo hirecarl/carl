@@ -4060,6 +4060,7 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       cancel: () => Promise.resolve(false),
       enqueue: () => Promise.resolve(),
       deactivated: () => Promise.resolve(false),
+      mayUse: () => Promise.resolve(true),
       notifyAdmins: () => Promise.resolve(),
       notify: () => Promise.resolve(),
       canManage: () => Promise.resolve(false),
@@ -5063,4 +5064,30 @@ it("keeps unread runs and lookups scoped to each workspace and clears them on un
   expect(unreadNotices()).toEqual([]);
   expect(await trackedUnread(f, id)).toEqual([]);
   expect(await trackedUnread(other, otherId)).toHaveLength(1);
+});
+
+it("pauses the schedule of an owner an admin has since removed", async () => {
+  const f = await fixture("removed-owner");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  const model = await observeSchedule(job, saved);
+  // The fixture's creator installed Carl and so is always allowed. Refuse them directly.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "mayUseCarl", { value: () => Promise.resolve(false) });
+  });
+  await deliver(job, "removed-owner");
+  expect(model.resolve).not.toHaveBeenCalled();
+  expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null });
+  expect(await runRows(f, job)).toMatchObject([{ state: "failed" }]);
+});
+
+it("ignores a Slack trigger message from someone who wasn't chosen", async () => {
+  const f = await fixture("slack-trigger-not-chosen");
+  await setUpSlackTrigger(f);
+  await f.workspace.setChosenMembers({ workspaceId: f.team, setBy: admin, members: [creator] });
+  await slackSignal(f);
+  expect(f.queue.send).not.toHaveBeenCalled();
+  await slackSignal(f, { user: creator });
+  expect(f.queue.send).toHaveBeenCalledOnce();
 });

@@ -49,6 +49,7 @@ export const connectionCommand = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("connections") }),
   z.object({ kind: connectionAction, id: connectionId }),
   z.object({ kind: toolAccess, id: connectionId, tool: toolName }),
+  z.object({ kind: z.literal("members"), id: connectionId, level: z.enum(["read", "write"]) }),
 ]);
 
 export const commandRequest = z.object({
@@ -58,7 +59,7 @@ export const commandRequest = z.object({
   threadTs: z.string().min(1),
 });
 
-export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection, or \`${commandUsage.connectApi}\` for a REST API. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. To change tool access, use \`${commandUsage.toolAccess}\`. ${replyModelHelp}`;
+export const commandHelp = `Use \`${commandUsage.connect}\` to set up a connection, or \`${commandUsage.connectApi}\` for a REST API. Use \`${commandUsage.connections}\` to find an ID for \`${commandUsage.manageConnection}\`. To change tool access, use \`${commandUsage.toolAccess}\`. To choose whether other members can make changes with a shared connection, use \`${commandUsage.memberLevel}\`. ${replyModelHelp}`;
 
 const reserved = new Set([
   ...mcpPresetWords,
@@ -122,10 +123,13 @@ function parseArgs(kind: string | undefined, args: string[]): object | undefined
     }
     case "connections":
       return arg ? undefined : { kind };
-    case "connection":
-      return args.length === 3
-        ? { kind: option?.toLowerCase(), id: arg?.toLowerCase(), tool }
-        : undefined;
+    case "connection": {
+      if (args.length !== 3) return;
+      const change = { kind: option?.toLowerCase(), id: arg?.toLowerCase() };
+      return change.kind === "members"
+        ? { ...change, level: tool?.toLowerCase() }
+        : { ...change, tool };
+    }
     default:
       return args.length === 1 ? { kind, id: arg?.toLowerCase() } : undefined;
   }

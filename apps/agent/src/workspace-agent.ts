@@ -183,7 +183,7 @@ import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
-import { WorkspaceSettings } from "./workspace-settings.js";
+import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
 import {
   WorkspaceSkills,
   savedSkill,
@@ -241,6 +241,11 @@ const alwaysAllowRequest = z.object({
 });
 const alwaysAllowClick = alwaysAllowRequest.extend({ expiresAt: z.int(), id: z.string().min(1) });
 const alwaysAllowSetting = z.object({ workspaceId, setBy: memberId, shown: z.boolean() });
+const chosenMembersChange = z.object({
+  workspaceId,
+  setBy: memberId,
+  members: chosenMembersInput.nullable(),
+});
 
 const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
@@ -370,6 +375,7 @@ export class WorkspaceAgent extends Agent<Env> {
           if ((orgId ?? null) !== schedule.orgId) return null;
           const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
           if (!(await slack.isFullWorkspaceMember(account, member))) return null;
+          if (!(await this.mayUseCarl(account, member))) return null;
           const { channelId, creator } = schedule;
           const canAccess = channelId.startsWith("D")
             ? member === creator && (await new SlackChannels(token).openDm(member)) === channelId
@@ -408,6 +414,7 @@ export class WorkspaceAgent extends Agent<Env> {
         }
       },
       deactivated: (member) => chat.isDeactivated(account, member),
+      mayUse: (member) => this.mayUseCarl(account, member),
       connectionError: async ({ channelId, memberId }, orgId, ids) => {
         const route = await this.mcpScheduleRoute({
           actor: { memberId, orgId },
@@ -419,7 +426,7 @@ export class WorkspaceAgent extends Agent<Env> {
         if (personal && !channelId.startsWith("D"))
           return `${escapeSlack(personal.name)} is a private connection. Schedule results must go to your DM with Carl.`;
       },
-      notifyAdmins: async (schedule) => {
+      notifyAdmins: async (schedule, why) => {
         const { id, creator, status } = schedule;
         try {
           const recipients = (await admins.list())
@@ -445,7 +452,7 @@ export class WorkspaceAgent extends Agent<Env> {
             status === "done"
               ? `Carl skipped a run of finished schedule ${id}`
               : `Carl paused schedule ${id}`;
-          const text = `${outcome} because its owner is deactivated in Slack. ${action}`;
+          const text = `${outcome} because its owner ${why}. ${action}`;
           for (const member of recipients) {
             try {
               await chat.postDirectMessage(account, member, text);
@@ -472,6 +479,8 @@ export class WorkspaceAgent extends Agent<Env> {
             return "Schedules that post to the owner's DM cannot be handed over.";
           if (!(await chat.isFullWorkspaceMember(account, member)))
             return "The recipient must be an active full member of this Slack workspace.";
+          if (!(await this.mayUseCarl(account, member)))
+            return "A workspace admin hasn't let the recipient use Carl.";
           if (schedule.connectionIds.length) {
             const selected = await this.mcpTools({
               actor: { memberId: member, orgId: schedule.orgId ?? undefined },
@@ -906,6 +915,44 @@ export class WorkspaceAgent extends Agent<Env> {
       });
     });
     return true;
+  }
+
+  /** Whether an admin's choice lets this member use Carl (ADR 0058). Admins always may. */
+  async mayUseCarl(workspace: WorkspaceId, member: MemberId): Promise<boolean> {
+    const settings = this.settingsFor(workspaceId.parse(workspace));
+    const chosen = settings.storage.chosenMembers();
+    return chosen === null || chosen.includes(member) || (await settings.admins.isAdmin(member));
+  }
+
+  chosenMembers(workspace: WorkspaceId) {
+    return this.settingsFor(workspaceId.parse(workspace)).storage.chosenMembers();
+  }
+
+  async setChosenMembers(raw: z.input<typeof chosenMembersChange>) {
+    const { workspaceId: workspace, setBy, members } = chosenMembersChange.parse(raw);
+    const settings = this.settingsFor(workspace);
+    if (!(await settings.admins.isAdmin(setBy))) return false;
+    const org = await settings.currentOrg();
+    this.ctx.storage.transactionSync(() => {
+      const unique = members && [...new Set(members)].sort();
+      const before = settings.storage.chosenMembers();
+      if (JSON.stringify(unique) === JSON.stringify(before)) return;
+      const at = Date.now();
+      settings.storage.setChosenMembers(unique, setBy, at);
+      this.audit.record(org, {
+        id: crypto.randomUUID(),
+        actor: setBy,
+        at,
+        link: null,
+        detail: { kind: "member_access", chosen: unique?.length ?? null },
+      });
+    });
+    return true;
+  }
+
+  /** True once a day for each refused member, who then gets one note. */
+  claimRefusalNote(member: MemberId, workspace: WorkspaceId): boolean {
+    return this.claim(`refusal-note:${member}`, workspace, claimTtlMs);
   }
 
   async callMcpTool(request: McpToolRequest) {

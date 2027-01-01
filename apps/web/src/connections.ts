@@ -43,6 +43,7 @@ const form = z.discriminatedUnion("intent", [
     private: z.literal("on").optional(),
   }),
   z.object({ intent: z.enum(["reconnect", "enable", "disable"]), id: connectionId }),
+  z.object({ intent: z.literal("members"), id: connectionId, level: z.enum(["read", "write"]) }),
   z.object({ intent: z.literal("disconnect"), id: connectionId, confirm: z.literal("yes") }),
   z.object({
     intent: z.enum(["allow", "deny", "ask"]),
@@ -201,6 +202,7 @@ function connectionChange(data: z.output<typeof form>): Action {
   }
   if (data.intent === "connect")
     return { kind: data.intent, target: data.target, private: data.private === "on" };
+  if (data.intent === "members") return { kind: data.intent, id: data.id, level: data.level };
   return "tool" in data
     ? { kind: data.intent, id: data.id, tool: data.tool }
     : { kind: data.intent, id: data.id };

@@ -9,6 +9,7 @@ import {
   Notice,
   PageTitle,
   Panel,
+  SaveButton,
   SettingsForm,
   TeamField,
   Toast,
@@ -68,6 +69,43 @@ function Manage({
           <input type="hidden" name="intent" value="disconnect" />
           <Confirm label="Disconnect" message={`Disconnect ${name} from Carl?`} />
         </SettingsForm>
+      </div>
+    </Panel>
+  );
+}
+
+function Sharing({
+  connection: { id, readOnly, setsLevel },
+  team,
+}: {
+  readonly connection: Connection;
+  readonly team: string | undefined;
+}) {
+  return (
+    <Panel
+      id="sharing"
+      title="What other members can do"
+      help="Its owner and workspace admins can always make changes. With read only, others can use only tools Carl knows are reads."
+    >
+      <div className="panel-body">
+        {setsLevel ? (
+          <SettingsForm key={String(readOnly)} team={team} className="inline-form">
+            <input type="hidden" name="id" value={id} />
+            <input type="hidden" name="intent" value="members" />
+            <select
+              className="field"
+              aria-label="What other members can do"
+              name="level"
+              defaultValue={readOnly ? "read" : "write"}
+            >
+              <option value="write">Read and write</option>
+              <option value="read">Read only</option>
+            </select>
+            <SaveButton />
+          </SettingsForm>
+        ) : (
+          <p>{readOnly ? "Read only" : "Read and write"}</p>
+        )}
       </div>
     </Panel>
   );
@@ -151,6 +189,7 @@ export default function ConnectionDetail({
       {connection && (
         <>
           {!admin && <p className="fine">{askAdmin}</p>}
+          {!connection.private && <Sharing connection={connection} team={team} />}
           <Tools connection={connection} admin={admin} team={team} />
           {(admin || connection.private) && (
             <Manage connection={connection} admin={admin} team={team} />

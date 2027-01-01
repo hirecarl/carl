@@ -56,6 +56,10 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         ? `${who} turned off the default monthly spend limit.`
         : `${who} restored the configured default spend limit.`;
     }
+    case "member_access":
+      return detail.chosen === null
+        ? `${who} let everyone in the workspace use Carl.`
+        : `${who} limited Carl to admins and ${String(detail.chosen)} chosen members.`;
     case "connection": {
       const name = connectionName(detail.connection);
       if (detail.action === "reconnected") {
@@ -65,6 +69,10 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
         const more = count > tools.length ? ` and ${String(count - tools.length)} more` : "";
         return `${used} Reset to Ask: ${tools.join(", ")}${more}.`;
       }
+      if (detail.action === "read_only")
+        return `${who} made the ${name} connection read only for other members.`;
+      if (detail.action === "read_write")
+        return `${who} let other members make changes with the ${name} connection.`;
       return detail.action === "changed"
         ? `${who} changed the sign-in app for the ${name} connection.`
         : `${who} ${detail.action} the ${name} connection.`;

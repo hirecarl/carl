@@ -404,8 +404,9 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   await waitOnExecutionContext(context);
 
   expect(send).not.toHaveBeenCalled();
-  // App Home and the pending welcome check admin status independently.
+  // App Home and the pending welcome check admin status independently, and Home checks for guests.
   expect(requests.map(({ method }) => method).sort()).toEqual([
+    "users.info",
     "users.info",
     "users.info",
     "views.publish",
@@ -440,6 +441,7 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   await waitOnExecutionContext(context);
   expect(requests.map(({ method }) => method).sort()).toEqual([
     "assistant.threads.setSuggestedPrompts",
+    "users.info",
     "users.info",
     "users.info",
     "users.info",

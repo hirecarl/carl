@@ -60,9 +60,21 @@ export const auditSetting = z.discriminatedUnion("kind", [
     ]),
   }),
   z.object({ kind: z.literal("member_limit"), memberId, limit: amount.nullable() }),
+  /** Who may use Carl: everyone, or the admins and this many chosen members. */
+  z.object({ kind: z.literal("member_access"), chosen: z.int().nonnegative().nullable() }),
   z.object({
     kind: z.literal("connection"),
-    action: z.enum(["added", "removed", "enabled", "disabled", "changed", "reconnected"]),
+    action: z.enum([
+      "added",
+      "removed",
+      "enabled",
+      "disabled",
+      "changed",
+      "reconnected",
+      // What other members may do with a shared connection (ADR 0058).
+      "read_only",
+      "read_write",
+    ]),
     connection,
     /** The tools a reconnect set back to Ask: the first names, and how many there were. */
     reset: z.object({ tools: z.array(identifier).max(20), count: z.int().positive() }).optional(),

@@ -2599,3 +2599,13 @@ it("resets granted tools when a new API key is entered", async () => {
   expect(await reconnects(again.stub)).toEqual([{ actor: admin.memberId }]);
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
+
+it("parses the command that sets what other members may do", () => {
+  const parse = (text: string) => parseMcpCommand(makeJob("T_MCP_LEVEL", text, "1").message);
+  expect(parse("<@U_CARL> connection c_abcdefgh members read")).toEqual({
+    kind: "members",
+    id: "c_abcdefgh",
+    level: "read",
+  });
+  expect(parse("connection c_abcdefgh members admin")).toBeUndefined();
+});

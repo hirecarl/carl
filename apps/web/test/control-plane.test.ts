@@ -2188,7 +2188,8 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
       body: new URLSearchParams({ team: "TSCOPEA", ...fields }),
     });
     await expect(action(form, services)).resolves.toEqual({
-      notice: "Sign in with a full member account for this Slack workspace.",
+      notice:
+        "Sign in with a full member account for this Slack workspace. An admin may also have limited who can use Carl.",
     });
     expect(spy).not.toHaveBeenCalled();
   }
@@ -2545,7 +2546,8 @@ it("loads Activity with optional channel names and handles unavailable or inelig
   });
   activity.mockResolvedValueOnce({ role: "ineligible" });
   await expect(activityPage(request, services)).resolves.toMatchObject({
-    notice: "Sign in with a full member account for this Slack workspace.",
+    notice:
+      "Sign in with a full member account for this Slack workspace. An admin may also have limited who can use Carl.",
     rows: undefined,
   });
 });

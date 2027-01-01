@@ -275,6 +275,12 @@ export class WorkspaceHome {
         ? { aiMode: { mode: ownKey ? ("own" as const) : ("credits" as const), sandboxDailyCap } }
         : {}),
       instructions: this.services.settings.instructions(),
+      ...(isAdmin && {
+        whoMayUse: {
+          chosen: this.services.settings.chosenMembers(),
+          editable: !this.services.hosted,
+        },
+      }),
       connections: {
         mcp: connections(org, member, isAdmin),
         notSetUp: this.services.presetsNotSetUp,

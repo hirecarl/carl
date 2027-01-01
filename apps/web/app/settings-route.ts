@@ -8,7 +8,7 @@ interface RouteArgs {
   readonly context: RouterContextProvider;
 }
 
-export function loader({ request, context }: RouteArgs) {
+function loader({ request, context }: RouteArgs) {
   return settingsPage(request, context.get(servicesContext)());
 }
 

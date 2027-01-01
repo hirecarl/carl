@@ -189,6 +189,10 @@ Workspace admins and owners set them in Carl's App Home under **Workspace instru
 
 Carl adds them after its own rules, so they cannot turn off its safety rules. Content labeled untrusted stays data, and tools keep their approvals. Changing the instructions changes the cached prompt, so the next request in each thread pays one cache write.
 
+## Who can use Carl
+
+Every full member of the Slack workspace can use Carl by default. Workspace admins and owners can limit this to chosen members, up to 100, in Carl's App Home or, on hosted Carl, on the dashboard's Instructions page. Admins and owners can always use Carl. A schedule owned by a member who was left out pauses, and admins get a message. Slack guests and members from other organizations can't use Carl.
+
 ## Skills
 
 A skill is a set of instructions for one kind of task, such as a weekly report. Carl sees each skill's name and description, and reads the rest when a task needs it.
@@ -397,6 +401,8 @@ HubSpot, Asana and Google offer no dynamic client registration, so the operator 
 Save each value as a Worker secret, for example `npx wrangler secret put MCP_GOOGLE_CLIENT_SECRET`. In local development, set them in `.dev.vars`.
 
 Only one connection per preset fits in a Slack workspace, so a Google preset serves the one member who connected it.
+
+A connection the workspace shares is read and write for every member by default. An admin or the member who added it can run `@Carl connection <id> members read`, or use the connection's page on the hosted dashboard. Other members can then only use tools Carl knows are reads, so on a custom MCP server that can mean no tools. Admins and that member can still write, with the usual approvals. `@Carl connection <id> members write` changes it back. See [ADR 0058](../../docs/adr/0058-access-levels-and-who-may-use-carl.md).
 
 Use `@Carl connections` to see IDs and status. Admins can use `@Carl disable <id>` and `@Carl enable <id>`. An admin or the owner of a private connection can use `@Carl disconnect <id>`. If authorization expires, a workspace admin or private connection owner can run `@Carl reconnect <id>`. For custom servers, an admin can use `@Carl connection <id> allow <tool>` after verifying that the tool is read-only, or `@Carl connection <id> deny <tool>` to turn it off. Use `@Carl connection <id> ask <tool>` to clear an override and restore the tool's default policy.
 
