@@ -386,6 +386,9 @@ async function observeModel(job: ScheduleJob) {
       expect(tools?.map(({ name }) => name)).toEqual([
         "attach_csv",
         "call_tool",
+        "change_page",
+        "publish_page",
+        "read_page",
         "read_result",
         "run_python",
         "search_tools",

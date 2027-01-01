@@ -343,6 +343,13 @@ it("previews the exact prompt and only confirms the creator's draft in its own t
 
 it("quotes the pinned model and keeps using it after the workspace picks a cheaper default", async () => {
   const f = await fixture("model-override");
+  // Opus with every tool definition needs more than the default limit of this fixture.
+  await f.workspace.setMemberLimit({
+    workspaceId: f.team,
+    memberId: creator,
+    limit: microUsd(200_000),
+    setBy: admin,
+  });
   const confirmation = await observeModel(
     threadAgentName({ workspaceId: f.team, channelId: channel, threadTs: parent }),
   );
