@@ -59,7 +59,7 @@ export type ApiCall = z.input<typeof apiRequest>["call"];
 /** What each refusal means over HTTP. None says anything about another member or workspace. */
 export const apiErrors = {
   invalid_token: [401, "The access token is missing, wrong, expired or revoked."],
-  access_off: [403, "An admin turned off API access for this Slack workspace."],
+  access_off: [403, "API access is off for this Slack workspace. An admin can turn it on."],
   not_a_member: [403, "This token's owner isn't an active full member of the Slack workspace."],
   not_allowed: [403, "An admin hasn't chosen this token's owner to use Carl."],
   invalid_request: [400, "Check the request and try again."],

@@ -117,7 +117,11 @@ export default function ApiPage({
       {api && (
         <>
           {!api.enabled && (
-            <Notice>API access is off for this workspace. Tokens don’t work until it is on.</Notice>
+            <Notice>
+              {api.admin
+                ? "API access is off for this workspace. Turn it on at the bottom of this page."
+                : "API access is off for this workspace. An admin can turn it on."}
+            </Notice>
           )}
           {token && (
             <Panel

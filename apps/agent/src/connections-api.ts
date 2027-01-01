@@ -93,7 +93,7 @@ const apiResult = {
   revoked: "Token revoked. It stopped working.",
   missing: "That token is no longer available.",
   full: `You can have ${String(apiLimits.tokensPerMember)} tokens. Revoke one first.`,
-  off: "An admin turned off API access for this workspace.",
+  off: "API access is off for this workspace. An admin can turn it on.",
   forbidden: askAdmin,
   saved: "API access saved.",
 };

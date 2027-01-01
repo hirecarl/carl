@@ -439,6 +439,7 @@ export class WorkspaceAgent extends Agent<Env> {
       },
       deactivated: (member) => chat.isDeactivated(account, member),
       mayUse: (member) => this.mayUseCarl(account, member),
+      role: (member) => chat.memberRole(account, member),
       connectionError: async ({ channelId, memberId }, orgId, ids) => {
         const route = await this.mcpScheduleRoute({
           actor: { memberId, orgId },

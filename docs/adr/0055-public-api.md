@@ -39,7 +39,7 @@ Two things are left out, because in Slack a member's own message is what allows 
 
 - A token is `carl_<workspace ID>_<256 random bits>`. The workspace ID routes the request; it is not secret. Carl stores only the SHA-256 hash, in that workspace's Durable Object, and shows the token once.
 - A token belongs to one member of one workspace. It can expire after 30, 90 or 365 days, or never. A member can have 10.
-- Members create and revoke their own at `/app/api`. Admins see and revoke every token, and can turn API access off for the workspace. Access is on until an admin turns it off. These changes go to the audit log in the same transaction, without the token's name.
+- Members create and revoke their own at `/app/api`. Admins see and revoke every token, and turn API access on or off for the workspace. Access is off until an admin turns it on, because a token is a new way to reach company data. These changes go to the audit log in the same transaction, without the token's name.
 - Every request checks that access is on, the token is live, the installation still belongs to the same organization, and Slack still lists the member as an active full member. That last answer is reused for a minute. If Slack can't answer, the request is refused.
 - A token reads and stops only the tasks it started. Revoking a token doesn't stop a task that is already running; the member can stop it in Slack.
 

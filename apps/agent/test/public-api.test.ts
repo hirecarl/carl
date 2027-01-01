@@ -163,6 +163,7 @@ async function workspace(name: string, balance = 1_000_000) {
     member: MemberId,
     input: Parameters<ConnectionsApi["changeApiTokens"]>[0]["change"],
   ) => dashboard.changeApiTokens({ ...caller(member), change: input });
+  await change(ada, { kind: "access", enabled: true });
   const token = async (member = ada, expiresInDays: 30 | null = null) => {
     const made = await change(member, { kind: "create", name: "My <script>", expiresInDays });
     if (!("token" in made) || !made.token) throw new Error(made.notice);
@@ -402,7 +403,7 @@ hostedIt("refuses wrong, expired and revoked tokens, and closed access", async (
   await w.change(ada, { kind: "access", enabled: false });
   expect(await refusal(await start(token))).toEqual([403, "access_off"]);
   expect((await w.change(ben, { kind: "create", name: "x", expiresInDays: null })).notice).toBe(
-    "An admin turned off API access for this workspace.",
+    "API access is off for this workspace. An admin can turn it on.",
   );
   await w.change(ada, { kind: "access", enabled: true });
   expect((await call("/models", token)).status).toBe(200);
@@ -446,6 +447,19 @@ hostedIt("caps tokens, and refuses inactive members and uninstalled workspaces",
   expect(await refusal(await call("/models", token))).toEqual([401, "invalid_token"]);
   await env.DB?.prepare("DELETE FROM slack_installations WHERE team_id = ?").bind(w.team).run();
   expect(await refusal(await call("/models", token))).toEqual([401, "invalid_token"]);
+});
+
+hostedIt("keeps API access off until an admin turns it on", async () => {
+  const w = await workspace("default");
+  await runInDurableObject(w.stub, (_agent, { storage }) => {
+    for (const [key] of storage.kv.list({ prefix: "api:" })) storage.kv.delete(key);
+  });
+  expect(await w.list(ben)).toMatchObject({ enabled: false });
+  expect(
+    (await w.change(ben, { kind: "create", name: "x", expiresInDays: null })).notice,
+  ).toContain("off");
+  await w.change(ada, { kind: "access", enabled: true });
+  expect((await call("/models", await w.token(ben))).status).toBe(200);
 });
 
 hostedIt("refuses a member an admin removed, also when the request already waits", async () => {

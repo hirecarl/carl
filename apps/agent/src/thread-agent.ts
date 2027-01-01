@@ -287,6 +287,7 @@ export class ThreadAgent extends Agent<Env> {
 
   private async erase() {
     eraseStorage(this.ctx.storage);
+    this.recentMessageTs = undefined;
     await this.ctx.storage.deleteAlarm();
   }
 

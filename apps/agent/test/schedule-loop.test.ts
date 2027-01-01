@@ -4061,6 +4061,7 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       enqueue: () => Promise.resolve(),
       deactivated: () => Promise.resolve(false),
       mayUse: () => Promise.resolve(true),
+      role: () => Promise.resolve("member" as const),
       notifyAdmins: () => Promise.resolve(),
       notify: () => Promise.resolve(),
       canManage: () => Promise.resolve(false),
@@ -5089,5 +5090,34 @@ it("ignores a Slack trigger message from someone who wasn't chosen", async () =>
   await slackSignal(f);
   expect(f.queue.send).not.toHaveBeenCalled();
   await slackSignal(f, { user: creator });
+  expect(f.queue.send).toHaveBeenCalledOnce();
+});
+
+it("ignores a Slack trigger message from a guest, and retries when Slack can't name the author", async () => {
+  const f = await fixture("slack-trigger-guest");
+  await setUpSlackTrigger(f);
+  restrictGuest = true;
+  await slackSignal(f, { user: guest });
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  failMemberLookup = true;
+  const event = { type: "message", user: creator, channel: "CALERTS", channel_type: "channel" };
+  const signal = { ...event, ts: slackSignalTs(Date.now(), 901), text: "deploy failed" };
+  const body = await slackIngress(
+    {
+      ...slackMention,
+      team_id: f.team,
+      event_id: "Ev_unnamed_author",
+      event: signal,
+    },
+    false,
+  );
+  const job = queueJob.parse(body);
+  expect(job.kind).toBe("slack_schedule");
+  expect((await deliver(job, "unnamed")).retryMessages).toHaveLength(1);
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  failMemberLookup = false;
+  expect((await deliver(job, "named")).explicitAcks).toEqual(["named"]);
   expect(f.queue.send).toHaveBeenCalledOnce();
 });

@@ -43,11 +43,11 @@ There is no setting to let guests in. It would open a door that is closed today,
 
 ## Consequences
 
-- Upgrades change nothing until someone changes a setting, except App Home for guests. The connection level is a new column that defaults to read and write.
+- Upgrades change nothing until someone changes a setting, except App Home for guests and Slack message triggers, which guests can no longer set off. The connection level is a new column that defaults to read and write.
 - Rolling back to an older version removes both restrictions, because that version does not know them.
 - Read only is strict for custom MCP servers. Loosening it needs a way for an admin to mark a tool as a read.
 - GitHub access and the code sandbox are not connections and are not covered by the level.
-- A Slack message trigger still accepts guests' messages while the choice is everyone, as before.
+- A Slack message trigger now ignores guests' messages, which it accepted before. When Slack can't say who wrote a message, the queue tries again and then drops it.
 
 ## Alternatives considered
 

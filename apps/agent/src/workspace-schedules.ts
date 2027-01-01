@@ -14,7 +14,15 @@ import {
   parseScheduleEndDate,
   scheduleWebhookBodyLimit,
 } from "@carl/core";
-import type { Logger, MemberId, ModelSpec, OrgId, WatchValidators, WorkspaceId } from "@carl/core";
+import type {
+  Logger,
+  MemberId,
+  MemberRoleLookup,
+  ModelSpec,
+  OrgId,
+  WatchValidators,
+  WorkspaceId,
+} from "@carl/core";
 import type { SlackScheduleMessage } from "@carl/slack";
 import type { Agent } from "agents";
 import { z } from "zod";
@@ -279,6 +287,7 @@ interface ScheduleServices {
   deactivated(member: MemberId): Promise<boolean>;
   /** Whether an admin's choice lets this member use Carl (ADR 0058). */
   mayUse(member: MemberId): Promise<boolean>;
+  role(member: MemberId): Promise<MemberRoleLookup>;
   notifyAdmins(schedule: ScheduleRecord, why: string): Promise<void>;
   canManage(member: MemberId): Promise<boolean>;
   validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
@@ -1266,6 +1275,11 @@ export class WorkspaceSchedules {
         !(await this.services.mayUse(user))
       )
         return;
+      const role = await this.services.role(user);
+      // Guests can't ask Carl directly, so their messages can't start his work either. The queue
+      // tries again when Slack couldn't say who wrote the message.
+      if (role === "lookup_failed") throw new UpstreamError("Slack could not confirm the author");
+      if (role === "ineligible") return;
       const permalink =
         install.url && new URL(`/archives/${channelId}/p${ts.replace(".", "")}`, install.url).href;
       const data = { text: text.trim().slice(0, 4_000), authorId: user, channelId, ts, permalink };

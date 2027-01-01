@@ -148,11 +148,12 @@ export class WorkspaceApi {
   }
 
   private accessKey(org: OrgId | undefined) {
-    return `api:off:${org ?? ""}`;
+    return `api:on:${org ?? ""}`;
   }
 
+  /** Off until an admin turns it on. */
   private enabled(org: OrgId | undefined) {
-    return this.services.storage.kv.get<boolean>(this.accessKey(org)) !== true;
+    return this.services.storage.kv.get<boolean>(this.accessKey(org)) === true;
   }
 
   // ---- Dashboard. Callers check that the member is a full member, and whether an admin. ----
@@ -187,7 +188,7 @@ export class WorkspaceApi {
       const { enabled } = change;
       return storage.transactionSync(() => {
         if (this.enabled(org) === enabled) return { kind: "saved" } as const;
-        storage.kv.put(this.accessKey(org), !enabled);
+        storage.kv.put(this.accessKey(org), enabled);
         audit(org, member, { kind: "api_access", enabled });
         return { kind: "saved" } as const;
       });
