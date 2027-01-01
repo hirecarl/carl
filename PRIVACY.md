@@ -8,7 +8,7 @@ Carl uses Slack data to provide these features to the workspace that authorized 
 
 When a member asks for an image or spoken audio, Carl sends the prompt, the image being changed, or the text to read to Google or OpenAI, chosen by the keys configured: images go to Google (`gemini-nano-banana-2.1`) or OpenAI (`gpt-image-2.6-flare`), and text to be spoken goes to Google (`gemini-3.8-flash-lite-tts`). This can be a different provider from the one that answers chat. The provider's own terms and retention apply. Carl keeps the images he generated in a thread for up to 7 days, at most 10 per thread, so they can be edited, then deletes them, also after an uninstall.
 
-Carl deletes channel knowledge when Slack reports an uninstall or bot token revocation. Billing records keep usage and charge metadata.
+Carl deletes channel knowledge when Slack reports an uninstall or bot token revocation. Hosted Carl deletes the rest of the workspace's data 12 hours later, unless the same organization installs him again first. Billing records keep usage and charge metadata.
 
 Carl keeps a 30-day list of when and where each member asked him for something, without the message text, and deletes the list on uninstall.
 

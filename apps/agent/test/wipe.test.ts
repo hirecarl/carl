@@ -285,6 +285,65 @@ it("finishes by itself after failing at a step", async () => {
   expect(store).toEqual({ rows: [], keys: ["wipe:done-at"] });
 });
 
+/** What Slack's uninstall event does: the installation goes, and the workspace hears about it. */
+async function uninstall({ team, org, agent }: Workspace) {
+  await database().prepare("DELETE FROM slack_installations WHERE team_id = ?").bind(team).run();
+  await agent.clearKnowledge(team, Date.now(), org);
+}
+const tick = ({ agent }: Workspace) => runInDurableObject(agent, (instance) => instance.tickWipe());
+const pendingWipe = ({ agent }: Workspace) =>
+  runInDurableObject(agent, (_agent, { storage }) =>
+    z.looseObject({ dueAt: z.number() }).optional().parse(storage.kv.get("wipe:request")),
+  );
+
+hosted(
+  "deletes everything within a day of an uninstall, even with a plan that renews",
+  async () => {
+    const target = await workspace("LEFT");
+    await seedActivePlan(database(), target.org);
+    await uninstall(target);
+    await tick(target);
+    await expect(target.agent.workspaceInstructions(target.team)).resolves.toBe("Notes LEFT");
+    const due = (await pendingWipe(target))?.dueAt ?? Infinity;
+    expect(due - Date.now()).toBeLessThan(23 * 60 * 60 * 1_000);
+
+    await runDueWipe(target);
+    const [store, thread] = await contents(target);
+    expect(store).toEqual({ rows: [], keys: ["wipe:done-at"] });
+    expect(thread).toEqual({ rows: [], keys: [] });
+  },
+);
+
+hosted("keeps the data when the same organization installs Carl again in time", async () => {
+  const target = await workspace("BACK");
+  await uninstall(target);
+  await install(target.team, target.org);
+  await runDueWipe(target);
+  await expect(pendingWipe(target)).resolves.toBeUndefined();
+  await expect(target.agent.workspaceInstructions(target.team)).resolves.toBe("Notes BACK");
+
+  // An admin's own request outlives an uninstall and a reinstall.
+  await target.agent.requestWipe(target.team, admin, "Acme");
+  const asked = await pendingWipe(target);
+  await uninstall(target);
+  await install(target.team, target.org);
+  await tick(target);
+  await expect(pendingWipe(target)).resolves.toEqual(asked);
+});
+
+hosted(
+  "deletes at once when another organization installs Carl, and keeps its install",
+  async () => {
+    const target = await workspace("MOVED");
+    await uninstall(target);
+    await install(target.team, orgId.parse("wipe-new-owner"));
+    await tick(target);
+    await expect(target.agent.workspaceInstructions(target.team)).resolves.toBeUndefined();
+    await expect(installations(target.team)).resolves.toBe(1);
+    expect(posted.filter(({ method }) => method === "auth.revoke")).toEqual([]);
+  },
+);
+
 hosted("refuses while the plan renews, and never touches the billing records", async () => {
   const target = await workspace("PLAN");
   await seedActivePlan(database(), target.org);

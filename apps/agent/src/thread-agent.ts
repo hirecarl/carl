@@ -494,6 +494,9 @@ export class ThreadAgent extends Agent<Env> {
     // Setup counts as running, so a stop sent during it isn't lost.
     const run = async (signal: AbortSignal) => {
       const { workspaceId, taskId: id } = job;
+      // The thread's own timestamp dates the job, so one from before a wipe is dropped.
+      const openedAt = Number(job.thread.split(":").at(-1)) * 1_000;
+      if (!(await this.enter(workspaceId, openedAt))) return;
       const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
       await this.ctx.storage.put(apiThreadKey, true);
       const request = await workspace.claimApiTask(job);
@@ -502,6 +505,9 @@ export class ThreadAgent extends Agent<Env> {
       // No trigger kind: a coding task needs a member's own message in Slack.
       const trigger = { ...ref, messageTs: ref.threadTs, userId: memberId, eventId: id, text };
       try {
+        // An admin may have removed the member while the request waited.
+        if (!(await workspace.mayUseCarl(workspaceId, memberId)))
+          throw new ValidationError("This member can no longer use Carl");
         const wiring = await this.wireTask(this.env, workspaceId, undefined, trigger);
         const { model, maxOutputTokens } = wiring;
         const commands = carlCommands(trigger, wiring);

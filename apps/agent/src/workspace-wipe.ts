@@ -1,4 +1,4 @@
-import { memberId, orgId, planBlocksWipe, wipeWaitMs } from "@carl/core";
+import { memberId, orgId, planBlocksWipe, uninstallWaitMs, wipeWaitMs } from "@carl/core";
 import type {
   Logger,
   MemberId,
@@ -18,7 +18,10 @@ const doneKey = "wipe:done-at";
 const threadsPerTick = 200;
 
 const request = z.object({
-  requestedBy: memberId,
+  /** Missing when only an uninstall asked for it. */
+  requestedBy: memberId.optional(),
+  /** Carl was uninstalled, so the wipe goes ahead unless the same organization installs him again. */
+  uninstalled: z.literal(true).optional(),
   orgId: orgId.optional(),
   requestedAt: z.int(),
   dueAt: z.int(),
@@ -130,7 +133,7 @@ export class WorkspaceWipe {
         threads: this.count("threads"),
       },
       billing: org && (await deps.hosted?.billing(org)),
-      pending: pending && {
+      pending: pending?.requestedBy && {
         requestedBy: pending.requestedBy,
         dueAt: pending.dueAt,
         started: pending.startedAt !== undefined,
@@ -149,7 +152,10 @@ export class WorkspaceWipe {
     const org = await deps.currentOrg();
     if (org && planBlocksWipe(await deps.hosted?.billing(org))) return "plan_renews";
     // Checked after the calls above, so two admins can't both start one.
-    if (this.state()) return "already_requested";
+    // An admin can only ask while Carl is installed, so a wait left by an uninstall is over.
+    const earlier = this.state();
+    if (earlier && (earlier.requestedBy || earlier.startedAt !== undefined))
+      return "already_requested";
     const requestedAt = this.now();
     const dueAt = requestedAt + wipeWaitMs;
     this.storage.kv.put(requestKey, { requestedBy: member, orgId: org, requestedAt, dueAt });
@@ -159,6 +165,18 @@ export class WorkspaceWipe {
       `<@${member}> asked Carl to delete all data of this workspace. Nothing is deleted before ${utc(dueAt)}, and after that it can't be undone. Any admin can stop it: send Carl \`keep workspace data\`.`,
     );
     return "requested";
+  }
+
+  /** Carl was uninstalled: deletes everything unless the same organization comes back in time. */
+  async uninstalled(org: OrgId, deps: WipeDependencies) {
+    const pending = this.state();
+    if (pending?.startedAt !== undefined) return;
+    const requestedAt = this.now();
+    this.storage.kv.put(requestKey, {
+      ...(pending ?? { orgId: org, requestedAt, dueAt: requestedAt + uninstallWaitMs }),
+      uninstalled: true,
+    });
+    await deps.arm();
   }
 
   async cancel(member: MemberId, deps: WipeDependencies): Promise<WipeCancelResult> {
@@ -220,8 +238,25 @@ export class WorkspaceWipe {
 
   /** The point of no return, or undefined while the wipe waits or when it can't go ahead. */
   private async start(pending: WipeState, deps: WipeDependencies) {
-    if (this.now() < pending.dueAt) return;
     const { orgId: org } = pending;
+    if (org && deps.hosted && pending.uninstalled) {
+      const installed = await deps.hosted.installedOrg();
+      if (this.state()?.requestedAt !== pending.requestedAt) return;
+      if (installed === org) {
+        // Carl is back. Only an admin's own request still stands.
+        if (pending.requestedBy)
+          this.storage.kv.put(requestKey, { ...pending, uninstalled: undefined });
+        else {
+          this.storage.kv.delete(requestKey);
+          await deps.disarm();
+        }
+        return;
+      }
+      // Another organization must never start with this one's data, so that can't wait.
+      if (installed === undefined && this.now() < pending.dueAt) return;
+      return this.begin(pending, deps);
+    }
+    if (this.now() < pending.dueAt) return;
     let refusal: string | undefined;
     if (org && deps.hosted) {
       const installed = await deps.hosted.installedOrg();
@@ -238,6 +273,13 @@ export class WorkspaceWipe {
       await deps.notifyAdmins(`Carl did not delete this workspace's data. ${refusal}`);
       return;
     }
+    const startedAt = this.begin(pending, deps);
+    // Sent now, because a hosted wipe ends by revoking the token that could send it.
+    await deps.notifyAdmins("Carl is now deleting all data of this workspace.");
+    return startedAt;
+  }
+
+  private begin(pending: WipeState, deps: WipeDependencies) {
     const startedAt = this.now();
     this.storage.kv.put(requestKey, { ...pending, startedAt });
     for (const name of deps.earlierThreads())
@@ -245,8 +287,6 @@ export class WorkspaceWipe {
         "INSERT INTO wipe_threads (name) VALUES (?) ON CONFLICT DO NOTHING",
         name,
       );
-    // Sent now, because a hosted wipe ends by revoking the token that could send it.
-    await deps.notifyAdmins("Carl is now deleting all data of this workspace.");
     return startedAt;
   }
 

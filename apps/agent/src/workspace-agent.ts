@@ -70,7 +70,7 @@ import { z } from "zod";
 import { threadAgentName } from "./job.js";
 import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-status.js";
 import { apiAccessChange, apiCaller, apiJob, isApiTask } from "./public-api/contracts.js";
-import type { ApiJob, apiRequest } from "./public-api/contracts.js";
+import type { ApiJob, ApiResult, apiRequest } from "./public-api/contracts.js";
 import { WorkspaceApi } from "./public-api/workspace-api.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
@@ -609,6 +609,7 @@ export class WorkspaceAgent extends Agent<Env> {
         });
       },
       role: (member) => chat.memberRole(account, member),
+      mayUse: (member) => this.mayUseCarl(account, member),
       refusal: async () => {
         if (carlPaused(this.env)) return "paused";
         const { kind } = await this.admit(account);
@@ -1368,7 +1369,8 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   /** One request with an API token (ADR 0055). The token itself says who is asking. */
-  apiRequest(raw: z.input<typeof apiRequest>) {
+  async apiRequest(raw: z.input<typeof apiRequest>): Promise<ApiResult> {
+    if (this.wipe.blocks()) return { kind: "refused", code: "unavailable" };
     return this.owned(workspaceId.parse(this.name), this.api, "Workspace API").handle(raw);
   }
 
@@ -1739,6 +1741,9 @@ export class WorkspaceAgent extends Agent<Env> {
     this.api?.clear(removedOrg, reinstall);
     this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
+    // The rest of a hosted workspace's data follows, unless Carl is already back (ADR 0060).
+    if (removedOrg && reinstall === undefined)
+      await this.wipe.uninstalled(removedOrg, this.wipeFor(workspace));
   }
 
   recallKnowledge(scope: MemoryScope, request: string, user?: string, internalChannel?: boolean) {

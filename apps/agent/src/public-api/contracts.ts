@@ -61,6 +61,7 @@ export const apiErrors = {
   invalid_token: [401, "The access token is missing, wrong, expired or revoked."],
   access_off: [403, "An admin turned off API access for this Slack workspace."],
   not_a_member: [403, "This token's owner isn't an active full member of the Slack workspace."],
+  not_allowed: [403, "An admin hasn't chosen this token's owner to use Carl."],
   invalid_request: [400, "Check the request and try again."],
   unsupported_parameter: [400, "Carl doesn't support this option."],
   model_not_found: [404, "Carl's only model is `carl`."],

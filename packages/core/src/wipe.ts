@@ -3,6 +3,9 @@
 /** How long a request waits before anything is deleted, so any admin can cancel it. */
 export const wipeWaitMs = 24 * 60 * 60 * 1_000;
 
+/** The same after an uninstall, which must be done within 24 hours. Reinstalling keeps the data. */
+export const uninstallWaitMs = 12 * 60 * 60 * 1_000;
+
 export const wipeDeletes = [
   "Settings, workspace instructions, spend limits and saved model keys",
   "Connections, with their sign-ins and API keys",

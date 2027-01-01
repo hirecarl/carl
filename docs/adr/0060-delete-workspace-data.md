@@ -17,6 +17,17 @@ A request starts nothing for 24 hours, and any admin can cancel it. Admins get a
 
 We chose the wait because deletion can't be undone, one admin can ask for it, and a mistaken or hostile request is otherwise final at once. The cost is one stored timestamp and a timer. The case against it, that someone who wants the data gone now has to wait a day, is weaker: nothing new is exposed during that day.
 
+### After an uninstall
+
+On hosted Carl, an uninstall or a revoked bot token starts the same wipe, as the privacy policy and [0009](0009-data-storage-and-privacy.md) promise: within 24 hours. It waits 12 hours, so an accidental uninstall can be undone.
+
+- The same organization installs Carl again within that time: nothing more is deleted. What an uninstall clears at once stays cleared.
+- Another organization installs Carl: the wipe starts within about a minute, so it never works with the earlier owner's data. Its own installation stays, and what it saved in that minute goes too.
+- A plan that renews doesn't stop this wipe, because nobody is left to be asked. The plan and the billing records stay.
+- An admin's earlier request keeps its own, earlier time.
+
+Self-hosted Carl doesn't do this. A revoked token there is often a token being replaced, and the data is in the operator's own account.
+
 ### What is stored, and what happens to it
 
 | Where | What | Wipe |
@@ -63,11 +74,12 @@ Carl never cancels or refunds a plan. While the organization's last workspace ha
 
 - Threads last used before this release, and not among recent tasks or schedules, can't be listed. They hold message IDs and possibly an old approval request until they are used again, when they erase themselves.
 - OAuth tokens at connected services are deleted, not revoked at the service, because Carl has no revocation for them yet. A GitHub App stays installed on GitHub until someone removes it there.
-- A wipe needs Carl installed, because admin rights are checked in Slack. After an uninstall, deletion is by email.
+- A wipe needs Carl installed, because admin rights are checked in Slack. After an uninstall, hosted Carl deletes by himself. On self-hosted Carl the operator deletes the Worker's storage.
+- Workspaces uninstalled before this release get no new uninstall event, so their data needs a separate clean-up.
 - Erasing also removes the audit log, so Carl keeps no record of who asked. Admins have the direct messages.
 
 ## Alternatives considered
 
 - Delete at once: simpler, but one click by one admin is final.
-- Run the wipe on uninstall too: an accidental uninstall would destroy everything. It is a separate decision, and [0009](0009-data-storage-and-privacy.md) already asks for it.
+- Wipe at once on uninstall: an accidental uninstall would destroy everything, and the promise is 24 hours.
 - Recreate the Durable Object under a new name: old objects can't be listed or deleted from a Worker, and their data would stay.

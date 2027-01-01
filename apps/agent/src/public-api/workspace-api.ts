@@ -92,6 +92,8 @@ interface ApiServices {
   readonly audit: (org: OrgId | undefined, actor: MemberId, detail: AuditSetting) => void;
   readonly currentOrg: () => Promise<OrgId | undefined>;
   readonly role: (member: MemberId) => Promise<MemberRoleLookup>;
+  /** Whether an admin's choice lets this member use Carl (ADR 0058). */
+  readonly mayUse: (member: MemberId) => Promise<boolean>;
   /** Why no task may start now: Carl is paused, has no plan or has no key. */
   readonly refusal: () => Promise<ApiErrorCode | undefined>;
   /** Posts `text` in the member's DM and returns the thread it starts. */
@@ -258,7 +260,7 @@ export class WorkspaceApi {
   }
 
   private async authenticate(token: string): Promise<TokenRow | ApiRefusal> {
-    const { currentOrg, role } = this.services;
+    const { currentOrg, mayUse, role } = this.services;
     const hash = await sha256(token);
     const org = await currentOrg();
     const [found] = this.run("SELECT * FROM api_tokens WHERE hash = ?", hash);
@@ -274,10 +276,11 @@ export class WorkspaceApi {
       if (answer === "lookup_failed") return refused("unavailable");
       if (answer === "ineligible") return refused("not_a_member");
       this.members.set(row.member_id, now + minute);
-      // Slack took a moment to answer: the token may have been revoked in it.
-      if (!this.run("SELECT id FROM api_tokens WHERE id = ?", row.id).length)
-        return refused("invalid_token");
     }
+    if (!(await mayUse(row.member_id))) return refused("not_allowed");
+    // Slack may have taken a moment to answer: the token may have been revoked in it.
+    if (!this.run("SELECT id FROM api_tokens WHERE id = ?", row.id).length)
+      return refused("invalid_token");
     if (row.last_used_at === null || row.last_used_at <= now - minute)
       this.run("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", now, row.id);
     return row;

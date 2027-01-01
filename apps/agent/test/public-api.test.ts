@@ -448,6 +448,43 @@ hostedIt("caps tokens, and refuses inactive members and uninstalled workspaces",
   expect(await refusal(await call("/models", token))).toEqual([401, "invalid_token"]);
 });
 
+hostedIt("refuses a member an admin removed, also when the request already waits", async () => {
+  const w = await workspace("removed");
+  const token = await w.token(ben);
+  const { id } = await task(await start(token));
+  await w.stub.setChosenMembers({ workspaceId: w.team, setBy: ada, members: [ada] });
+  await w.deliver();
+  expect(modelRequests).toEqual([]);
+  expect(await refusal(await start(token))).toEqual([403, "not_allowed"]);
+  expect(await refusal(await read(token, id))).toEqual([403, "not_allowed"]);
+  expect((await call("/models", await w.token(ada))).status).toBe(200);
+
+  await w.stub.setChosenMembers({ workspaceId: w.team, setBy: ada, members: null });
+  expect(await task(await read(token, id))).toMatchObject({ status: "failed" });
+});
+
+hostedIt("lists API threads for a workspace wipe, and refuses requests during one", async () => {
+  const w = await workspace("wiped");
+  const token = await w.token(ben);
+  await start(token);
+  const job = z.object({ thread: z.string() }).parse(w.send.mock.calls.at(-1)?.[0]);
+  await w.deliver();
+  await runInDurableObject(w.stub, (_agent, { storage }) => {
+    const listed = storage.sql.exec("SELECT name FROM wipe_threads").toArray();
+    expect(listed).toContainEqual({ name: job.thread });
+  });
+
+  const second = await task(await start(token));
+  await runInDurableObject(w.stub, (_agent, { storage }) => {
+    storage.kv.put("wipe:request", { requestedBy: ada, requestedAt: 1, dueAt: 2, startedAt: 3 });
+  });
+  const before = modelRequests.length;
+  await w.deliver();
+  expect(modelRequests).toHaveLength(before);
+  expect(await refusal(await read(token, second.id))).toEqual([503, "unavailable"]);
+  expect(await refusal(await start(token))).toEqual([503, "unavailable"]);
+});
+
 hostedIt("holds a write for the member, even one that runs alone in Slack", async () => {
   const w = await workspace("approval");
   const token = await w.token(ben);
