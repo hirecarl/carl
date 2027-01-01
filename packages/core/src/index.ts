@@ -1,5 +1,7 @@
 export * from "./agent/code-task.js";
 export * from "./agent/run-task.js";
+export { question, questionText, taskQuestion } from "./agent/question-tool.js";
+export type { Question, QuestionAsker } from "./agent/question-tool.js";
 export { replySummary } from "./agent/reply-summary.js";
 export * from "./analysis.js";
 export { graceNudge, planMessage } from "./agent/task-helpers.js";

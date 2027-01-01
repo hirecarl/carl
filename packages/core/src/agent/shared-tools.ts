@@ -20,11 +20,12 @@ interface SharedToolOptions {
   readonly skills: ToolGroup;
   readonly analysis: ToolGroup;
   readonly media: ToolGroup;
+  readonly question: ToolGroup;
 }
 
 /** The tools chat and connection tasks both offer, with their definitions for the size estimate. */
 export function sharedTools(options: SharedToolOptions) {
-  const { commands, schedule, outside, attachments, skills, analysis, media } = options;
+  const { commands, schedule, outside, attachments, skills, analysis, media, question } = options;
   const groups: ToolGroup[] = [
     ...(commands ? [{ tools: commands, estimate: carlToolsEstimate }] : []),
     skills,
@@ -34,6 +35,7 @@ export function sharedTools(options: SharedToolOptions) {
     { tools: fileTools(attachments), estimate: fileToolEstimate },
     analysis,
     media,
+    question,
   ];
   const tools = groups.reduce<ToolSet>((all, group) => ({ ...all, ...group.tools }), {});
   return { tools, estimates: groups.map(({ estimate }) => estimate).filter(Boolean) };

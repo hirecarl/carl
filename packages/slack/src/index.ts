@@ -1,3 +1,4 @@
+export { QUESTION_ACTIONS } from "./question-blocks.js";
 export { APPROVAL_ACTIONS } from "./approval-blocks.js";
 export type { ApprovalCard, ApprovalDecision } from "./approval-blocks.js";
 export { BROWSER_ACTIONS, liveBrowserModal } from "./browser-blocks.js";

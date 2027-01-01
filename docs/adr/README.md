@@ -62,3 +62,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0058](0058-access-levels-and-who-may-use-carl.md) | Read-only sharing of connections, and who may use Carl | Proposed |
 | [0059](0059-change-schedules-in-place.md) | Change schedules in place from Slack | Proposed |
 | [0060](0060-delete-workspace-data.md) | Let admins delete a workspace's data | Proposed |
+| [0061](0061-question-buttons-and-brand-kit.md) | Question buttons and a brand kit | Proposed |

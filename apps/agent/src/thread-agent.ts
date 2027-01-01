@@ -44,6 +44,7 @@ import { rejectedDecision, runApprovedCall } from "./approvals/run-call.js";
 import type { Decision } from "./approvals/run-call.js";
 import { staleClickText } from "./approvals/stale-click.js";
 import { ApprovalStore } from "./approvals/store.js";
+import { ThreadQuestions, showClosed } from "./thread-questions.js";
 import type { ApprovalRow } from "./approvals/store.js";
 import { ThreadBrowser, browserCheckSeconds } from "./browser/thread-browser.js";
 import type { BrowserTaskContext } from "./browser/thread-browser.js";
@@ -52,14 +53,16 @@ import { unconfirmedApproval } from "./dropped-job-notices.js";
 import {
   approvalId,
   approvalJob,
+  answerJob,
   messageJob,
+  parseThreadAgentName,
   scheduleJob,
   scheduleThreadName,
   startsCodingTask,
   threadAgentName,
   threadRef,
 } from "./job.js";
-import type { ApprovalJob, MessageJob, ScheduleJob } from "./job.js";
+import type { AnswerJob, ApprovalJob, MessageJob, ScheduleJob } from "./job.js";
 import { knowledgeCommand } from "./knowledge-commands.js";
 import { commandHelp, parseMcpCommand, slackToolName } from "./mcp/commands.js";
 import { ThreadMedia, mediaRetentionMs } from "./media/store.js";
@@ -95,6 +98,7 @@ import { wireThread } from "./wiring/thread.js";
 
 const recentMessageLimit = 1_024;
 const apiThreadKey = "api-thread";
+const notYourQuestion = "Only the person I asked can answer this.";
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
 const notChosen =
@@ -242,6 +246,8 @@ export class ThreadAgent extends Agent<Env> {
    */
   private readonly results = new TaskResults(this.sql.bind(this), this.approvals.waitingTasks());
 
+  private readonly questions = new ThreadQuestions(this.sql.bind(this));
+
   /** Generated files of this thread, and the record that stops a retry paying twice. */
   private readonly media = new ThreadMedia(this.ctx.storage.sql, async () => {
     await this.schedule(new Date(Date.now() + mediaRetentionMs + 60_000), "expireMedia");
@@ -359,6 +365,8 @@ export class ThreadAgent extends Agent<Env> {
             await chat.postPrivateMessage(ref, userId, refusal, "");
           return;
         }
+        // A typed message replaces the buttons Carl offered this member.
+        await this.questions.closeFor(chat, ref, userId);
         const request = parseReplyModel(inbound.text);
         const message = request ? { ...inbound, text: request.text } : inbound;
         const input = {
@@ -486,6 +494,66 @@ export class ThreadAgent extends Agent<Env> {
       }
     });
     return outcome;
+  }
+
+  /**
+   * A press on one of Carl's question buttons: the member's reply in this thread (ADR 0061).
+   * Nothing is parsed as a command, and the run counts as outside text, so it can't approve a write.
+   */
+  async answerQuestion(rawJob: AnswerJob): Promise<void> {
+    const job = answerJob.parse(rawJob);
+    if (job.thread !== this.name) throw new ValidationError("Answer does not match this agent");
+    const ref = parseThreadAgentName(this.name);
+    if (!ref) return;
+    await this.executor.run(async () => {
+      const { workspaceId, memberId, questionId } = job;
+      if (!(await this.enter(workspaceId))) return;
+      const found = this.questions.get(questionId);
+      const chosen = found?.asked.options[job.option];
+      if (!found || chosen === undefined) return;
+      const wiring = await this.wireTask(this.env, workspaceId);
+      const { chat, workspace, model, maxOutputTokens } = wiring;
+      // Only the member who was asked, and only while they may still use Carl.
+      if (memberId !== found.requester) {
+        await chat.postEphemeral(ref, memberId, notYourQuestion);
+        return;
+      }
+      if (
+        (await chat.isOutsider(workspaceId, memberId)) ||
+        !(await (await workspace()).mayUseCarl(workspaceId, memberId))
+      )
+        return;
+      if (!this.questions.claim(questionId, memberId)) {
+        if (found.open) await this.questions.close(chat, ref, found);
+        return;
+      }
+      await showClosed(chat, ref, found, chosen);
+      const id = taskId.parse(`answer-${questionId}`);
+      const text = `Chosen: ${chosen}`;
+      // The time of the press, so the thread read includes the question.
+      const messageTs = (Date.now() / 1_000).toFixed(6);
+      const trigger = { ...ref, messageTs, userId: memberId, eventId: id, text };
+      try {
+        if (!(await this.admitted(wiring, ref, memberId))) return;
+        const inbound = { ...trigger, trigger: "follow-up" as const };
+        const commands = carlCommands(inbound, wiring);
+        const task = {
+          id,
+          ref,
+          memberId,
+          model,
+          maxOutputTokens,
+          trigger: inbound,
+          text,
+          commands,
+        };
+        await this.whileRunning((signal) =>
+          this.executeTask({ ...task, outside: true, signal }, wiring),
+        );
+      } catch (error) {
+        agentLogger().error("answer.task.failed", { workspaceId, code: errorCode(error) });
+      }
+    });
   }
 
   /** Runs a request from the public API in the thread it opened in the member's DM (ADR 0055). */
@@ -1561,6 +1629,12 @@ export class ThreadAgent extends Agent<Env> {
       ...(approvals ? { approvals } : {}),
       ...(analysis ? { analysis } : {}),
       media: { ...wiring.media, store: this.media },
+      // Buttons only answer a member's own Slack message: nobody waits on a scheduled or API run.
+      ...(task.trigger?.trigger && !task.schedule && task.prompt === undefined
+        ? {
+            questions: this.questions.asker(wiring.chat, task.ref, task.memberId, this.name),
+          }
+        : {}),
       // Only a member's own message opens a browser: a scheduled or outside run has nobody to
       // approve an action or take over (ADR 0054).
       ...(approvals && task.trigger && !task.schedule && !isApiTask(task.id)

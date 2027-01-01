@@ -3,6 +3,7 @@ import { browserRoute } from "./browser.js";
 import { handoverRoute } from "./handover.js";
 import { homeRoute } from "./home.js";
 import { onboardingRoute } from "./onboarding.js";
+import { questionRoute } from "./question.js";
 import { schedulesRoute } from "./schedules.js";
 import { interaction, interactionKey, readField } from "./payloads.js";
 import { acknowledged } from "./types.js";
@@ -16,6 +17,7 @@ const routes: readonly InteractionRoute[] = [
   handoverRoute,
   browserRoute,
   schedulesRoute,
+  questionRoute,
 ];
 
 export function routeInteraction(payload: unknown, context: InteractionContext): Promise<Response> {

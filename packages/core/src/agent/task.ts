@@ -9,6 +9,7 @@ import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
 import type { CarlCommands } from "./carl-tools.js";
+import type { QuestionAsker } from "./question-tool.js";
 import type { StoppedBilling } from "./stopped-spend.js";
 
 export interface TaskInput {
@@ -67,6 +68,8 @@ export type TaskOutcome =
   | { outcome: "waiting" };
 
 export interface TaskDependencies extends StoppedBilling {
+  /** Buttons for one choice (ADR 0061). Only for a member's own message in Slack. */
+  readonly questions?: QuestionAsker;
   /** Pauses a task on an Ask call. Without it, Ask calls are refused. */
   readonly approvals?: ApprovalRequester;
   /** Records a confirmed reply before any remaining task cleanup. */

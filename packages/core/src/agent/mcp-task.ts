@@ -21,6 +21,7 @@ import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
 import { carlTools } from "./carl-tools.js";
+import { questionText, taskQuestion } from "./question-tool.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
@@ -276,6 +277,7 @@ export async function runMcpTask(
     isPrivate: () => privateReply,
   });
 
+  const asked = taskQuestion(deps.questions, gate);
   const skills = await taskSkills(task, deps);
   const shared = sharedTools({
     commands:
@@ -289,6 +291,7 @@ export async function runMcpTask(
     skills,
     analysis,
     media,
+    question: asked,
   });
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
@@ -360,6 +363,7 @@ export async function runMcpTask(
             // The step that asked is already settled; the task waits without a reservation.
             if (gate.pending) return "";
             if (atCallLimit) return limit;
+            if (asked.held) return text;
             if (!toolCalls.length) {
               if (finishReason === "stop") finalText = text;
               return text || "Carl couldn't find an answer with the connected tools.";
@@ -412,7 +416,11 @@ export async function runMcpTask(
       logger.info("approval.waiting", { taskId: id, tool: gate.pending?.tool });
       return { outcome: { outcome: "waiting" }, reconnect: [...reconnect] };
     }
-    const finalAnswer = answer.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
+    // A question drawn from a private connection goes with the private answer, without buttons.
+    const question = outcome.outcome === "done" && !stop?.aborted ? asked.held : undefined;
+    const inDm = privateReply && !ref.channelId.startsWith("D");
+    const written = question && inDm ? `${answer}\n\n${questionText(question)}`.trim() : answer;
+    const finalAnswer = written.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
     answer = finalAnswer;
     await deliverTaskReply(task, deps, outcome.outcome === "done" && !atCallLimit, async () => {
       if (privateReply) {
@@ -424,12 +432,13 @@ export async function runMcpTask(
           "I sent you the answer in a direct message.",
           "markdown",
         );
-      } else {
+      } else if (finalAnswer) {
         const reply = await chat.openReplyStream(ref, memberId);
         await reply.finish(finalAnswer);
       }
     });
     if (!stop?.aborted) await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
+    if (question && !inDm) await asked.post();
   } finally {
     await analysis.dispose();
     if (!task.privateReply) await clearTaskStatus(task, deps);

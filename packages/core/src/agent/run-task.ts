@@ -15,6 +15,7 @@ import { taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
 import { carlTools } from "./carl-tools.js";
+import { taskQuestion } from "./question-tool.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import { scheduleNotesLimit, scheduleWebhookBodyLimit, startedOutside } from "./schedule-tools.js";
 import { sharedTools } from "./shared-tools.js";
@@ -250,6 +251,8 @@ async function runChatTask(
     gate,
   });
 
+  const asked = taskQuestion(deps.questions, gate);
+
   try {
     await chat.setStatus(ref, "thinking");
     const [messages, skills] = await Promise.all([
@@ -265,6 +268,7 @@ async function runChatTask(
       skills,
       analysis,
       media,
+      question: asked,
     });
     stop?.throwIfAborted();
     const startedAt = clock();
@@ -298,7 +302,7 @@ async function runChatTask(
           analysis.throwIfStopped();
           media.throwIfStopped();
           browser.throwIfStopped();
-          if (gate.pending) return "";
+          if (gate.pending || asked.held) return "";
           if (!toolCalls.length && finishReason === "stop") return text;
         },
       }),
@@ -377,7 +381,7 @@ async function runChatTask(
   try {
     // A tool may have already posted its result privately, leaving the model nothing to add.
     const { reply } = out;
-    const tail = out.buffer || (out.written ? undefined : emptyReply);
+    const tail = out.buffer || (out.written || asked.held ? undefined : emptyReply);
     if (reply) {
       try {
         await deliverTaskReply(task, deps, true, () => reply.finish(tail));
@@ -390,6 +394,8 @@ async function runChatTask(
     }
     if (task.capturePublicReply && reply && tail) publicReply += tail;
     await deliverFiles(chat, ref, memberId, pending, false, logger);
+    // Last, so the buttons sit under the reply and its files.
+    if (!stop?.aborted) await asked.post();
     logger.info("slack.reply.finished", { taskId: task.id });
   } finally {
     await clearTaskStatus(task, deps);
