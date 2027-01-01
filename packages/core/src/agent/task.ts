@@ -25,6 +25,8 @@ export interface TaskInput {
   readonly commands?: CarlCommands;
   /** Continues a task that waited for an approval, instead of reading the conversation. */
   readonly resume?: TaskResume;
+  /** The task may split its reading between helpers (ADR 0056). */
+  readonly helpers?: boolean;
   /** Set for a run of a saved schedule (ADR 0034). */
   readonly schedule?: ScheduledRun;
   /** Returns the text of a successful public reply for schedule delivery. */

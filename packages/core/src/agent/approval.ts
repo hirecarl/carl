@@ -75,6 +75,8 @@ export interface SuspendedTask {
   readonly personalSkills?: readonly string[] | undefined;
   /** The task has used a browser, so it keeps the longer limits. */
   readonly browser?: true | undefined;
+  /** How many helpers the task has started (ADR 0056). */
+  readonly helpers?: number | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
   readonly mcp?:
     | {
@@ -100,6 +102,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   scheduleModel: modelSpec.optional(),
   personalSkills: z.array(z.string()).optional(),
   browser: z.literal(true).optional(),
+  helpers: z.int().nonnegative().optional(),
   mcp: z
     .object({
       actor: mcpActor,

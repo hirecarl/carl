@@ -1689,7 +1689,8 @@ export class ThreadAgent extends Agent<Env> {
     if (!mcp) return { outcome: "done" };
     let finished;
     try {
-      finished = await runMcpTask(input, {
+      // An API request has no member present, so it gets one budget and no helpers (ADR 0056).
+      finished = await runMcpTask(isApiTask(input.id) ? input : { ...input, helpers: true }, {
         ...deps,
         callTool: mcp.call,
         searchTools: mcp.search,
