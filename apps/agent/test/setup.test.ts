@@ -4,7 +4,11 @@ import { modelOptionValue } from "@carl/slack";
 import { signSlackRequest } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { generateKeyPairSync } from "node:crypto";
@@ -13,12 +17,18 @@ import { z } from "zod";
 import { ingress } from "../src/ingress.js";
 import { modelChoices } from "../src/model-choices.js";
 import { selfHostIdentity } from "../src/wiring/knowledge-install.js";
+import type { WorkspaceAgent } from "../src/workspace-agent.js";
 
 const network = setupNetwork();
 const origin = "https://carl.example.test";
 const authUrl = "https://slack.com/api/auth.test";
 const anthropicModels = "https://api.anthropic.com/v1/models";
 const openaiModels = "https://api.openai.com/v1/models";
+const setupEventKey = "setup:slack-event-received";
+const setupEventTimeKey = "setup:slack-event-received-at";
+const hourMs = 60 * 60_000;
+const dayMs = 24 * hourMs;
+const weekMs = 7 * dayMs;
 const identity = {
   ok: true,
   team_id: "T_PRIVATE_SETUP",
@@ -108,6 +118,13 @@ async function sendEvent(payload: object, signature: "signed" | "unsigned", bind
   const response = await ingress.fetch(request, bindings, context);
   await waitOnExecutionContext(context);
   return response;
+}
+
+function recordedSetupEvent(agent: DurableObjectStub<WorkspaceAgent>) {
+  return runInDurableObject(agent, async (_agent, { storage }) => ({
+    received: await storage.get<boolean>(setupEventKey),
+    receivedAt: await storage.get<number>(setupEventTimeKey),
+  }));
 }
 
 async function start() {
@@ -334,15 +351,58 @@ it("records a signed Slack callback for its workspace after acknowledgement", as
   expect((await sendEvent(payload, "unsigned", bindings)).status).toBe(401);
   const challenge = { type: "url_verification", challenge: "fixture-challenge", team_id: team };
   expect(await (await sendEvent(challenge, "signed", bindings)).text()).toBe(challenge.challenge);
-  expect(await agent.hasSetupSlackEvent()).toBe(false);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: undefined, receivedAt: undefined });
 
-  expect((await sendEvent(payload, "signed", bindings)).status).toBe(200);
-  expect(await agent.hasSetupSlackEvent()).toBe(true);
   const now = Date.now();
-  vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  expect((await sendEvent(payload, "signed", bindings)).status).toBe(200);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: true, receivedAt: now });
+  clock.mockReturnValue(now + 60_001);
   const updated = await setupPage(bindings);
-  expect(updated).toContain("Slack events: <strong>Received</strong>");
+  expect(updated).toContain("Slack events: <strong>Received in the last day</strong>");
   expect(updated).not.toContain(team);
+});
+
+it.each([
+  [0, "Received in the last day"],
+  [dayMs, "Received in the last day"],
+  [dayMs + 1, "Received in the last week"],
+  [weekMs, "Received in the last week"],
+  [weekMs + 1, "Last received over a week ago"],
+] as const)("shows the Slack event status at %i ms of age", async (age, label) => {
+  const team = workspaceId.parse(`T_SETUP_EVENT_AGE_${String(age)}`);
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const now = Date.now();
+  const receivedAt = now - age;
+  await runInDurableObject(agent, (_agent, { storage }) =>
+    storage.put({ [setupEventKey]: true, [setupEventTimeKey]: receivedAt }),
+  );
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  mockAuth({ ...identity, team_id: team });
+  const page = await setupPage(setupBindings({ MODEL_PROVIDER: "openai", OPENAI_API_KEY: "" }));
+  expect(page).toContain(`Slack events: <strong>${label}</strong>`);
+  const hint = "Request URL in Slack's Event Subscriptions";
+  if (age > weekMs) {
+    expect(page).toContain("This is normal if nobody has written to Carl.");
+    expect(page).toContain(hint);
+    expect(page).toContain("signing secret in your");
+  } else {
+    expect(page).not.toContain(hint);
+  }
+  for (const value of [team, String(receivedAt), new Date(receivedAt).toISOString()]) {
+    expect(page).not.toContain(value);
+  }
+});
+
+it("shows plain Received for a workspace with only the legacy flag", async () => {
+  const team = workspaceId.parse("T_SETUP_EVENT_LEGACY");
+  const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await runInDurableObject(agent, (_agent, { storage }) => storage.put(setupEventKey, true));
+  mockAuth({ ...identity, team_id: team });
+  const page = await setupPage(setupBindings({ MODEL_PROVIDER: "openai", OPENAI_API_KEY: "" }));
+  expect(page).toContain("Slack events: <strong>Received</strong>");
+  expect(page).not.toContain("Request URL in Slack's Event Subscriptions");
+  expect(page).not.toContain(team);
 });
 
 it("records nothing for a signed event in hosted mode", async () => {
@@ -356,35 +416,62 @@ it("records nothing for a signed event in hosted mode", async () => {
   const event = { type: "event_callback", team_id: team, event: { type: "future_event" } };
   expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
   const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
-  expect(await agent.hasSetupSlackEvent()).toBe(false);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: undefined, receivedAt: undefined });
 });
 
-it("retries a failed event write and skips lookups after success", async () => {
+it("retries a failed event write and skips more writes until an hour has passed", async () => {
   const team = workspaceId.parse("T_SETUP_EVENTS_RETRY");
   const namespace = env.WORKSPACE_AGENT;
-  const lookup = vi.fn(namespace.idFromName.bind(namespace)).mockImplementationOnce(() => {
-    throw new Error("private storage failure");
-  });
+  const agent = await getAgentByName(namespace, team);
+  const record = vi
+    .fn((receivedAt: number) => agent.recordSetupSlackEvent(receivedAt))
+    .mockRejectedValueOnce(new Error("private storage failure"));
+  const lookup = vi.fn(namespace.idFromName.bind(namespace));
   const bindings = setupBindings({
     WORKSPACE_AGENT: new Proxy(namespace, {
-      get(target, property) {
+      get(_target, property) {
         if (property === "idFromName") return lookup;
-        if (property === "get") return target.get.bind(target);
+        if (property === "get") {
+          return () => ({
+            __unsafe_ensureInitialized: () => Promise.resolve(),
+            recordSetupSlackEvent: record,
+          });
+        }
         return undefined;
       },
     }),
   });
   const logs = vi.spyOn(console, "log").mockImplementation(() => undefined);
   const event = { type: "event_callback", team_id: team, event: { type: "future_event" } };
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
   expect(logs.mock.calls).toEqual([
     ['{"level":"warn","event":"setup.event.record_failed","fields":{"code":"upstream"}}'],
   ]);
   expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: true, receivedAt: now });
+  clock.mockReturnValue(now + hourMs - 1);
   expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
   expect(lookup).toHaveBeenCalledTimes(2);
-  const agent = await getAgentByName(namespace, team);
-  expect(await agent.hasSetupSlackEvent()).toBe(true);
+  clock.mockReturnValue(now + hourMs);
+  expect((await sendEvent(event, "signed", bindings)).status).toBe(200);
+  expect(lookup).toHaveBeenCalledTimes(3);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: true, receivedAt: now + hourMs });
+});
+
+it("throttles writes in the Durable Object and keeps the newer time", async () => {
+  const agent = await getAgentByName(
+    env.WORKSPACE_AGENT,
+    workspaceId.parse("T_SETUP_EVENT_WRITES"),
+  );
+  const now = Date.now();
+  await agent.recordSetupSlackEvent(now);
+  await agent.recordSetupSlackEvent(now + hourMs - 1);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: true, receivedAt: now });
+  await agent.recordSetupSlackEvent(now + hourMs);
+  await agent.recordSetupSlackEvent(now - hourMs);
+  expect(await recordedSetupEvent(agent)).toEqual({ received: true, receivedAt: now + hourMs });
 });
 
 it("rejects an invalid organization and hides the form when already configured", async () => {

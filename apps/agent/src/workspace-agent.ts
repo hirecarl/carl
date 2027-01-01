@@ -142,6 +142,7 @@ import type {
   ScheduleWebhookCall,
   WebhookChange,
 } from "./schedule-records.js";
+import { setupEventIntervalMs } from "./setup-events.js";
 import { SpendNotices } from "./spend-notices.js";
 import { shortSchedulePrompt } from "./slack-text.js";
 import { reportWindow, usageSummary, weeklyUsage } from "./spend-summary.js";
@@ -244,6 +245,7 @@ const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
   .optional();
 const setupSlackEventKey = "setup:slack-event-received";
+const setupSlackEventTimeKey = "setup:slack-event-received-at";
 
 const browserClaimsKey = "open-browsers";
 const browserClaims = z.array(z.object({ id: reservationId, expiresAt: z.int() })).default([]);
@@ -1756,12 +1758,23 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.settingsFor(workspace).home.checkStoredModelKey(configured);
   }
 
-  async recordSetupSlackEvent() {
-    if (this.config.CARL_MODE === "selfhost") await this.ctx.storage.put(setupSlackEventKey, true);
+  async recordSetupSlackEvent(receivedAt: number) {
+    if (this.config.CARL_MODE !== "selfhost") return;
+    await this.ctx.storage.transaction(async (transaction) => {
+      const previous = await transaction.get<number>(setupSlackEventTimeKey);
+      if (previous !== undefined && previous > receivedAt - setupEventIntervalMs) return;
+      await transaction.put({ [setupSlackEventKey]: true, [setupSlackEventTimeKey]: receivedAt });
+    });
   }
 
-  async hasSetupSlackEvent() {
-    return (await this.ctx.storage.get(setupSlackEventKey)) === true;
+  async readSetupSlackEvent() {
+    const values = await this.ctx.storage.get<number | boolean>([
+      setupSlackEventKey,
+      setupSlackEventTimeKey,
+    ]);
+    const receivedAt = values.get(setupSlackEventTimeKey);
+    if (typeof receivedAt === "number") return receivedAt;
+    return values.get(setupSlackEventKey) === true ? "received" : "none";
   }
 
   setDefaultModel(change: z.input<typeof modelChange>) {

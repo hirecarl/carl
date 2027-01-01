@@ -15,27 +15,36 @@ export function setupEventWorkspace(payload: unknown) {
   return eventCallback.safeParse(payload).data?.team_id;
 }
 
+export const setupEventIntervalMs = 60 * 60_000;
+
 const rememberedWorkspaces = 64;
-const recorded = new Map<WorkspaceId, Promise<void>>();
+const recorded = new Map<WorkspaceId, { receivedAt: number }>();
 
 export const recordSetupEvent: MiddlewareHandler<{
   Bindings: Env;
   Variables: SetupEventVariables;
 }> = async (context, next) => {
+  const receivedAt = Date.now();
   await next();
   const workspace = context.var.setupEvent;
-  if (!workspace || recorded.has(workspace)) return;
+  if (!workspace) return;
+  const previous = recorded.get(workspace);
+  if (previous && previous.receivedAt > receivedAt - setupEventIntervalMs) return;
 
-  const work = getAgentByName(context.env.WORKSPACE_AGENT, workspace)
-    .then((agent) => agent.recordSetupSlackEvent())
-    .catch((error: unknown) => {
-      if (recorded.get(workspace) === work) recorded.delete(workspace);
-      agentLogger().warn("setup.event.record_failed", { code: errorCode(error) });
-    });
-  recorded.set(workspace, work);
+  const record = { receivedAt };
+  recorded.delete(workspace);
+  recorded.set(workspace, record);
   if (recorded.size > rememberedWorkspaces) {
     const oldest = recorded.keys().next().value;
     if (oldest !== undefined) recorded.delete(oldest);
   }
-  context.executionCtx.waitUntil(work);
+  context.executionCtx.waitUntil(
+    Promise.resolve()
+      .then(() => getAgentByName(context.env.WORKSPACE_AGENT, workspace))
+      .then((agent) => agent.recordSetupSlackEvent(receivedAt))
+      .catch((error: unknown) => {
+        if (recorded.get(workspace) === record) recorded.delete(workspace);
+        agentLogger().warn("setup.event.record_failed", { code: errorCode(error) });
+      }),
+  );
 };
