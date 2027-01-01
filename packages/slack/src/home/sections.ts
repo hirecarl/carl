@@ -1,6 +1,7 @@
 import { accessSection } from "./access.js";
 import { aiModeSection } from "./ai-mode.js";
 import { autoTopUpSection } from "./auto-top-up.js";
+import { brandSection } from "./brand.js";
 import { connectionsSection } from "./connections.js";
 import { instructionsSection } from "./instructions.js";
 import { introSection } from "./intro.js";
@@ -34,6 +35,7 @@ export function homeSections(
     modelSection(state.model, isAdmin, ownKeys, aiMode !== undefined),
     ...(modelKeys && !aiMode ? [modelKeySection(modelKeys, isAdmin)] : []),
     instructionsSection(state.instructions, isAdmin),
+    ...(isAdmin && state.brand ? [brandSection(state.brand)] : []),
     ...(isAdmin && whoMayUse?.editable ? [accessSection(whoMayUse)] : []),
     connectionsSection(state.connections, isAdmin),
     spendSection(state.spend, isAdmin),

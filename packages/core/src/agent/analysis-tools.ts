@@ -1,6 +1,8 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { withAbort } from "../abort.js";
+import { brandNote } from "../brand.js";
+import type { BrandKit } from "../brand.js";
 import type { AnalysisInput, AnalysisServices } from "../analysis.js";
 import type { BillingGate } from "../billing.js";
 import { CarlError, ValidationError } from "../errors.js";
@@ -71,11 +73,14 @@ interface AnalysisToolOptions {
   /** Read before every run: opening a browser moves it. */
   readonly deadline: number;
   readonly signal: AbortSignal;
+  /** The workspace's brand kit, read when the task first runs code. */
+  readonly loadBrand?: (() => Promise<BrandKit | undefined>) | undefined;
   /** The full text of a stored tool result, or undefined when the handle is unknown. */
   readonly readResult?: (handle: string) => Promise<string | undefined>;
 }
 
 const encoder = new TextEncoder();
+const makesFile = /\bout\/|\bcarl_(report|docx|deck)\b|savefig/;
 
 /**
  * The run_python tool. Policy is Auto (ADR 0030): the container has no network and no
@@ -86,6 +91,17 @@ export function analysisTools(options: AnalysisToolOptions) {
   let used = false;
   let stopped: Error | undefined;
   let previous = Promise.resolve();
+  let kit: Promise<BrandKit | undefined> | undefined;
+  let noted = false;
+
+  function brand() {
+    // A file without the brand beats no file.
+    kit ??= Promise.resolve(options.loadBrand?.()).catch((error: unknown) => {
+      logger.warn("analysis.brand.failed", { taskId: task.id, ...upstreamFields(error) });
+      return undefined;
+    });
+    return kit;
+  }
 
   async function readInputs(
     inputs: z.output<typeof inputSchema>["inputs"],
@@ -120,6 +136,7 @@ export function analysisTools(options: AnalysisToolOptions) {
     const inputs = await readInputs(input.inputs);
     if (typeof inputs === "string") return inputs;
     const cap = seconds + analysisLimits.overheadSeconds;
+    const branded = await brand();
     let reservation;
     try {
       reservation = await billing.reserve({
@@ -142,7 +159,7 @@ export function analysisTools(options: AnalysisToolOptions) {
       started = clock();
       result = await withAbort(signal, () =>
         services.sandbox.run(
-          { taskId: task.id, code: input.code, inputs, timeoutSec: seconds },
+          { taskId: task.id, code: input.code, inputs, timeoutSec: seconds, brand: branded },
           signal,
         ),
       );
@@ -192,6 +209,12 @@ export function analysisTools(options: AnalysisToolOptions) {
         const pending = previous.then(async () => {
           signal.throwIfAborted();
           if (stopped !== undefined) return untrusted("Carl stopped running code in this reply.");
+          // Once, and only when the code makes a file: the tone note is Carl's own text.
+          const found = !noted && makesFile.test(input.code) ? await brand() : undefined;
+          if (found) {
+            noted = true;
+            return { note: brandNote(found) };
+          }
           return untrusted(await run(input, signal));
         });
         previous = pending.then(
@@ -230,10 +253,13 @@ export function analysisTools(options: AnalysisToolOptions) {
  * model gets the deployment's sentence on how to turn code runs on.
  */
 export function taskAnalysis(
-  deps: Pick<TaskDependencies, "analysis" | "analysisUnavailable" | "billing" | "clock" | "logger">,
+  deps: Pick<
+    TaskDependencies,
+    "analysis" | "analysisUnavailable" | "billing" | "clock" | "logger" | "brand"
+  >,
   options: Omit<AnalysisToolOptions, "services" | "billing" | "clock" | "logger">,
 ) {
-  const { analysis, analysisUnavailable, billing, clock, logger } = deps;
+  const { analysis, analysisUnavailable, billing, clock, logger, brand } = deps;
   if (!analysis) {
     return {
       tools: {},
@@ -246,6 +272,7 @@ export function taskAnalysis(
   const run = analysisTools({
     ...options,
     services: analysis,
+    loadBrand: brand,
     billing,
     clock,
     logger,

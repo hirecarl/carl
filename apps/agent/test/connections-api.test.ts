@@ -571,6 +571,29 @@ hosted(
   },
 );
 
+hosted("saves the brand kit for admins and shows it to nobody else", async () => {
+  const { team, org } = await install("brand");
+  const caller = { workspaceId: team, memberId: installer, orgId: org };
+  const other = { ...caller, memberId: memberId.parse("U_WEB_MEMBER") };
+  const action = {
+    kind: "brand-kit",
+    text: { colors: "#112233", font: "Inter", tone: "Warm." },
+  } as const;
+  await expect(api().changeSettings({ ...other, action })).resolves.toEqual({
+    notice: "Ask a Slack workspace admin to change this setting.",
+  });
+  await expect(
+    api().changeSettings({ ...caller, action: { ...action, logo: new Uint8Array([1, 2]) } }),
+  ).resolves.toEqual({ notice: "Upload the logo as a PNG or JPEG file." });
+  await expect(api().changeSettings({ ...caller, action })).resolves.toEqual({
+    notice: "Brand kit saved.",
+  });
+  await expect(api().settings(caller)).resolves.toMatchObject({
+    brand: { colors: "#112233", font: "Inter", tone: "Warm." },
+  });
+  await expect(api().settings(other)).resolves.not.toHaveProperty("brand");
+});
+
 hosted("lets full members browse and forget learned facts in the installed org", async () => {
   const { team, org } = await install("learned", true);
   slackTeam = team;

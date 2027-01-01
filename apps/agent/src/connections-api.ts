@@ -1,3 +1,5 @@
+import type { BrandKit } from "@carl/core";
+import { base64 } from "./workspace-brand.js";
 import {
   NotInstalledError,
   auditExport,
@@ -87,6 +89,17 @@ export const scheduleResult = {
   ended: "This schedule has no remaining runs through its end date.",
   deleted: "Schedule deleted.",
 };
+
+/** The brand kit as the settings page shows it: the logo as an image address. */
+function brandPage(kit: BrandKit | undefined) {
+  const logo = kit?.logo;
+  return {
+    colors: kit?.colors.join(", ") ?? "",
+    font: kit?.font ?? "",
+    tone: kit?.tone ?? "",
+    logo: logo && `data:image/${logo.type};base64,${base64(logo.bytes)}`,
+  };
+}
 
 const apiResult = {
   created: "Token created. Copy it now: Carl won't show it again.",
@@ -183,6 +196,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
         : undefined,
       instructions: isAdmin ? instructions : instructionsPreview(instructions),
       chosenMembers: state.whoMayUse?.chosen,
+      ...(isAdmin && { brand: brandPage(await found.stub.brandKit(input.workspaceId)) }),
       spend: isAdmin ? spend : { member: spend.member },
       memory: isAdmin
         ? memory

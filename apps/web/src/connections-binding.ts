@@ -86,6 +86,15 @@ export type Action =
   | { readonly kind: "members"; readonly id: string; readonly level: "read" | "write" };
 
 type SettingsChange =
+  | {
+      readonly kind: "brand-kit";
+      readonly text: {
+        readonly colors: string;
+        readonly font: string;
+        readonly tone: string;
+      };
+      readonly logo?: Uint8Array | "remove" | undefined;
+    }
   | { readonly kind: "instructions"; readonly text: string }
   | { readonly kind: "model"; readonly value: string }
   | { readonly kind: "mode"; readonly mode: "credits" | "own" }
@@ -113,6 +122,15 @@ interface DashboardSettings {
   /** Admins only. Null means everyone can use Carl. */
   readonly chosenMembers?: readonly MemberId[] | null | undefined;
   readonly instructions: HomeState["instructions"];
+  /** Admins only. Empty strings for what isn't set; `logo` is an image address. */
+  readonly brand?:
+    | {
+        readonly colors: string;
+        readonly font: string;
+        readonly tone: string;
+        readonly logo?: string | undefined;
+      }
+    | undefined;
   readonly spend: Pick<HomeState["spend"], "member"> &
     Partial<Pick<HomeState["spend"], "workspace">>;
   readonly memory: HomeState["memory"];

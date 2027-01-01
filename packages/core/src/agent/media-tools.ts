@@ -7,6 +7,8 @@ import { safeName } from "../files/csv.js";
 import { sniffMediaType } from "../files/media-type.js";
 import type { Logger } from "../log.js";
 import { imageShapes } from "../media.js";
+import { brandImageNote } from "../brand.js";
+import type { BrandKit } from "../brand.js";
 import type {
   EarlierMediaCall,
   MediaKind,
@@ -62,6 +64,7 @@ interface Deps {
   readonly billing: BillingGate;
   readonly clock: () => number;
   readonly logger: Logger;
+  readonly brand?: (() => Promise<BrandKit | undefined>) | undefined;
 }
 
 interface Call {
@@ -98,7 +101,7 @@ function estimateTool(name: string, description: string, schema: z.ZodType) {
  * The media tools for one task. Policy is Auto (ADR 0053): a call costs money, within the task's
  * caps and the spend limits, and its only output is a file in this reply.
  */
-function mediaTools({ media, billing, clock, logger }: Deps, options: MediaToolOptions) {
+function mediaTools({ media, billing, clock, logger, brand }: Deps, options: MediaToolOptions) {
   const { task, attachments, gate } = options;
   const { store, quote } = media;
   const used: Record<MediaKind, number> = { image: 0, speech: 0 };
@@ -257,7 +260,9 @@ function mediaTools({ media, billing, clock, logger }: Deps, options: MediaToolO
           const source = edit ? await store.image(edit, task.memberId) : undefined;
           if (edit && !source)
             return `Carl has no image ${edit} to edit in this thread. It keeps the ones it made for 7 days.`;
-          const request = { prompt, shape, source };
+          // Added here, so the model's own prompt never carries the kit.
+          const kit = await brand?.().catch(() => undefined);
+          const request = { prompt: kit ? prompt + brandImageNote(kit) : prompt, shape, source };
           return run(
             {
               kind: "image",
@@ -333,10 +338,10 @@ function mediaTools({ media, billing, clock, logger }: Deps, options: MediaToolO
 
 /** The media tools and prompt lines for one task, as far as this deployment can offer them. */
 export function taskMedia(
-  deps: Pick<TaskDependencies, "media" | "billing" | "clock" | "logger">,
+  deps: Pick<TaskDependencies, "media" | "billing" | "clock" | "logger" | "brand">,
   options: MediaToolOptions,
 ) {
-  const { media, billing, clock, logger } = deps;
+  const { media, billing, clock, logger, brand } = deps;
   if (!media)
     return {
       tools: {},
@@ -345,7 +350,7 @@ export function taskMedia(
       messages: () => Promise.resolve([]),
       throwIfStopped: () => undefined,
     };
-  const built = mediaTools({ media, billing, clock, logger }, options);
+  const built = mediaTools({ media, billing, clock, logger, brand }, options);
   const offered = Object.keys(built.tools);
   return {
     ...built,

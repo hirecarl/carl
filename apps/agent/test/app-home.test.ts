@@ -636,3 +636,69 @@ it("refuses the schedule buttons from a member who can't use Carl", async () => 
   expect(await statusOf(team, member, own)).toBe("active");
   expect(publishedView().view).not.toContain("Member digest");
 });
+
+const brandValues = (colors: string, font: string, tone: string) => ({
+  brand_colors: text(colors),
+  brand_font: text(font),
+  brand_tone: text(tone),
+});
+
+it("lets a self-host admin set the brand kit's text, keeping a saved logo", async () => {
+  const team = newTeam();
+  const stub = await workspace(team);
+  const png = new Uint8Array(32);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  png.set([0, 0, 0, 40, 0, 0, 0, 40], 16);
+  await stub.setBrandKit({
+    workspaceId: team,
+    setBy: admin,
+    text: { colors: "", font: "", tone: "" },
+    logo: png,
+  });
+  await interact(action(team, admin, { action_id: "home:brand:open" }));
+  expect(methods()).toContain("views.open");
+
+  const refused = await interact(
+    submission(team, admin, "home:brand:submit", brandValues("navy", "", "")),
+  );
+  await expect(refused.json()).resolves.toMatchObject({
+    response_action: "errors",
+    errors: { brand_colors: expect.stringContaining("hex") as unknown },
+  });
+
+  await interact(
+    submission(team, admin, "home:brand:submit", brandValues("#112233", "Inter", "Be <warm>.")),
+  );
+  await expect(stub.brandKit(team)).resolves.toMatchObject({
+    colors: ["#112233"],
+    font: "Inter",
+    tone: "Be <warm>.",
+    logo: { type: "png" },
+  });
+  expect(publishedView().view).toContain("Tone: Be &lt;warm&gt;.");
+  expect(publishedView().view).toContain("Logo: saved");
+});
+
+it("does not show or change the brand kit for a member", async () => {
+  const team = newTeam();
+  const stub = await workspace(team);
+  await stub.setBrandKit({
+    workspaceId: team,
+    setBy: admin,
+    text: { colors: "", font: "", tone: "Admin tone." },
+  });
+  await interact(action(team, member, { action_id: "home:brand:open" }));
+  expect(methods()).not.toContain("views.open");
+  await interact(submission(team, member, "home:brand:submit", brandValues("", "", "Forged")));
+  await expect(
+    stub.setBrandKit({
+      workspaceId: team,
+      setBy: member,
+      text: { colors: "", font: "", tone: "Forged" },
+    }),
+  ).resolves.toEqual({ kind: "forbidden" });
+  await expect(stub.brandKit(team)).resolves.toMatchObject({ tone: "Admin tone." });
+  await expect(stub.homeState({ workspaceId: team, memberId: member })).resolves.not.toHaveProperty(
+    "brand",
+  );
+});

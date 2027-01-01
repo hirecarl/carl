@@ -194,6 +194,8 @@ import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory
 import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
+import { WorkspaceBrand, brandChange, brandHome } from "./workspace-brand.js";
+import type { BrandSave } from "./workspace-brand.js";
 import { homeSchedules } from "./home-schedules.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
@@ -309,6 +311,7 @@ export class WorkspaceAgent extends Agent<Env> {
   private settings?: {
     home: WorkspaceHome;
     storage: WorkspaceSettings;
+    brand: WorkspaceBrand;
     slackAdmin: (member: MemberId) => Promise<boolean>;
     admins: ReturnType<typeof workspaceAdmins>;
     currentOrg: () => Promise<OrgId | undefined>;
@@ -724,6 +727,7 @@ export class WorkspaceAgent extends Agent<Env> {
     const settings = new WorkspaceSettings(this.sql.bind(this));
     this.settings = {
       storage: settings,
+      brand: new WorkspaceBrand(this.sql.bind(this)),
       slackAdmin: (member) =>
         chat.isWorkspaceAdmin(account, member).catch((error: unknown) => {
           logger.warn("admins.lookup_failed", { code: errorCode(error) });
@@ -2067,6 +2071,9 @@ export class WorkspaceAgent extends Agent<Env> {
     const org = await this.settingsFor(workspace).currentOrg();
     const state = {
       ...(await home.state(member, isAdmin, spend)),
+      // Hosted admins edit the brand kit on the web dashboard.
+      ...(isAdmin &&
+        this.config.CARL_MODE === "selfhost" && { brand: brandHome(this.brandKit(workspace)) }),
       schedules: homeSchedules(this.schedulesFor(workspace), workspace, org, member),
     };
     const autoTopUp = isAdmin ? await this.autoTopUp?.home(Date.now()) : undefined;
@@ -2123,6 +2130,23 @@ export class WorkspaceAgent extends Agent<Env> {
   setDefaultModel(change: z.input<typeof modelChange>) {
     const parsed = modelChange.parse(change);
     return this.settingsFor(parsed.workspaceId).home.setModel(parsed);
+  }
+
+  /** Thread wiring and the settings pages. Callers that show it check for an admin first. */
+  brandKit(workspace: WorkspaceId) {
+    return this.settingsFor(workspaceId.parse(workspace)).brand.get();
+  }
+
+  /** Saves the brand kit for an admin (ADR 0061). */
+  async setBrandKit(raw: z.input<typeof brandChange>): Promise<BrandSave> {
+    const change = brandChange.parse(raw);
+    const settings = this.settingsFor(change.workspaceId);
+    if (!(await settings.admins.isAdmin(change.setBy))) return { kind: "forbidden" };
+    const org = await settings.currentOrg();
+    const result = settings.brand.save(change, Date.now());
+    if (result.kind === "saved")
+      this.audit.setting(org, change.setBy, { kind: "brand_kit", cleared: result.cleared });
+    return result;
   }
 
   workspaceInstructions(workspace: WorkspaceId) {

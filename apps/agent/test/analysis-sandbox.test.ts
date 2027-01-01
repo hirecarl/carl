@@ -87,3 +87,22 @@ it("refuses a request too large for the sandbox before calling it", async () => 
   );
   expect(exec).not.toHaveBeenCalled();
 });
+
+it("sends the brand kit to the script with the logo in base64", async () => {
+  const { exec, sandbox } = stub(
+    ok({ exitCode: 0, stdout: "", stderr: "", truncated: false, files: [], skipped: [] }),
+  );
+  await analysisSandbox(sandbox).run({
+    ...request,
+    brand: {
+      colors: ["#112233"],
+      font: "Inter",
+      tone: "Warm.",
+      logo: { type: "png", bytes: new Uint8Array([1, 2, 3]) },
+    },
+  });
+  const stdin = exec.mock.calls[0]?.[0].stdin;
+  expect(JSON.parse(typeof stdin === "string" ? stdin : "{}")).toMatchObject({
+    brand: { colors: ["#112233"], font: "Inter", logo: { type: "png", base64: "AQID" } },
+  });
+});

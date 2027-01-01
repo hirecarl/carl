@@ -1,5 +1,7 @@
 export * from "./agent/code-task.js";
 export * from "./agent/run-task.js";
+export { brandImageNote, brandLimits, brandNote, brandText, readLogo } from "./brand.js";
+export type { BrandKit, BrandLogo, BrandText } from "./brand.js";
 export { question, questionText, taskQuestion } from "./agent/question-tool.js";
 export type { Question, QuestionAsker } from "./agent/question-tool.js";
 export { replySummary } from "./agent/reply-summary.js";

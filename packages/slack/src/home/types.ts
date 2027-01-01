@@ -1,4 +1,4 @@
-import type { McpPreset, MemberId, MicroUsd, ModelSpec, TaskReceipt } from "@carl/core";
+import type { BrandText, McpPreset, MemberId, MicroUsd, ModelSpec, TaskReceipt } from "@carl/core";
 
 /** Providers whose keys a workspace can save from App Home. */
 export type KeyProvider = "anthropic" | "openai" | "google" | "openrouter";
@@ -130,6 +130,12 @@ export interface WhoMayUseHome {
   readonly editable: boolean;
 }
 
+/** The brand kit as App Home shows it (ADR 0061). */
+export interface BrandHome extends BrandText {
+  /** Whether a logo is saved. */
+  readonly logo: boolean;
+}
+
 export interface ScheduleHome {
   readonly id: string;
   readonly prompt: string;
@@ -158,6 +164,8 @@ export interface HomeState {
   readonly instructions?: string | undefined;
   /** Admins only. */
   readonly whoMayUse?: WhoMayUseHome | undefined;
+  /** Self-hosted admins only. */
+  readonly brand?: BrandHome | undefined;
   readonly connections: ConnectionsHome;
   /** This member's own scheduled tasks. */
   readonly schedules?: SchedulesHome | undefined;

@@ -186,6 +186,12 @@ it("takes requests from admins who type the workspace name, and lets them cancel
 it("deletes one workspace, refuses late work and can be set up again", async () => {
   const gone = await workspace("GONE");
   const kept = await workspace("KEPT");
+  for (const { agent, team } of [gone, kept])
+    await agent.setBrandKit({
+      workspaceId: team,
+      setBy: admin,
+      text: { colors: "#112233", font: "Inter", tone: "Warm." },
+    });
   const before = await contents(kept);
   const sentBefore = Date.now() - 1_000;
   await gone.agent.requestWipe(gone.team, admin, "Acme");
@@ -195,6 +201,8 @@ it("deletes one workspace, refuses late work and can be set up again", async () 
   expect(store).toEqual({ rows: [], keys: ["wipe:done-at"] });
   expect(thread).toEqual({ rows: [], keys: [] });
   await expect(contents(kept)).resolves.toEqual(before);
+  await expect(gone.agent.brandKit(gone.team)).resolves.toBeUndefined();
+  await expect(kept.agent.brandKit(kept.team)).resolves.toMatchObject({ font: "Inter" });
   await expect(kept.agent.workspaceInstructions(kept.team)).resolves.toBe("Notes KEPT");
   if (env.DB) {
     await expect(installations(gone.team)).resolves.toBe(0);

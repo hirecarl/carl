@@ -25,6 +25,7 @@ export {
   switchToOwnKeyModal,
 } from "./home/modals.js";
 export { accessModal } from "./home/access.js";
+export { brandModal } from "./home/brand.js";
 export { instructionsModal, instructionsPreview } from "./home/instructions.js";
 export { providerKeySavedNotice } from "./home/keys.js";
 export { MAX_HOME_FACTS, memoryPreview } from "./home/memory.js";

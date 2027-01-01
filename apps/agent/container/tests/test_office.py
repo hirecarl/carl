@@ -27,10 +27,12 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 from reportlab.pdfgen.canvas import Canvas
 
+import carl_brand
 from carl_check import check
 from carl_deck import Deck
 from carl_docx import Document
 from carl_edit import fill, fill_form, form_fields, replace_text, set_cells
+from carl_report import Report
 
 LONG = "Revenue grew because more teams renewed their plans and added seats during the quarter."
 
@@ -324,11 +326,69 @@ class FormTest(Folder):
                 fill_form("form.pdf", "filled.pdf", values)
 
 
+def png():
+    picture = io.BytesIO()
+    chart = pyplot.figure(figsize=(2, 0.5))
+    chart.savefig(picture, format="png")
+    pyplot.close(chart)
+    return picture.getvalue()
+
+
+class BrandTest(Folder):
+    def setUp(self):
+        super().setUp()
+        os.mkdir("brand")
+        with open("brand/logo.png", "wb") as file:
+            file.write(png())
+        with open("brand/brand.json", "w", encoding="utf-8") as file:
+            kit = {"colors": ["#aa1122", "#33bb44"], "font": "Inter", "logo": "logo.png"}
+            json.dump(kit, file)
+        self.addCleanup(setattr, carl_brand, "_off", False)
+
+    def build(self):
+        deck = Deck("Review")
+        deck.table("Numbers", [["Plan", "Seats"], ["Team", "12"]])
+        for kind in ("bar", "line", "pie"):
+            deck.chart(kind, ["Q1", "Q2", "Q3"], {"Seats": [1, 2, 3]}, kind=kind)
+        deck.save("deck.pptx")
+        document = Document("Notes")
+        document.table([["Plan", "Seats"], ["Team", "12"]])
+        document.save("notes.docx")
+        report = Report("Report")
+        report.heading("Numbers")
+        report.table([["Plan", "Seats"], ["Team", "12"]])
+        report.save("report.pdf")
+
+    def test_applies_colours_font_and_logo(self):
+        self.build()
+        with zipfile.ZipFile("deck.pptx") as archive:
+            xml = b"".join(archive.read(name) for name in archive.namelist() if ".xml" in name)
+        self.assertIn(b"AA1122", xml)
+        self.assertIn(b'<a:latin typeface="Inter"', xml)
+        self.assertIn(b"AA1122", part("notes.docx", "word/styles.xml"))
+        self.assertIn(b"AA1122", part("notes.docx", "word/document.xml"))
+        for path, folder in (("deck.pptx", "ppt/media/"), ("notes.docx", "word/media/")):
+            with zipfile.ZipFile(path) as archive:
+                self.assertTrue(any(name.startswith(folder) for name in archive.namelist()), path)
+        self.assertEqual(len(PdfReader("report.pdf").pages[0].images), 1)
+
+    def test_leaves_files_plain_when_switched_off(self):
+        carl_brand.off()
+        self.build()
+        self.assertNotIn(b"AA1122", part("notes.docx", "word/styles.xml"))
+        self.assertNotIn(b"Inter", part("notes.docx", "word/styles.xml"))
+        with zipfile.ZipFile("deck.pptx") as archive:
+            self.assertFalse([n for n in archive.namelist() if n.startswith("ppt/media/")])
+        self.assertEqual(len(PdfReader("report.pdf").pages[0].images), 0)
+
+
 class RunnerTest(unittest.TestCase):
     """analysis.py end to end, with its resource limits, as the carl user."""
 
-    def run_code(self, code):
+    def run_code(self, code, brand=None):
         request = {"task": "office-test", "code": code, "inputs": [], "timeout": 120}
+        if brand:
+            request["brand"] = brand
         done = subprocess.run(
             ["python3", "-I", "/usr/local/lib/carl/analysis.py"],
             input=json.dumps(request),
@@ -340,6 +400,23 @@ class RunnerTest(unittest.TestCase):
             extra_groups=[],
         )
         return json.loads(done.stdout)
+
+    def test_hands_the_brand_to_the_script_and_to_matplotlib(self):
+        brand = {
+            "colors": ["#aa1122"],
+            "font": "Inter",
+            "logo": {"type": "png", "base64": base64.b64encode(png()).decode()},
+        }
+        code = (
+            "import carl_brand, matplotlib\n"
+            "print(carl_brand.colors(), carl_brand.font(None), carl_brand.logo())\n"
+            "print(matplotlib.rcParams['axes.prop_cycle'].by_key()['color'][0])\n"
+        )
+        result = self.run_code(code, brand)
+        self.assertEqual(result["exitCode"], 0, result["stderr"])
+        self.assertEqual(result["stdout"], "['AA1122'] Inter brand/logo.png\naa1122\n")
+        # The next run of a workspace without a kit starts clean.
+        self.assertIn("[] None None", self.run_code(code)["stdout"])
 
     def test_builds_renders_and_returns_office_files(self):
         result = self.run_code(

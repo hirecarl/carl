@@ -1,4 +1,5 @@
 import type { AnalysisServices } from "../analysis.js";
+import type { BrandKit } from "../brand.js";
 import type { TaskBrowser } from "../browser.js";
 import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
@@ -92,6 +93,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly analysis?: AnalysisServices;
   /** Images and speech (ADR 0053), with this thread's record of them. */
   readonly media?: MediaServices & { readonly store: MediaStore };
+  /** The workspace's brand kit (ADR 0061). Read only by a task that makes a file. */
+  readonly brand?: () => Promise<BrandKit | undefined>;
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
   /** A cloud browser for a member's own request. Without it, no browser tool is offered. */

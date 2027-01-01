@@ -65,6 +65,7 @@ export const auditSetting = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("always_allow_button"), shown: z.boolean() }),
   z.object({ kind: z.literal("instructions"), cleared: z.boolean() }),
+  z.object({ kind: z.literal("brand_kit"), cleared: z.boolean() }),
   z.object({ kind: z.literal("ai_mode"), mode: z.enum(["credits", "own"]) }),
   z.object({
     kind: z.literal("default_limit"),

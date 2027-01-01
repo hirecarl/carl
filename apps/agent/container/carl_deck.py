@@ -1,5 +1,8 @@
 """Build 16:9 PowerPoint decks whose text is measured so it fits its slide."""
 
+import re
+
+import carl_brand
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
@@ -33,6 +36,14 @@ CHARTS = {
     "line": XL_CHART_TYPE.LINE_MARKERS,
     "pie": XL_CHART_TYPE.PIE,
 }
+
+
+def _theme_font(presentation, family):
+    """Name the brand font in the theme, which all the deck's text follows."""
+    latin = re.compile(rb'(<a:(?:major|minor)Font>\s*<a:latin typeface=")[^"]*(")')
+    for part in presentation.part.package.iter_parts():
+        if str(part.partname).startswith("/ppt/theme/"):
+            part._blob = latin.sub(lambda m: m[1] + family.encode() + m[2], part.blob)
 
 
 def _color(value):
@@ -138,13 +149,17 @@ class Deck:
         self.presentation.slide_width, self.presentation.slide_height = Inches(40 / 3), Inches(7.5)
         self.presentation.core_properties.title = title[:255]
         self._cover(0, title, subtitle)
+        logo = carl_brand.logo()
+        if logo:
+            self._picture(self.presentation.slides[0], str(logo), LEFT, 440, 200, 60)
 
     def _cover(self, layout, title, subtitle):
         slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[layout])
         background = slide.background.fill
         background.solid()
-        background.fore_color.rgb = _color(NAVY)
-        self._title(slide, title, 70, 150, 820, 150, (44, 36, 28), "FFFFFF", MSO_ANCHOR.BOTTOM)
+        background.fore_color.rgb = _color(carl_brand.fill(NAVY))
+        ink = carl_brand.on(carl_brand.fill(NAVY))
+        self._title(slide, title, 70, 150, 820, 150, (44, 36, 28), ink, MSO_ANCHOR.BOTTOM)
         body = slide.placeholders[1]
         if not subtitle:
             body.element.getparent().remove(body.element)
@@ -154,7 +169,7 @@ class Deck:
         body.text = str(subtitle)
         paragraph = body.text_frame.paragraphs[0]
         paragraph.font.size = Pt(22)
-        paragraph.font.color.rgb = _color("D5DDEA")
+        paragraph.font.color.rgb = _color(carl_brand.on(carl_brand.fill(NAVY), "D5DDEA"))
         paragraph.alignment = slide.shapes.title.text_frame.paragraphs[0].alignment
         if line_count(subtitle, 820 - INSET, 22) * 22 * 1.2 > 110 - INSET:
             raise ValueError("The subtitle is too long. Shorten it.")
@@ -180,10 +195,11 @@ class Deck:
 
     def _slide(self, title, layout):
         slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[layout])
-        self._title(slide, title, LEFT, 24, WIDTH, 70, (30, 26, 22), NAVY, MSO_ANCHOR.BOTTOM)
+        ink = carl_brand.ink(NAVY)
+        self._title(slide, title, LEFT, 24, WIDTH, 70, (30, 26, 22), ink, MSO_ANCHOR.BOTTOM)
         bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Pt(LEFT + 7), Pt(98), Pt(56), Pt(4))
         bar.fill.solid()
-        bar.fill.fore_color.rgb = _color(ACCENT)
+        bar.fill.fore_color.rgb = _color(carl_brand.accent(ACCENT))
         bar.line.fill.background()
         return slide
 
@@ -217,14 +233,17 @@ class Deck:
             for cell, value in zip(row.cells, values):
                 cell.text = value
                 cell.fill.solid()
+                head = carl_brand.fill(NAVY)
                 cell.fill.fore_color.rgb = _color(
-                    NAVY if index == 0 else STRIPE if index % 2 == 0 else "FFFFFF"
+                    head if index == 0 else STRIPE if index % 2 == 0 else "FFFFFF"
                 )
                 cell.margin_top = cell.margin_bottom = Emu(Pt(3))
                 for paragraph in cell.text_frame.paragraphs:
                     paragraph.font.size = Pt(size)
                     paragraph.font.bold = index == 0
-                    paragraph.font.color.rgb = _color("FFFFFF" if index == 0 else "111827")
+                    paragraph.font.color.rgb = _color(
+                        carl_brand.on(head) if index == 0 else "111827"
+                    )
 
     def chart(self, title, categories, series, kind="bar"):
         """An editable native chart. series maps each name to one value per category."""
@@ -250,6 +269,19 @@ class Deck:
         if chart.has_legend:
             chart.legend.position = XL_LEGEND_POSITION.BOTTOM
             chart.legend.include_in_layout = False
+        brand = carl_brand.colors()
+        if brand:
+            # A pie colours each slice; other charts colour each series.
+            parts = chart.plots[0].series
+            if kind == "pie":
+                parts = [parts[0].points[index] for index in range(len(categories))]
+            for index, part in enumerate(parts):
+                color = _color(brand[index % len(brand)])
+                if kind == "line":
+                    part.format.line.color.rgb = color
+                else:
+                    part.format.fill.solid()
+                    part.format.fill.fore_color.rgb = color
 
     def _picture(self, slide, figure, left, top, width, height):
         picture = slide.shapes.add_picture(figure_png(figure), Pt(left), Pt(top))
@@ -295,4 +327,7 @@ class Deck:
 
     def save(self, path):
         """Save as .pptx, or as a .pdf deck."""
+        family = carl_brand.font(None)
+        if family:
+            _theme_font(self.presentation, family)
         save_office(path, ".pptx", lambda target: self.presentation.save(str(target)))

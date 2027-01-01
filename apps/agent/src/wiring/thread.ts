@@ -150,6 +150,7 @@ export async function wireThread(
     ...(services.topUpUrl === undefined ? {} : { topUpUrl: services.topUpUrl }),
     ...(chosen.instructions ? { workspaceInstructions: chosen.instructions } : {}),
     ...(env.CODE_SANDBOX ? {} : { analysisUnavailable }),
+    brand: async () => (await workspace()).brandKit(workspaceId),
   };
   const sandbox = env.CODE_SANDBOX;
   // One container per thread, shared with coding tasks, which run one at a time with it.
