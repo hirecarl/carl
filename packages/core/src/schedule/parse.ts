@@ -20,6 +20,7 @@ import type { ScheduleRule } from "./zoned-time.js";
 export const schedulePrompt = z.string().min(1).max(2_000);
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const reminder = /^remind\s+me\b/i;
+const reminderHead = /^remind\s+me(?:\s+(today|tomorrow|on\s+\w+))?\s+at\s+/i;
 const webhook = /^on\s+webhook\b/i;
 // Needs the channel and what follows it, so a question that starts with "on message" stays a chat.
 const slackMessage =
@@ -321,6 +322,41 @@ function readInterval(count: string | undefined, unit: string): number | undefin
   return minutes >= minIntervalMinutes && minutes <= maxIntervalMinutes ? minutes : undefined;
 }
 
+/** Reads a clock rule without a task, end date or model. */
+export function parseScheduleTiming(
+  value: string,
+  now: number,
+  tz: string,
+): { rule: Extract<ScheduleRule, { kind: "once" | "weekly" | "interval" }> } | { error: string } {
+  const command = value.trim();
+  const timingHelp =
+    "Give only the time, such as `tomorrow at 9am`, `every Friday at 16:00` or `every 30 minutes`. Use a separate command to change the end date or model.";
+  if (interval.test(command)) {
+    const [head = "", count, unit = "minute"] = leadingInterval.exec(command) ?? [];
+    if (!/^\.?$/.test(command.slice(head.length).trim())) return { error: timingHelp };
+    const minutes = readInterval(count, unit);
+    return minutes === undefined
+      ? { error: intervalHelp }
+      : { rule: { kind: "interval", minutes } };
+  }
+  const recurrence = readRecurrence(command);
+  const full = `remind me ${command}`;
+  const head = recurrence ? null : reminderHead.exec(full);
+  const parsed = readTime(recurrence?.tail ?? (head ? full.slice(head[0].length) : ""));
+  if (!parsed || parsed.rest || (parsed.separator && parsed.separator !== "."))
+    return { error: timingHelp };
+  const { time } = parsed;
+  if (recurrence) return { rule: { kind: "weekly", days: recurrence.days, time } };
+  const date = oneOffDate(head?.[1]?.toLowerCase(), time, now, tz);
+  return date
+    ? { rule: { kind: "once", date, time } }
+    : { error: "Choose a future day and time, such as `tomorrow at 9am`." };
+}
+
+export function reminderPrompt(creator: string, task: string): string {
+  return `Remind <@${creator}> to ${task}${task.endsWith(".") ? "" : "."}`;
+}
+
 /** The task of a repeating schedule: an optional model and end date, then the request text. */
 function readRepeating(
   rule: ScheduleRule,
@@ -406,7 +442,7 @@ export function parseSchedule(
   if (webhook.test(command)) {
     return readTriggeredPrompt({ kind: "webhook" }, command.replace(webhook, ""), choices);
   }
-  const head = /^remind\s+me(?:\s+(today|tomorrow|on\s+\w+))?\s+at\s+/i.exec(command);
+  const head = reminderHead.exec(command);
   if (!head && reminder.test(command)) return { error: timeHelp };
   const recurrence = head ? undefined : readRecurrence(command);
   if (!head && !recurrence) return;
@@ -426,7 +462,7 @@ export function parseSchedule(
     if (!date) return { error: "Choose a future day and time, such as `tomorrow at 9am`." };
     const action = /^to\s+([\s\S]+)$/i.exec(rest)?.[1]?.trim();
     if (!action) return { error: promptHelp };
-    const prompt = `Remind <@${creator}> to ${action}${action.endsWith(".") ? "" : "."}`;
+    const prompt = reminderPrompt(creator, action);
     return schedulePrompt.safeParse(prompt).success
       ? { rule: { kind: "once", date, time }, prompt, ...modelField }
       : { error: promptHelp };

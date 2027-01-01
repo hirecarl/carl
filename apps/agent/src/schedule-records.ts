@@ -1,4 +1,5 @@
 import {
+  clockScheduleRule,
   connectionId,
   memberId,
   modelSpec,
@@ -65,10 +66,29 @@ export const draftSchedule = draftFields
 export type DraftSchedule = z.infer<typeof draftSchedule>;
 
 const storedFields = draftFields.extend({ orgId: orgId.nullable() });
-export const storedDraft = storedFields
+const storedDraft = storedFields
   .extend(scheduleConnectionFields)
   .transform(readScheduleConnections);
 export type StoredDraft = z.infer<typeof storedDraft>;
+
+export const scheduleEditDraft = z.object({
+  scheduleId,
+  revision: z.int().nonnegative(),
+  edit: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("task"),
+      prompt: schedulePrompt,
+      connectionIds: scheduleConnectionIds,
+    }),
+    z.object({ kind: z.literal("time"), rule: clockScheduleRule }),
+    z.object({ kind: z.literal("model"), model: modelSpec.nullable() }),
+  ]),
+});
+export type ScheduleEditDraft = z.infer<typeof scheduleEditDraft>;
+export const storedScheduleDraft = z.union([
+  storedDraft,
+  scheduleEditDraft.extend({ orgId: orgId.nullable() }),
+]);
 /** A schedule set up on the web. It repeats weekly and starts its own thread for each run. */
 export const newSchedule = scheduleScope
   .extend({
@@ -146,6 +166,8 @@ export const scheduleFinish = scheduleAttempt.extend({
     ])
     .optional(),
   ...failureDetails,
+  /** The pinned model the run couldn't use. */
+  unavailableModel: modelSpec.optional(),
   /** The task runner's spend-limit message, built from a typed billing error. */
   limitMessage: z.string().optional(),
   /** A done run that waits for its creator's approval. */
@@ -179,6 +201,8 @@ export const scheduleChange = scheduleScope.extend({
   memberId,
   isAdmin: z.boolean(),
   action: scheduleAction,
+  /** With `pause`: pause only if the schedule still uses this model. */
+  unavailableModel: modelSpec.optional(),
 });
 export type ScheduleChange = z.infer<typeof scheduleChange>;
 

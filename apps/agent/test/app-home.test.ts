@@ -509,8 +509,9 @@ it.each([
   };
   const response = await post("/slack/events", JSON.stringify(payload), "application/json");
   expect(response.status).toBe(200);
-  // The auth.test lookup behind the admin's channel picker is answered but not counted.
-  expect(methods()).toEqual(["users.info", "views.publish"]);
+  // One lookup keeps guests out and one says whether this is an admin. The auth.test lookup behind
+  // the admin's channel picker is answered but not counted.
+  expect(methods()).toEqual(["users.info", "users.info", "views.publish"]);
   const { user: published, view } = publishedView();
   expect(published).toBe(user);
   for (const heading of [
@@ -528,4 +529,46 @@ it.each([
   expect(view.includes("static_select")).toBe(isAdmin);
   expect(view.includes("Workspace this month")).toBe(isAdmin);
   expect(view.includes('"type":"button"')).toBe(isAdmin);
+});
+
+it("lets an admin choose who may use Carl and shows others a Home without settings", async () => {
+  const team = newTeam();
+  await saveFact(team);
+  await interact(action(team, admin, { action_id: "home:access:open" }));
+  expect(methods()).toContain("views.open");
+  await interact(
+    submission(team, admin, "home:access:submit", {
+      access: { type: "radio_buttons", selected_option: { value: "chosen" } },
+      chosen_members: { type: "multi_users_select", selected_users: [alice] },
+    }),
+  );
+  const stub = await workspace(team);
+  await expect(stub.chosenMembers(team)).resolves.toEqual([alice]);
+  expect(publishedView().view).toContain("Admins and <@U_ALICE>");
+
+  const open = (user: string) =>
+    post(
+      "/slack/events",
+      JSON.stringify({
+        type: "event_callback",
+        team_id: team,
+        event_id: `Ev_home_${user}`,
+        event: { type: "app_home_opened", user, tab: "home" },
+      }),
+      "application/json",
+    );
+  await open(member);
+  expect(publishedView().view).toContain("You can't use Carl");
+  expect(publishedView().view).not.toContain("Standup is at 9:30");
+  await expect(stub.mayUseCarl(team, member)).resolves.toBe(false);
+  await expect(stub.mayUseCarl(team, alice)).resolves.toBe(true);
+
+  await interact(
+    submission(team, admin, "home:access:submit", {
+      access: { type: "radio_buttons", selected_option: { value: "everyone" } },
+      chosen_members: { type: "multi_users_select", selected_users: [alice] },
+    }),
+  );
+  await expect(stub.chosenMembers(team)).resolves.toBeNull();
+  await expect(stub.mayUseCarl(team, member)).resolves.toBe(true);
 });

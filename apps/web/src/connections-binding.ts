@@ -1,4 +1,6 @@
+import type { z } from "zod";
 import type {
+  AuditCursor,
   AuditFilter,
   AuditRow,
   McpPreset,
@@ -12,13 +14,15 @@ import type {
   OrgId,
   TaskId,
   ToolPolicy,
+  WipePreview,
   WorkspaceId,
+  auditExport,
 } from "@carl/core";
 import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
 
 export interface ActivityRow {
   readonly taskId: TaskId;
-  readonly kind: "message" | "schedule" | "test";
+  readonly kind: "message" | "schedule" | "test" | "api";
   readonly status: "running" | "waiting" | "done" | "stopped" | "limited" | "failed" | "expired";
   readonly channelId: string;
   readonly link: string | null;
@@ -29,6 +33,24 @@ export interface ActivityRow {
   readonly prompt?: string | undefined;
   readonly cost?: MicroUsd;
 }
+
+/** One API token, without its text (ADR 0055). */
+interface ApiToken {
+  readonly id: string;
+  readonly name: string;
+  readonly memberId: MemberId;
+  readonly createdAt: number;
+  readonly expiresAt: number | null;
+  readonly lastUsedAt: number | null;
+}
+export type ApiChange =
+  | {
+      readonly kind: "create";
+      readonly name: string;
+      readonly expiresInDays: 30 | 90 | 365 | null;
+    }
+  | { readonly kind: "revoke"; readonly id: string }
+  | { readonly kind: "access"; readonly enabled: boolean };
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
 export interface Caller {
@@ -42,6 +64,8 @@ export interface Connection {
   readonly host: string;
   readonly status: Status;
   readonly private: boolean;
+  /** Members other than the owner and admins can only read with it. */
+  readonly readOnly?: boolean;
 }
 export type Action =
   | { readonly kind: "connect"; readonly target: string; readonly private: boolean }
@@ -58,7 +82,8 @@ export type Action =
       readonly app: McpOwnApp;
     }
   | { readonly kind: "reconnect" | "disconnect" | "enable" | "disable"; readonly id: string }
-  | { readonly kind: "allow" | "deny" | "ask"; readonly id: string; readonly tool: string };
+  | { readonly kind: "allow" | "deny" | "ask"; readonly id: string; readonly tool: string }
+  | { readonly kind: "members"; readonly id: string; readonly level: "read" | "write" };
 
 type SettingsChange =
   | { readonly kind: "instructions"; readonly text: string }
@@ -69,6 +94,11 @@ type SettingsChange =
   | { readonly kind: "delete-fact"; readonly channelId: string; readonly id: number }
   | { readonly kind: "learning"; readonly channels: readonly string[] }
   | { readonly kind: "always-allow"; readonly shown: boolean }
+  | {
+      readonly kind: "member-access";
+      readonly mode: "everyone" | "chosen";
+      readonly members: readonly MemberId[];
+    }
   | { readonly kind: "default-limit"; readonly amount: string }
   | { readonly kind: "member-limit"; readonly member: MemberId; readonly amount: string };
 
@@ -80,6 +110,8 @@ interface DashboardSettings {
     | (Pick<NonNullable<HomeState["aiMode"]>, "mode"> & { readonly sandboxDailyCap?: number })
     | undefined;
   readonly alwaysAllowShown?: boolean | undefined;
+  /** Admins only. Null means everyone can use Carl. */
+  readonly chosenMembers?: readonly MemberId[] | null | undefined;
   readonly instructions: HomeState["instructions"];
   readonly spend: Pick<HomeState["spend"], "member"> &
     Partial<Pick<HomeState["spend"], "workspace">>;
@@ -182,6 +214,8 @@ export interface ConnectionsBinding {
     readonly role: MemberRole;
     readonly connection?: Connection & {
       readonly ownAppSaved?: boolean;
+      /** This member may change what others may do with it. */
+      readonly setsLevel?: boolean;
       readonly tools: readonly {
         readonly name: string;
         readonly policy: ToolPolicy;
@@ -227,6 +261,19 @@ export interface ConnectionsBinding {
       }
   >;
   changeSkill(request: Caller & { readonly change: SkillChange }): Promise<Notice>;
+  /** The caller's own API tokens, or the workspace's when they are an admin. */
+  apiTokens(caller: Caller): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly enabled: boolean;
+        readonly tokens: readonly ApiToken[];
+      }
+  >;
+  /** The result holds a new token's text once. Nothing can read it again. */
+  changeApiTokens(
+    request: Caller & { readonly change: ApiChange },
+  ): Promise<Notice & { readonly token?: string }>;
   schedules(
     caller: Caller,
   ): Promise<
@@ -247,6 +294,27 @@ export interface ConnectionsBinding {
     | { readonly role: "ineligible" | "member" }
     | { readonly role: "admin"; readonly rows: readonly AuditRow[] }
   >;
+  auditExport(request: Caller & { readonly query: z.input<typeof auditExport> }): Promise<
+    | { readonly role: "ineligible" | "member" }
+    | {
+        readonly role: "admin";
+        readonly rows: readonly AuditRow[];
+        readonly next?: AuditCursor | undefined;
+      }
+  >;
+  /** The preview is for workspace admins only. */
+  wipePreview(
+    caller: Caller,
+  ): Promise<
+    | { readonly role: "ineligible" | "member" }
+    | { readonly role: "admin"; readonly preview: WipePreview }
+  >;
+  changeWipe(
+    request: Caller & {
+      readonly action:
+        { readonly kind: "delete"; readonly name: string } | { readonly kind: "cancel" };
+    },
+  ): Promise<Notice>;
   taskDefaults(caller: Caller): Promise<
     | { readonly role: "ineligible" }
     | {

@@ -28,6 +28,15 @@ export async function publishHome(
 ) {
   const { env, config, logger } = context;
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+  const slack = slackPlatform(env, config, logger);
+  // Guests and members an admin left out see why, and none of the settings (ADR 0058).
+  if (
+    (await slack.isOutsider(workspaceId, member)) ||
+    !(await workspace.mayUseCarl(workspaceId, member))
+  ) {
+    await slack.publishNoAccessHome(workspaceId, member);
+    return;
+  }
   const [state, { learningAllowed }] = await Promise.all([
     workspace.homeState({ workspaceId, memberId: member }),
     modeServices(env, config).credentials(workspaceId),
@@ -41,7 +50,7 @@ export async function publishHome(
           return undefined;
         })
       : undefined;
-  await slackPlatform(env, config, logger).publishHome(
+  await slack.publishHome(
     workspaceId,
     member,
     state,

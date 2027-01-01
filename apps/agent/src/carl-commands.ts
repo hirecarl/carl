@@ -14,7 +14,8 @@ import {
   scheduleHelp,
   scheduleRuns,
 } from "./schedule-commands.js";
-import type { ScheduleCommands } from "./schedule-commands.js";
+import { draftScheduleEdit } from "./schedule-edit-commands.js";
+import type { ScheduleCommands } from "./schedule-preview.js";
 import { changeSkillText } from "./skill-commands.js";
 import { errorCode } from "./wiring/config.js";
 import type { wireThread } from "./wiring/thread.js";
@@ -131,7 +132,7 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
           : scheduleHelp,
       ),
     listSchedules: () => run("list_schedules", () => listSchedules(message, schedules)),
-    manageSchedule: ({ id, action, endDate, member }) =>
+    manageSchedule: ({ id, action, endDate, member, value }) =>
       run("manage_schedule", () => {
         if (action === "follow" || action === "unfollow")
           return changeFollow(message, schedules, id, action);
@@ -147,6 +148,8 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
             }),
           );
         }
+        if (action === "set_task" || action === "set_time" || action === "set_model")
+          return draftScheduleEdit(message, schedules, id, action, value);
         if (action !== "set_end_date") return changeSchedule(message, schedules, id, action);
         if (endDate === undefined)
           return Promise.resolve("Give an end date, or use null to clear it.");

@@ -263,12 +263,10 @@ hostedIt("publishes App Home with the installed workspace's bot token", async ()
   });
 
   expect(send).not.toHaveBeenCalled();
-  expect(requests).toHaveLength(1);
-  expect(requests[0]).toMatchObject({
-    method: "views.publish",
-    authorization: `Bearer ${token}`,
-  });
-  expect(requests[0]?.body.get("user_id")).toBe(member);
+  // Home checks for guests before it publishes.
+  expect(requests.map(({ method }) => method)).toEqual(["users.info", "views.publish"]);
+  expect(requests[1]).toMatchObject({ authorization: `Bearer ${token}` });
+  expect(requests[1]?.body.get("user_id")).toBe(member);
   const messages = await ingest(team, "Ev_hosted_messages", {
     type: "app_home_opened",
     tab: "messages",
@@ -277,6 +275,7 @@ hostedIt("publishes App Home with the installed workspace's bot token", async ()
   });
   expect(messages).not.toHaveBeenCalled();
   expect(requests.map(({ method }) => method)).toEqual([
+    "users.info",
     "views.publish",
     "assistant.threads.setSuggestedPrompts",
   ]);

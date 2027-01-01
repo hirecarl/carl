@@ -404,8 +404,9 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   await waitOnExecutionContext(context);
 
   expect(send).not.toHaveBeenCalled();
-  // App Home and the pending welcome check admin status independently.
+  // App Home and the pending welcome check admin status independently, and Home checks for guests.
   expect(requests.map(({ method }) => method).sort()).toEqual([
+    "users.info",
     "users.info",
     "users.info",
     "views.publish",
@@ -440,6 +441,7 @@ it("publishes the mascot in App Home for the member who opened it", async () => 
   await waitOnExecutionContext(context);
   expect(requests.map(({ method }) => method).sort()).toEqual([
     "assistant.threads.setSuggestedPrompts",
+    "users.info",
     "users.info",
     "users.info",
     "users.info",
@@ -666,18 +668,101 @@ it("acks poison deliveries without running an agent", async () => {
   await deliver("invalid job");
 });
 
-it("runs once for a signed event, its Slack retry and a Queue redelivery", async () => {
+it("recovers a delivery whose first attempt died after claiming the event", async () => {
+  const job = await ingest("T_killed", "Ev_killed");
+  const { workspaceId } = job.message;
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+  const observed = await observeThread(job);
+  using log = vi.spyOn(console, "log");
+  // The first attempt died before it could call the thread or release the claim.
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
+  await deliver(job, 2);
+  expect(observed.model.doStreamCalls).toHaveLength(1);
+  expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
+  expect(log).toHaveBeenCalledWith(
+    JSON.stringify({
+      level: "info",
+      event: "event.reclaimed",
+      fields: { eventId: job.eventId, workspaceId, attempts: 2 },
+    }),
+  );
+});
+
+it("drops a Slack retry enqueued under a different delivery ID while the event is claimed", async () => {
   const job = await ingest("T_dedup", "Ev_dedup");
   const retry = await ingest("T_dedup", "Ev_dedup", 1);
   expect(retry.retryNum).toBe(1);
+  const { workspaceId } = job.message;
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
   const observed = await observeThread(job);
   using run = vi.spyOn(ThreadAgent.prototype, "run");
-  await deliver(job);
   await deliver(retry, 1, "slack-retry-delivery");
+  expect(run).not.toHaveBeenCalled();
+  expect(observed.model.doStreamCalls).toHaveLength(0);
+  expect(requests).toEqual([]);
+});
+
+it("reaches the thread without calling the model or posting after a completed run is redelivered", async () => {
+  const job = await ingest("T_completed", "Ev_completed");
+  const { workspaceId } = job.message;
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
+  const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
+  const observed = await observeThread(job);
+  using run = vi.spyOn(ThreadAgent.prototype, "run");
+  // The first attempt completed the thread run and died before acknowledging the delivery.
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
+  await thread.run(job);
+  expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
+  const firstRequests = [...requests];
+  const recorded = await runInDurableObject(thread, (_agent, { storage }) =>
+    storage.get<string[]>("recent-message-ts"),
+  );
+  expect(recorded).toEqual([job.message.messageTs]);
   await deliver(job, 2);
+  expect(run).toHaveBeenCalledTimes(2);
   expect(observed.runs()).toBe(1);
-  expect(run).toHaveBeenCalledOnce();
   expect(observed.model.doStreamCalls).toHaveLength(1);
+  expect(requests).toEqual(firstRequests);
+});
+
+it("replies once when the queue redelivers while the first run is still going", async () => {
+  const job = await ingest("T_redelivery_in_flight", "Ev_redelivery_in_flight");
+  let resume: () => void = () => undefined;
+  const blocked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const response = fakeModel(false);
+  const model = new FakeLanguageModel({
+    doStream: async (options) => {
+      await blocked;
+      return response.doStream(options);
+    },
+  });
+  await observeThread(job, { model });
+  using run = vi.spyOn(ThreadAgent.prototype, "run");
+  const deliveries = [deliver(job)];
+  try {
+    await vi.waitFor(() => {
+      expect(model.doStreamCalls).toHaveLength(1);
+    });
+    deliveries.push(deliver(job, 2));
+    await vi.waitFor(() => {
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  } finally {
+    resume();
+    await Promise.all(deliveries);
+  }
+  expect(model.doStreamCalls).toHaveLength(1);
+  expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
+  expect(messageNotices()).toEqual([]);
 });
 
 it("replies once when Slack delivers one post under two event IDs", async () => {
@@ -1076,6 +1161,59 @@ it("schedules cleanup and allows a claim to be reused after 24 hours", async () 
   expect(await workspace.claimEvent("Ev_ttl", team)).toBe(true);
 });
 
+it("migrates existing event claims and keeps deduplicating deliveries with a null owner", async () => {
+  const job = await ingest("T_legacy_claim", "Ev_legacy_claim");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, job.message.workspaceId);
+  const stored = await runInDurableObject(workspace, async (agent, { storage }) => {
+    storage.sql.exec("DROP TABLE event_claims");
+    storage.sql.exec(`CREATE TABLE event_claims (
+      event_id TEXT PRIMARY KEY NOT NULL, claimed_at INTEGER NOT NULL
+    )`);
+    storage.sql.exec(
+      "INSERT INTO event_claims (event_id, claimed_at) VALUES (?, ?)",
+      job.eventId,
+      Date.now(),
+    );
+    await agent.onStart();
+    await agent.onStart();
+    return storage.sql.exec("SELECT event_id, delivery_id FROM event_claims").toArray();
+  });
+  expect(stored).toEqual([{ event_id: job.eventId, delivery_id: null }]);
+  using run = vi.spyOn(ThreadAgent.prototype, "run");
+  await deliver(job, 2);
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("clears delivery ownership when a rolled-back deployment renews an expired claim", async () => {
+  const team = workspaceId.parse("T_rollback_claim");
+  const eventId = "Ev_rollback_claim";
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "original" })).toBe(true);
+  const rows = await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(
+      "INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id) VALUES (?, 0, ?)",
+      eventId,
+      "original",
+    );
+    const now = Date.now();
+    // Run the previous deployment's claim SQL against the migrated table.
+    return storage.sql
+      .exec(
+        `INSERT INTO event_claims (event_id, claimed_at) VALUES (?, ?)
+          ON CONFLICT (event_id) DO UPDATE SET claimed_at = excluded.claimed_at
+          WHERE event_claims.claimed_at <= ? RETURNING event_id`,
+        eventId,
+        now,
+        now - 24 * 60 * 60 * 1_000,
+      )
+      .toArray();
+  });
+  expect(rows).toEqual([{ event_id: eventId }]);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "original" })).toBe(false);
+  await workspace.releaseEvent(eventId, team, "original");
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "different" })).toBe(false);
+});
+
 it.each([
   ["a restricted guest", { is_restricted: true }],
   ["a Slack Connect stranger", { is_stranger: true }],
@@ -1116,6 +1254,32 @@ it("releases an event claim so a failed delivery can be retried", async () => {
   expect(await workspace.claimEvent("Ev_release", team)).toBe(false);
   await workspace.releaseEvent("Ev_release", team);
   expect(await workspace.claimEvent("Ev_release", team)).toBe(true);
+});
+
+it("lets a new delivery take over an expired claim and guards release by delivery ID", async () => {
+  const team = workspaceId.parse("T_release_owner");
+  const eventId = "Ev_release_owner";
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(true);
+  await runInDurableObject(workspace, (_agent, { storage }) => {
+    storage.sql.exec(
+      "INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id) VALUES (?, 0, ?)",
+      eventId,
+      "old-delivery",
+    );
+  });
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "new-delivery" })).toBe(true);
+  await workspace.releaseEvent(eventId, team, "old-delivery");
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(false);
+  await workspace.releaseEvent(eventId, team, "new-delivery");
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(true);
+});
+
+it("claims a drop notice only once within its TTL", async () => {
+  const team = workspaceId.parse("T_drop_claim");
+  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
+  expect(await workspace.claimDropNotice("same-notice", team)).toBe(true);
+  expect(await workspace.claimDropNotice("same-notice", team)).toBe(false);
 });
 
 function messageNotices() {
@@ -1304,13 +1468,14 @@ it.each([
 
 it("does not post a second failure note when writing the recent message fails after the runner reported", async () => {
   const job = await ingest("T_failed_record", "Ev_failed_record");
-  await observeThread(job, { fail: true });
+  const { model } = await observeThread(job, { fail: true });
   const thread = await getAgentByName(env.THREAD_AGENT, threadAgentName(job.message));
   await runInDurableObject(thread, (_agent, { storage }) => {
     vi.spyOn(storage, "put").mockRejectedValue(new Error("Fixture storage write failed"));
   });
   await deliver(job);
   await deliver(job, 3);
+  expect(model.doStreamCalls).toHaveLength(1);
   expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
   expect(messageNotices()).toEqual([]);
 });

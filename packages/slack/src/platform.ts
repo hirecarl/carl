@@ -25,6 +25,7 @@ import { browserOpenedMessage } from "./browser-blocks.js";
 import { createSlackClient, openDm, slackCall, slackErrorCode } from "./client.js";
 import type { SlackClientOptions, TokenProvider } from "./client.js";
 import type { HomeLearning } from "./home/intro.js";
+import { section } from "./home/blocks.js";
 import { homeSections } from "./home/sections.js";
 import type { HomeState } from "./home/types.js";
 import { homeView } from "./home/view.js";
@@ -70,6 +71,9 @@ const authIdentity = z.object({
   user_id: z.string().optional(),
   bot_id: z.string().optional(),
 });
+
+const noAccess =
+  "You can't use Carl in this workspace. Guests and people from other companies can't, and a workspace admin may have limited Carl to chosen members.";
 
 export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
   private readonly client;
@@ -289,7 +293,28 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     return fetchThreadSignals(await this.client(ref.workspaceId), ref, oldest, inclusive);
   }
 
-  /** Builds the member's App Home from plain state and publishes it. Failures are logged. */
+  /** Publishes a member's Home. Failures are logged. */
+  private async publish(
+    workspaceId: WorkspaceId,
+    userId: MemberId,
+    view: () => ReturnType<typeof homeView>,
+  ) {
+    try {
+      await publishView(await this.client(workspaceId), userId, view());
+    } catch (error) {
+      this.logger.warn("slack.home.publish_failed", {
+        workspaceId,
+        slack_code: slackErrorCode(error),
+      });
+    }
+  }
+
+  /** Home for someone who can't use Carl: why, and nothing about the workspace. */
+  async publishNoAccessHome(workspaceId: WorkspaceId, userId: MemberId): Promise<void> {
+    await this.publish(workspaceId, userId, () => homeView([[section(noAccess)]]));
+  }
+
+  /** Builds the member's App Home from plain state and publishes it. */
   async publishHome(
     workspaceId: WorkspaceId,
     userId: MemberId,
@@ -297,15 +322,9 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     mascotUrl: string,
     learning?: HomeLearning,
   ): Promise<void> {
-    try {
-      const view = homeView(homeSections(state, mascotUrl, learning));
-      await publishView(await this.client(workspaceId), userId, view);
-    } catch (error) {
-      this.logger.warn("slack.home.publish_failed", {
-        workspaceId,
-        slack_code: slackErrorCode(error),
-      });
-    }
+    await this.publish(workspaceId, userId, () =>
+      homeView(homeSections(state, mascotUrl, learning)),
+    );
   }
 
   /** Opens a modal for an interaction. Returns false, after logging, when Slack refuses. */

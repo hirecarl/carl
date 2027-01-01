@@ -29,6 +29,7 @@ const haiku = { provider: "anthropic", id: "claude-haiku-5-5" } as const;
 function state(overrides: Partial<HomeState> = {}): HomeState {
   return {
     isAdmin: true,
+    whoMayUse: { chosen: null, editable: true },
     model: { current: sonnet, source: "environment", options: [sonnet, haiku] },
     modelKeys: {
       storage: true,
@@ -97,6 +98,7 @@ it("starts with the unchanged intro and lists every settings section for admins"
     "Model",
     "Model keys",
     "Workspace instructions",
+    "Who can use Carl",
     "Connections",
     "Spend",
     "Channel memory",
@@ -104,6 +106,7 @@ it("starts with the unchanged intro and lists every settings section for admins"
   expect(controls(blocks)).toEqual([
     "static_select",
     "actions",
+    "button",
     "button",
     "button",
     "actions",

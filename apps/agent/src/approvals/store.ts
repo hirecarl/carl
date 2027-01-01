@@ -120,6 +120,15 @@ export class ApprovalStore {
       );
   }
 
+  /** The requests one task still waits on. */
+  pendingFor(task: TaskId) {
+    return z
+      .object({ id: approvalId })
+      .array()
+      .parse(this.sql`SELECT id FROM approvals WHERE status = 'pending' AND task_id = ${task}`)
+      .map(({ id }) => id);
+  }
+
   /**
    * Records a decision if the request is still pending and unexpired. Only the first valid click
    * wins; undefined means a later click, a retry or an expired request.

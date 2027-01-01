@@ -94,7 +94,7 @@ function Connected({
   return (
     <Panel id="connected" title="Connected">
       <ul className="list">
-        {connections.map(({ id, preset, name, status, private: personal, host }) => (
+        {connections.map(({ id, preset, name, status, private: personal, host, readOnly }) => (
           <li key={id} className="item">
             <ServiceLogo preset={preset} name={name} />
             <div className="item-main">
@@ -104,6 +104,7 @@ function Connected({
               <span className="fine">
                 {host}
                 {personal && " · Only you"}
+                {readOnly && " · Read only for members"}
               </span>
             </div>
             <Badge tone={connectionTone[status]}>{connectionStatus[status]}</Badge>

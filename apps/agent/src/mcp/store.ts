@@ -38,10 +38,12 @@ const connectionRow = z.object({
     .string()
     .transform((value) => restApi.parse(JSON.parse(value)))
     .nullable(),
+  /** Others can only read with this shared connection (ADR 0058). */
+  read_only: z.int().nullable().transform(Boolean),
 });
 export type McpConnection = z.output<typeof connectionRow>;
-/** An MCP server's row can leave `api` out. */
-type NewConnection = Omit<McpConnection, "api"> & Partial<Pick<McpConnection, "api">>;
+/** An MCP server's row can leave `api` out. A new connection is never read only. */
+type NewConnection = Omit<McpConnection, "api" | "read_only"> & Partial<Pick<McpConnection, "api">>;
 export type McpStatus = z.output<typeof status>;
 
 export const toolAnnotations = z
@@ -98,7 +100,7 @@ const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
   sdk_server_id TEXT NOT NULL UNIQUE, origin_channel TEXT NOT NULL, origin_thread_ts TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_error_code TEXT,
   link_nonce TEXT, oauth_state TEXT, oauth_expires INTEGER, oauth_used_state TEXT,
-  oauth_requested_by TEXT, api TEXT
+  oauth_requested_by TEXT, api TEXT, read_only INTEGER
 )`;
 /** Tables whose rows reference a connection. */
 const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy", "mcp_tool_resets"] as const;
@@ -132,9 +134,15 @@ export class McpStore {
     const connectionColumns = columnRow
       .array()
       .parse(sql.exec("PRAGMA table_info(mcp_connections)").toArray());
-    for (const added of ["oauth_used_state", "oauth_requested_by", "api"])
+    // In the table's column order: the name migration copies rows by position.
+    for (const [added, type] of [
+      ["oauth_used_state", "TEXT"],
+      ["oauth_requested_by", "TEXT"],
+      ["api", "TEXT"],
+      ["read_only", "INTEGER"],
+    ] as const)
       if (!connectionColumns.some(({ name }) => name === added))
-        sql.exec(`ALTER TABLE mcp_connections ADD COLUMN ${added} TEXT`);
+        sql.exec(`ALTER TABLE mcp_connections ADD COLUMN ${added} ${type}`);
     sql.exec(`CREATE TABLE IF NOT EXISTS mcp_credentials (
       connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
       kind TEXT NOT NULL, sealed TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -297,6 +305,15 @@ export class McpStore {
       WHERE id = ?`,
       next,
       code,
+      Date.now(),
+      row.id,
+    );
+  }
+
+  setReadOnly(row: McpConnection, readOnly: boolean) {
+    this.sql.exec(
+      "UPDATE mcp_connections SET read_only = ?, updated_at = ? WHERE id = ?",
+      Number(readOnly),
       Date.now(),
       row.id,
     );

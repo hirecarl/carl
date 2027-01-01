@@ -1,4 +1,5 @@
 import type { OrgId, TaskId, TaskInput, TaskOutcome, ThreadRef } from "@carl/core";
+import { isApiTask } from "./public-api/contracts.js";
 import { threadLink } from "./schedule-report.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import type { wireThread } from "./wiring/thread.js";
@@ -17,6 +18,11 @@ export class ThreadActivity {
   private readonly writes = new Map<TaskId, Promise<void>>();
 
   constructor(private readonly ctx: DurableObjectState) {}
+
+  /** Waits for the writes already on their way. */
+  async settled() {
+    await Promise.all(this.writes.values());
+  }
 
   record(
     { id, ref, memberId }: ActivityTask,
@@ -68,8 +74,10 @@ export class ThreadActivity {
   ) {
     this.record(task, wiring, wiring.orgId, start);
     let status: Extract<ActivityEvent, { event: "finish" }>["status"] | undefined = "failed";
+    let answer: string | undefined;
     try {
       const result = await work();
+      if (isApiTask(task.id) && result.outcome === "done") answer = result.publicReply;
       status =
         result.outcome === "waiting"
           ? undefined
@@ -87,6 +95,7 @@ export class ThreadActivity {
             event: "finish",
             status: stopped() ? "stopped" : status,
             link: null,
+            ...(answer && { answer }),
           },
           permalink,
         );

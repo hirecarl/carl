@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSchedule } from "./parse.js";
+import { parseSchedule, parseScheduleTiming } from "./parse.js";
 
 const now = Date.parse("2026-12-07T12:00:00Z");
 const creator = "U123";
@@ -9,6 +9,45 @@ const sol = { provider: "openai", id: "gpt-6.1-sol" } as const;
 const choices = [opus, sol];
 const parseWithModels = (text: string) =>
   parseSchedule(text, creator, now, "Europe/London", choices);
+
+describe("parseScheduleTiming", () => {
+  const timing = (text: string) => parseScheduleTiming(text, now, "Europe/London");
+
+  it.each([
+    ["tomorrow at 9am", { kind: "once", date: "2026-12-08", time: "09:00" }],
+    ["at noon", { kind: "once", date: "2026-12-08", time: "12:00" }],
+    ["on Friday at 4pm", { kind: "once", date: "2026-12-11", time: "16:00" }],
+    ["EVERY Friday AT 16:00", { kind: "weekly", days: [5], time: "16:00" }],
+    ["every Monday and Friday at noon.", { kind: "weekly", days: [1, 5], time: "12:00" }],
+    ["every 30 minutes", { kind: "interval", minutes: 30 }],
+    ["every hour", { kind: "interval", minutes: 60 }],
+  ])("reads %s without a prompt", (text, rule) => {
+    expect(timing(text)).toEqual({ rule });
+  });
+
+  it.each([
+    "every Friday at 16:00 until Jan 31",
+    "every Friday at 16:00: post a digest",
+    "every Monday at 9 with model=example",
+    "every 30 minutes with example",
+    "every 30 minutes and post a summary",
+    "every 30 minutes until Jan 31",
+    "tomorrow at 9am to send the invoice",
+    "tomorrow at 9am with model=example",
+    "watch https://example.com",
+    "on webhook",
+  ])("rejects extra text or event triggers in %s", (text) => {
+    const result = timing(text);
+    expect("error" in result && result.error).toContain("Give only the time");
+  });
+
+  it("gives specific errors for an out-of-range interval and a past time today", () => {
+    const interval = timing("every 2 minutes");
+    const past = timing("today at 9am");
+    expect("error" in interval && interval.error).toContain("5 minutes");
+    expect("error" in past && past.error).toContain("future day");
+  });
+});
 
 describe("parseSchedule", () => {
   it.each([

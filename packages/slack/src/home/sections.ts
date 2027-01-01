@@ -1,3 +1,4 @@
+import { accessSection } from "./access.js";
 import { aiModeSection } from "./ai-mode.js";
 import { autoTopUpSection } from "./auto-top-up.js";
 import { connectionsSection } from "./connections.js";
@@ -20,7 +21,7 @@ export function homeSections(
   mascotUrl: string,
   learning?: HomeLearning,
 ): HomeSection[] {
-  const { isAdmin, aiMode, modelKeys } = state;
+  const { isAdmin, aiMode, modelKeys, whoMayUse } = state;
   // Self-host models always run on the deployment's own keys.
   const ownKeys = aiMode === undefined || aiMode.mode === "own";
   const sections = [
@@ -31,6 +32,7 @@ export function homeSections(
     modelSection(state.model, isAdmin, ownKeys, aiMode !== undefined),
     ...(modelKeys && !aiMode ? [modelKeySection(modelKeys, isAdmin)] : []),
     instructionsSection(state.instructions, isAdmin),
+    ...(isAdmin && whoMayUse?.editable ? [accessSection(whoMayUse)] : []),
     connectionsSection(state.connections, isAdmin),
     spendSection(state.spend, isAdmin),
     ...(isAdmin && state.autoTopUp ? [autoTopUpSection(state.autoTopUp)] : []),

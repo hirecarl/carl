@@ -22,7 +22,7 @@ const mail = <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>;
 export default function Privacy() {
   return (
     <DocPage
-      eyebrow="last updated 15 december 2026"
+      eyebrow="last updated 1 january 2027"
       title="privacy policy."
       lede="This policy explains what data the hosted Carl service handles, why, and how you can have it deleted."
     >
@@ -131,8 +131,10 @@ export default function Privacy() {
       <p>
         When Carl is uninstalled from a workspace, or Slack revokes its token, we delete that
         workspace’s stored data, including channel knowledge, memories, schedules, settings and
-        tokens, within 24 hours. We keep billing records as required for accounting. To request a
-        copy or deletion of your data at any other time, email {mail}.
+        tokens, within 24 hours. We keep billing records as required for accounting. Workspace
+        admins can also delete the workspace’s data themselves on the dashboard’s Delete data page,
+        after a 24-hour wait in which any admin can cancel. To request a copy or deletion of your
+        data at any other time, email {mail}.
       </p>
 
       <h2>Security</h2>

@@ -1,4 +1,3 @@
-import { D1LedgerRepository } from "@carl/billing";
 import {
   createLogger,
   estimateScheduledInput,
@@ -15,15 +14,13 @@ import type { ModelKeyProvider, WorkspaceId } from "@carl/core";
 import { D1GitHubInstallations } from "@carl/github";
 import { quoteModelCost } from "@carl/metering";
 import { D1SlackInstallations, importTokenKey } from "@carl/slack";
-import { FakeLanguageModel, seedActivePlan, signSlackRequest, slackMention } from "@carl/testing";
+import { FakeLanguageModel, signSlackRequest, slackMention } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
 import { getAgentByName } from "agents";
 import { simulateReadableStream } from "ai";
 import {
   applyD1Migrations,
   createExecutionContext,
-  createMessageBatch,
-  getQueueResult,
   runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
@@ -37,28 +34,36 @@ import { readGitHubDelivery } from "../src/github-delivery-status.js";
 import worker from "../src/index.js";
 import {
   handoverJob,
-  messageJob,
   queueJob,
   scheduleJob,
   scheduleThreadName,
   threadAgentName,
 } from "../src/job.js";
-import type { MessageJob, ScheduleJob } from "../src/job.js";
+import type { ScheduleJob } from "../src/job.js";
 import type { ScheduleOccurrence } from "../src/schedule-records.js";
 import { handoverDetails } from "../src/schedule-handover-card.js";
 import { wireThread } from "../src/wiring/thread.js";
-import { WorkspaceLedger } from "../src/workspace-ledger.js";
 import { WorkspaceSchedules } from "../src/workspace-schedules.js";
 import { FakeBrowser } from "./fixtures/fake-browser.js";
+import {
+  admin,
+  channel,
+  createScheduleFixture,
+  creator,
+  deliver,
+  parent,
+  post,
+  queueStub,
+  readTimer,
+  slackIngress,
+  storedRows,
+} from "./fixtures/schedule.js";
+import type { Fixture } from "./fixtures/schedule.js";
 
 const network = setupNetwork();
 const slackCalls: { method: string; body: FormData }[] = [];
-const creator = memberId.parse("U_CREATOR");
 const guest = memberId.parse("U_GUEST");
-const admin = memberId.parse("U_ADMIN");
 const owner = memberId.parse("U_OWNER");
-const channel = "C_SCHEDULE";
-const parent = "1700000000.000001";
 const anchor = "1700000001.000002";
 const answer = "The invoice is ready.";
 const permalink = "https://example.slack.com/archives/C_SCHEDULE/p1700000000000001";
@@ -200,150 +205,10 @@ afterAll(() => {
   network.disable();
 });
 
-function queueStub() {
-  const send = vi.fn<Queue["send"]>().mockResolvedValue({
-    metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
-  });
-  return { send, sendBatch: vi.fn<Queue["sendBatch"]>() };
-}
-
 async function fixture(name: string, funded = true) {
-  const team = workspaceId.parse(`T_schedule_${name}`);
-  memberTeam = team;
-  const org = env.DB ? orgId.parse(`schedule-${name}`) : undefined;
-  if (env.DB && org) {
-    await env.DB.prepare("INSERT INTO orgs (id, created_at) VALUES (?, 0)").bind(org).run();
-    await seedActivePlan(env.DB, org);
-    await installations.link(
-      {
-        teamId: team,
-        orgId: org,
-        botUserId: memberId.parse("U_CARL"),
-        botToken: "xoxb-fixture-schedules",
-        installerUserId: creator,
-      },
-      0,
-    );
-    if (funded) {
-      await new D1LedgerRepository(env.DB).append(org, {
-        kind: "topup",
-        amount: microUsd(100_000),
-        idempotencyKey: `topup-${name}`,
-        createdAt: 0,
-      });
-    }
-  }
-
-  const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
-  const queue = queueStub();
-  await runInDurableObject(workspace, (agent) => {
-    Object.defineProperty(agent, "env", { value: { ...env, CARL_JOBS: queue } });
-  });
-  if (!env.DB && !funded) {
-    const hold = await workspace.reserve({
-      workspaceId: team,
-      memberId: creator,
-      taskId: taskId.parse("fixture-member-spend"),
-      kind: "model",
-      maxCost: microUsd(50_000),
-    });
-    if (hold.kind !== "reserved") throw new Error("Could not seed member spend");
-    await workspace.settle(hold.reservation.id, microUsd(50_000));
-  }
-  const scope = { workspaceId: team, orgId: org };
-
-  return {
-    team,
-    org,
-    workspace,
-    queue,
-    activity: () => workspace.dashboardActivity({ ...scope, memberId: creator }),
-    list: () =>
-      workspace.listWorkspaceSchedules({
-        ...scope,
-        channelId: channel,
-        memberId: admin,
-        isAdmin: true,
-      }),
-    ledger: () =>
-      env.DB && org
-        ? new D1LedgerRepository(env.DB).entries(org, {})
-        : runInDurableObject(workspace, (agent) =>
-            new WorkspaceLedger(team, agent.sql.bind(agent)).entries(team, {}),
-          ),
-  };
-}
-
-type Fixture = Awaited<ReturnType<typeof fixture>>;
-
-function readTimer(f: Fixture, id: string) {
-  return runInDurableObject(f.workspace, (agent) => agent.getScheduleById(id));
-}
-
-async function deliver(
-  body: ReturnType<typeof queueJob.parse> | Omit<MessageJob, "kind">,
-  id: string,
-  attempts = 1,
-) {
-  const batch = createMessageBatch("carl-jobs", [{ id, timestamp: Date.now(), body, attempts }]);
-  const context = createExecutionContext();
-  await worker.queue(batch, env, context);
-  return getQueueResult(batch, context);
-}
-
-interface SlackPost {
-  text: string;
-  user?: string;
-  thread?: string;
-  dm?: boolean;
-  mention?: boolean;
-  ts?: string;
-  legacy?: boolean;
-}
-
-async function slackIngress(payload: object, learning?: boolean) {
-  const body = JSON.stringify(payload);
-  const headers = await signSlackRequest(
-    body,
-    env.SLACK_SIGNING_SECRET,
-    Math.floor(Date.now() / 1000),
-  );
-  const queue = queueStub();
-  const response = await worker.fetch(
-    new Request("https://carl.example.test/slack/events", { method: "POST", headers, body }),
-    {
-      ...env,
-      CARL_JOBS: queue,
-      ...(learning !== undefined && { CARL_CHANNEL_LEARNING: learning }),
-    },
-    createExecutionContext(),
-  );
-  expect(response.status).toBe(200);
-  return queue.send.mock.calls[0]?.[0];
-}
-
-async function post(team: WorkspaceId, options: SlackPost) {
-  const { text, user = creator, thread, dm, mention = !dm, ts, legacy } = options;
-  const eventId = `Ev_schedule_${String(++eventNumber)}`;
-  const job = messageJob.parse(
-    await slackIngress({
-      ...slackMention,
-      team_id: team,
-      event_id: eventId,
-      event: {
-        type: mention ? "app_mention" : "message",
-        user,
-        channel: dm ? "D_SCHEDULE" : channel,
-        ts: ts ?? `1700000000.${String(eventNumber + 100).padStart(6, "0")}`,
-        ...(thread && { thread_ts: thread }),
-        text: mention ? `<@U_CARL> ${text}` : text,
-      },
-    }),
-  );
-  const { eventId: jobId, message, retryNum } = job;
-  expect(
-    (await deliver(legacy ? { eventId: jobId, message, retryNum } : job, eventId)).explicitAcks,
-  ).toEqual([eventId]);
+  const f = await createScheduleFixture(name, installations, funded);
+  memberTeam = f.team;
+  return f;
 }
 
 function slackPosts() {
@@ -1848,12 +1713,6 @@ it.each([true, false])(
 
 function promptText(model: FakeLanguageModel, call: number) {
   return JSON.stringify(model.doStreamCalls[call]?.prompt);
-}
-
-function storedRows(f: Fixture, sql: string, ...bindings: (string | number)[]) {
-  return runInDurableObject(f.workspace, (_agent, state) =>
-    state.storage.sql.exec<Record<string, string | number | null>>(sql, ...bindings).toArray(),
-  );
 }
 
 it("test-runs a recurring schedule after confirm and lists its runs to members who can see it", async () => {
@@ -4201,6 +4060,8 @@ it("stores the offer before delivery and allows a reply during the DM request", 
       cancel: () => Promise.resolve(false),
       enqueue: () => Promise.resolve(),
       deactivated: () => Promise.resolve(false),
+      mayUse: () => Promise.resolve(true),
+      role: () => Promise.resolve("member" as const),
       notifyAdmins: () => Promise.resolve(),
       notify: () => Promise.resolve(),
       canManage: () => Promise.resolve(false),
@@ -5204,4 +5065,59 @@ it("keeps unread runs and lookups scoped to each workspace and clears them on un
   expect(unreadNotices()).toEqual([]);
   expect(await trackedUnread(f, id)).toEqual([]);
   expect(await trackedUnread(other, otherId)).toHaveLength(1);
+});
+
+it("pauses the schedule of an owner an admin has since removed", async () => {
+  const f = await fixture("removed-owner");
+  const saved = await approve(f, "remind me tomorrow at 9am to send the invoice");
+  await post(f.team, { text: `schedule run ${saved.id}` });
+  const job = scheduleJob.parse(f.queue.send.mock.calls.at(-1)?.[0]);
+  const model = await observeSchedule(job, saved);
+  // The fixture's creator installed Carl and so is always allowed. Refuse them directly.
+  await runInDurableObject(f.workspace, (agent) => {
+    Object.defineProperty(agent, "mayUseCarl", { value: () => Promise.resolve(false) });
+  });
+  await deliver(job, "removed-owner");
+  expect(model.resolve).not.toHaveBeenCalled();
+  expect((await f.list())[0]).toMatchObject({ status: "paused", timerId: null });
+  expect(await runRows(f, job)).toMatchObject([{ state: "failed" }]);
+});
+
+it("ignores a Slack trigger message from someone who wasn't chosen", async () => {
+  const f = await fixture("slack-trigger-not-chosen");
+  await setUpSlackTrigger(f);
+  await f.workspace.setChosenMembers({ workspaceId: f.team, setBy: admin, members: [creator] });
+  await slackSignal(f);
+  expect(f.queue.send).not.toHaveBeenCalled();
+  await slackSignal(f, { user: creator });
+  expect(f.queue.send).toHaveBeenCalledOnce();
+});
+
+it("ignores a Slack trigger message from a guest, and retries when Slack can't name the author", async () => {
+  const f = await fixture("slack-trigger-guest");
+  await setUpSlackTrigger(f);
+  restrictGuest = true;
+  await slackSignal(f, { user: guest });
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  failMemberLookup = true;
+  const event = { type: "message", user: creator, channel: "CALERTS", channel_type: "channel" };
+  const signal = { ...event, ts: slackSignalTs(Date.now(), 901), text: "deploy failed" };
+  const body = await slackIngress(
+    {
+      ...slackMention,
+      team_id: f.team,
+      event_id: "Ev_unnamed_author",
+      event: signal,
+    },
+    false,
+  );
+  const job = queueJob.parse(body);
+  expect(job.kind).toBe("slack_schedule");
+  expect((await deliver(job, "unnamed")).retryMessages).toHaveLength(1);
+  expect(f.queue.send).not.toHaveBeenCalled();
+
+  failMemberLookup = false;
+  expect((await deliver(job, "named")).explicitAcks).toEqual(["named"]);
+  expect(f.queue.send).toHaveBeenCalledOnce();
 });

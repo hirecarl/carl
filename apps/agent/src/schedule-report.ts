@@ -37,6 +37,15 @@ export function meterRun(billing: BillingGate, taskId: TaskId) {
 }
 
 /** A link to the thread a run posted in, or null when Slack can't give one. */
+/** The thread a Slack permalink points into, as its root message's timestamp. */
+export function permalinkThread(link: string) {
+  const url = URL.parse(link);
+  const root = url?.searchParams.get("thread_ts");
+  if (root) return root;
+  const digits = /\/p(\d+)(\d{6})$/.exec(url?.pathname ?? "");
+  return digits ? `${digits[1] ?? ""}.${digits[2] ?? ""}` : undefined;
+}
+
 export async function threadLink(
   chat: Pick<SlackChatPlatform, "permalink">,
   ref: ThreadRef,

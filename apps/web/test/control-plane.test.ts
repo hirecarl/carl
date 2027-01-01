@@ -38,11 +38,13 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import Dashboard from "../app/routes/dashboard.js";
 import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
+import { loader as auditCsvLoader } from "../app/routes/activity-log-csv.js";
 import ConnectionDetail from "../app/routes/connection.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import Schedules from "../app/routes/schedules.js";
 import { loader as modelLoader } from "../app/routes/model.js";
 import Skill from "../app/routes/skill.js";
+import ApiTokens from "../app/routes/api.js";
 import Skills from "../app/routes/skills.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
@@ -60,6 +62,7 @@ import { newTaskAction, newTaskPage, readyMadePage } from "../src/new-task.js";
 import { appPage, overviewPage, usagePage } from "../src/page-data.js";
 import { usageCsv } from "../src/usage-csv.js";
 import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
+import { apiAction, apiPage } from "../src/api-tokens.js";
 import { skillPage, skillsAction, skillsPage } from "../src/skills.js";
 import { webServices } from "../src/services.js";
 
@@ -2068,6 +2071,55 @@ it("shows a proposal's author to admins and only the caller's own skills to memb
   expect(read).not.toHaveBeenCalled();
 });
 
+it("shows a new API token once, and other members' tokens to admins only", async () => {
+  const owner = await signIn("ApiPage");
+  mockSlackInstall("TAPIPAGE", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const binding = dashboardBinding();
+  const row = { createdAt: 0, expiresAt: null, lastUsedAt: null };
+  const own = { ...row, id: "abc234", name: "My script", memberId: memberId.parse("UApiPage") };
+  const other = { ...row, id: "xyz567", name: "Old bot", memberId: memberId.parse("UOther") };
+  vi.spyOn(binding, "apiTokens").mockResolvedValue({
+    role: "admin",
+    enabled: true,
+    tokens: [own, { ...other, expiresAt: 1 }],
+  });
+  const change = vi
+    .spyOn(binding, "changeApiTokens")
+    .mockResolvedValue({ notice: "Token created.", token: "carl_fixture_secret" });
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const headers = { Cookie: owner.cookie, Origin: origin };
+  const post = (fields: Record<string, string>) =>
+    apiAction(
+      new Request(`${origin}/app/api`, {
+        method: "POST",
+        headers,
+        body: new URLSearchParams({ team: "TAPIPAGE", ...fields }),
+      }),
+      services,
+    );
+  const loaderData = await apiPage(new Request(`${origin}/app/api`, { headers }), services);
+  if (loaderData instanceof Response) throw new Error("Expected the API page");
+  const actionData = await post({ kind: "create", name: "My script", expires: "90" });
+  if (actionData instanceof Response) throw new Error("Expected the new token");
+  const sent = change.mock.calls[0]?.[0].change;
+  expect(sent).toEqual({ kind: "create", name: "My script", expiresInDays: 90 });
+  const created = await renderPage(createElement(ApiTokens, { loaderData, actionData }));
+  expect(created).toContain("carl_fixture_secret");
+  expect(created).toContain("Turn off API access");
+  expect(created).toMatch(/Old bot.*Expired/s);
+
+  const page = { ...loaderData, api: loaderData.api && { ...loaderData.api, admin: false } };
+  const reloaded = await renderPage(createElement(ApiTokens, { loaderData: page }));
+  expect(reloaded).not.toContain("carl_fixture_secret");
+  expect(reloaded).not.toContain("Old bot");
+
+  await expect(post({ kind: "revoke", id: "abc234" })).resolves.toHaveProperty("notice");
+  await expect(post({ kind: "create", name: "", expires: "90" })).resolves.toHaveProperty("notice");
+  expect(change).toHaveBeenCalledOnce();
+});
+
 async function renderPage(element: ReactNode) {
   const handler = createStaticHandler([{ path: "/app/skills", element }]);
   const context = await handler.query(new Request(`${origin}/app/skills`));
@@ -2089,9 +2141,14 @@ function dashboardBinding(): ConnectionsBinding {
     skills: () => Promise.resolve({ role: "ineligible" }),
     skill: () => Promise.resolve({ role: "ineligible" }),
     changeSkill: () => Promise.resolve({ notice: "Unavailable" }),
+    apiTokens: () => Promise.resolve({ role: "ineligible" }),
+    changeApiTokens: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),
     activity: () => Promise.resolve({ role: "ineligible" }),
     audit: () => Promise.resolve({ role: "ineligible" }),
+    auditExport: () => Promise.resolve({ role: "ineligible" }),
+    wipePreview: () => Promise.resolve({ role: "ineligible" }),
+    changeWipe: () => Promise.resolve({ notice: "Unavailable" }),
     taskDefaults: () => Promise.resolve({ role: "ineligible" }),
     createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
     learnedFacts: () => Promise.resolve(undefined),
@@ -2121,6 +2178,7 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
   const defaults = vi.spyOn(binding, "taskDefaults");
   const skills = vi.spyOn(binding, "skills");
   const skill = vi.spyOn(binding, "skill");
+  const tokens = vi.spyOn(binding, "apiTokens");
   const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
   const request = new Request(`${origin}/app?team=TSCOPEA&installed=1&org=${a.org}`, {
     headers: { Cookie: b.cookie },
@@ -2141,8 +2199,9 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
   await connectionPage(request, services, id);
   await newTaskPage(request, services, "own");
   await skillsPage(request, services);
+  await apiPage(request, services);
   await skillPage(request, services, { scope: "personal", name: "my-notes" });
-  for (const read of [settings, activity, schedules, list, defaults, skills]) {
+  for (const read of [settings, activity, schedules, list, defaults, skills, tokens]) {
     expect(read).toHaveBeenCalled();
     for (const args of read.mock.calls) expect(args).toEqual([caller]);
   }
@@ -2168,6 +2227,7 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
     [schedulesAction, "changeSchedule", { action: "delete", scheduleId: "abc234", confirm: "yes" }],
     [connectionsAction, "run", { intent: "disconnect", id, confirm: "yes" }],
     [skillsAction, "changeSkill", { kind: "add", scope: "workspace", name: "weekly-report" }],
+    [apiAction, "changeApiTokens", { kind: "create", name: "Script", expires: "never" }],
     [
       newTaskAction,
       "createSchedule",
@@ -2188,7 +2248,8 @@ it("binds dashboard reads and writes to the signed-in organization's workspace",
       body: new URLSearchParams({ team: "TSCOPEA", ...fields }),
     });
     await expect(action(form, services)).resolves.toEqual({
-      notice: "Sign in with a full member account for this Slack workspace.",
+      notice:
+        "Sign in with a full member account for this Slack workspace. An admin may also have limited who can use Carl.",
     });
     expect(spy).not.toHaveBeenCalled();
   }
@@ -2545,7 +2606,8 @@ it("loads Activity with optional channel names and handles unavailable or inelig
   });
   activity.mockResolvedValueOnce({ role: "ineligible" });
   await expect(activityPage(request, services)).resolves.toMatchObject({
-    notice: "Sign in with a full member account for this Slack workspace.",
+    notice:
+      "Sign in with a full member account for this Slack workspace. An admin may also have limited who can use Carl.",
     rows: undefined,
   });
 });
@@ -3154,6 +3216,58 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
 
   await expect(auditLoader({ request: new Request(url), context })).resolves.toMatchObject({
     status: 302,
+  });
+
+  // The CSV download: admins only, page by page, with spreadsheet formulas neutralized.
+  const row = (id: string, actor: string) => ({
+    id,
+    at: Date.UTC(2026, 11, 31),
+    actor: memberId.parse(actor),
+    link: null,
+    detail: { kind: "schedule" as const, action: "paused" as const, id: "abc234" },
+  });
+  const auditExport = vi
+    .fn<ConnectionsBinding["auditExport"]>()
+    .mockResolvedValueOnce({ role: "member" })
+    .mockResolvedValueOnce({
+      role: "admin",
+      rows: [row("two", "UAUDITOR")],
+      next: { at: 2, id: "two" },
+    })
+    .mockResolvedValueOnce({ role: "admin", rows: [row("one", "UOTHER")] });
+  directory.mockImplementation(() =>
+    Promise.resolve({ names: [{ id: "UAUDITOR", name: "=1+1" }], partial: false }),
+  );
+  context.set(servicesContext, () =>
+    webServices({ ...env, CARL_AGENT: { ...binding, auditExport } }, Date.now),
+  );
+  const download = (range: string) =>
+    auditCsvLoader({
+      request: new Request(`${origin}/app/activity-log.csv?team=TAUDIT&type=all&${range}`, {
+        headers: { Cookie: owner.cookie },
+      }),
+      context,
+    });
+  await expect(download("from=2026-12-31&to=2026-12-01")).resolves.toMatchObject({ status: 400 });
+  const range = "from=2026-12-01&to=2026-12-31";
+  await expect(download(range)).resolves.toMatchObject({ status: 403 });
+  const file = await download(range);
+  expect(file.headers.get("content-disposition")).toContain("carl-activity-2026-12-01");
+  const lines = (await file.text()).trim().split("\r\n");
+  expect(lines).toHaveLength(3);
+  expect(lines[1]).toContain("'=1+1");
+  expect(lines[1]).toContain("schedule.paused");
+  expect(lines[2]).toContain("UOTHER");
+  expect(auditExport).toHaveBeenLastCalledWith({
+    workspaceId: "TAUDIT",
+    orgId: owner.org,
+    memberId: "UWebAudit",
+    query: {
+      filter: "all",
+      from: Date.UTC(2026, 11, 1),
+      to: Date.UTC(2027, 0, 1),
+      before: { at: 2, id: "two" },
+    },
   });
   expect(audit).toHaveBeenCalledTimes(2);
 });

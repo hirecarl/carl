@@ -4,6 +4,7 @@ import {
   HOME_ACTIONS,
   HOME_INPUTS,
   HOME_MODALS,
+  accessModal,
   autoTopUpModal,
   defaultLimitModal,
   instructionsModal,
@@ -23,7 +24,11 @@ import { ownAppConnect } from "../mcp/commands.js";
 import { mcpSharedCallbackUrl } from "../mcp/oauth.js";
 import { saveCheckedModelKey } from "../model-key-save.js";
 import { slackPlatform } from "../wiring/slack.js";
-import { keyProvider, workspaceInstructionsInput } from "../workspace-settings.js";
+import {
+  chosenMembersInput,
+  keyProvider,
+  workspaceInstructionsInput,
+} from "../workspace-settings.js";
 import { inputValue, interactionKey, readField } from "./payloads.js";
 import type { BlockActions, Interaction, ViewSubmission } from "./payloads.js";
 import { acknowledged, inputErrors, updateModal } from "./types.js";
@@ -99,6 +104,10 @@ async function handleAction(actor: Actor, payload: BlockActions) {
       ).autoTopUpHome({ workspaceId, memberId: member });
       if (!current) return acknowledged();
       return openModal(actor, payload.trigger_id, autoTopUpModal(current));
+    }
+    case HOME_ACTIONS.openAccess: {
+      const chosen = await (await workspaceOf(actor)).chosenMembers(workspaceId);
+      return openModal(actor, payload.trigger_id, accessModal({ chosen }));
     }
     case HOME_ACTIONS.openInstructions: {
       const instructions = await (await workspaceOf(actor)).workspaceInstructions(workspaceId);
@@ -232,6 +241,14 @@ async function saveInstructions(actor: Actor, view: ViewSubmission["view"]) {
   return undefined;
 }
 
+async function saveAccess(actor: Actor, view: ViewSubmission["view"]) {
+  const mode = readField(z.enum(["everyone", "chosen"]), inputValue(view, HOME_INPUTS.access));
+  const picked = view.state.values[HOME_INPUTS.chosen]?.[HOME_INPUTS.chosen]?.selected_users;
+  const members = mode === "everyone" ? null : readField(chosenMembersInput, picked ?? []);
+  const { workspaceId, member: setBy } = actor;
+  await (await workspaceOf(actor)).setChosenMembers({ workspaceId, setBy, members });
+}
+
 const autoTopUpRefusals = {
   no_card: "Buy a credit pack in the dashboard once to save a card first.",
   blocked_region: "Carl credits are not available in your billing region.",
@@ -282,6 +299,9 @@ async function handleSubmission(actor: Actor, { view }: ViewSubmission) {
       break;
     case HOME_MODALS.autoTopUp:
       failed = await saveAutoTopUp(actor, view);
+      break;
+    case HOME_MODALS.access:
+      await saveAccess(actor, view);
       break;
     case HOME_MODALS.instructions:
       failed = await saveInstructions(actor, view);

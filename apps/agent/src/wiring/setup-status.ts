@@ -13,7 +13,7 @@ type SelfHostConfig = Extract<ReturnType<typeof agentConfig>, { CARL_MODE: "self
 export interface SetupStatus {
   readonly slack: KeyCheck;
   readonly model: KeyCheck | "missing" | "skipped";
-  readonly events: "received" | "none" | "unchecked";
+  readonly events: "received" | "last-day" | "last-week" | "stale" | "none" | "unchecked";
 }
 
 const slackAuth = z.discriminatedUnion("ok", [
@@ -30,6 +30,8 @@ const rejectedToken = new Set([
 ]);
 const checkBudgetMs = 3_000;
 const cacheMs = 60_000;
+const dayMs = 24 * 60 * 60_000;
+const weekMs = 7 * dayMs;
 
 async function testSlack(
   token: string,
@@ -97,7 +99,12 @@ async function checkStatus(
     }),
     bounded<SetupStatus["events"]>(signal, async () => {
       const agent = await workspace;
-      return (await agent.hasSetupSlackEvent()) ? "received" : "none";
+      const received = await agent.readSetupSlackEvent();
+      if (typeof received !== "number") return received;
+      const age = Date.now() - received;
+      if (age <= dayMs) return "last-day";
+      if (age <= weekMs) return "last-week";
+      return "stale";
     }),
   ]);
   return { slack: slack.status, model, events };
