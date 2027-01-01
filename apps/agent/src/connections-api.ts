@@ -23,6 +23,7 @@ import { learnedFactId, learnedFactSearch } from "./knowledge-runtime.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
 import { modelRoleLookupError } from "./model-policy.js";
+import { apiAccessChange, apiLimits } from "./public-api/contracts.js";
 import { scheduleChange } from "./schedule-records.js";
 import { skillChange, skillTarget } from "./workspace-skills.js";
 import { agentConfig, agentLogger } from "./wiring/config.js";
@@ -40,6 +41,7 @@ const learned = caller.extend({ query: learnedFactSearch });
 const forget = caller.extend({ id: learnedFactId });
 const skill = caller.extend({ target: skillTarget });
 const changedSkill = caller.extend({ change: skillChange });
+const changedApi = caller.extend({ change: apiAccessChange });
 const audit = caller.extend({ filter: auditFilter });
 type Caller = z.input<typeof caller>;
 
@@ -76,6 +78,16 @@ const scheduleResult = {
   expired: "This schedule's end date has passed.",
   ended: "This schedule has no remaining runs through its end date.",
   deleted: "Schedule deleted.",
+};
+
+const apiResult = {
+  created: "Token created. Copy it now: Carl won't show it again.",
+  revoked: "Token revoked. It stopped working.",
+  missing: "That token is no longer available.",
+  full: `You can have ${String(apiLimits.tokensPerMember)} tokens. Revoke one first.`,
+  off: "An admin turned off API access for this workspace.",
+  forbidden: askAdmin,
+  saved: "API access saved.",
 };
 
 /** Hosted dashboard RPC over the existing CARL_AGENT service binding. */
@@ -254,6 +266,27 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     if (!found) return { notice: membersOnly };
     const { text } = await found.stub.changeSkill(input.data, input.data.change);
     return { notice: text };
+  }
+
+  async apiTokens(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const { admin, enabled, tokens } = await found.stub.apiAccess(input);
+    return { role: admin ? ("admin" as const) : ("member" as const), enabled, tokens };
+  }
+
+  async changeApiTokens(raw: z.input<typeof changedApi>) {
+    const input = changedApi.safeParse(raw);
+    if (!input.success) return { notice: "Check the token's name and try again." };
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    const { result } = await found.stub.apiAccess(input.data, input.data.change);
+    if (!result) return { notice: membersOnly };
+    return {
+      notice: apiResult[result.kind],
+      ...(result.kind === "created" && { token: result.token }),
+    };
   }
 
   async schedules(raw: Caller) {

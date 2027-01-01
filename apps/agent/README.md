@@ -418,6 +418,24 @@ Say `use <name>` to use the API, as in `@Carl use billing to list unpaid invoice
 
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
 
+## API
+
+Hosted Carl only, for now ([ADR 0055](../../docs/adr/0055-public-api.md)). On self-hosted Carl these paths answer 404.
+
+Create a token under **API** in the dashboard and send it as `Authorization: Bearer <token>`. A token acts as you: same connections, spend limits and receipts. Each request appears in your direct messages with Carl, and tools that may write wait there for your approval. Coding tasks and the cloud browser don't work over the API.
+
+| Path                                          | What it does                                                                                       |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `POST /v1/tasks`                              | Starts a task from `{"request": "..."}`. Send an `Idempotency-Key` header to retry safely.         |
+| `GET /v1/tasks/<id>?wait=25`                  | The task's `status` and `answer`. `wait` holds the reply for up to 25 seconds while the task runs. |
+| `POST /v1/tasks/<id>/stop`                    | Stops the task.                                                                                    |
+| `POST /v1/mcp`                                | Carl as an MCP server (Streamable HTTP, bearer token, no OAuth yet).                               |
+| `GET /v1/models`, `POST /v1/chat/completions` | For OpenAI clients. The base URL ends in `/v1` and the model is `carl`.                            |
+
+A status is `queued`, `running`, `waiting_for_approval`, `completed`, `stopped`, `limited`, `failed` or `expired`. Carl keeps a task for 24 hours after its last change.
+
+Chat completions wait up to 5 minutes. With `stream: true` the answer arrives in one piece. Carl refuses options he can't follow, such as `temperature` or `tools`. Send an `Idempotency-Key` here too, so a network retry doesn't start a second task.
+
 ## Local development
 
 Create a Slack app in a development workspace using step 1. From the repository root, install dependencies and copy the local secrets template.

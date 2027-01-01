@@ -18,7 +18,7 @@ import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
 
 export interface ActivityRow {
   readonly taskId: TaskId;
-  readonly kind: "message" | "schedule" | "test";
+  readonly kind: "message" | "schedule" | "test" | "api";
   readonly status: "running" | "waiting" | "done" | "stopped" | "limited" | "failed" | "expired";
   readonly channelId: string;
   readonly link: string | null;
@@ -29,6 +29,24 @@ export interface ActivityRow {
   readonly prompt?: string | undefined;
   readonly cost?: MicroUsd;
 }
+
+/** One API token, without its text (ADR 0055). */
+interface ApiToken {
+  readonly id: string;
+  readonly name: string;
+  readonly memberId: MemberId;
+  readonly createdAt: number;
+  readonly expiresAt: number | null;
+  readonly lastUsedAt: number | null;
+}
+export type ApiChange =
+  | {
+      readonly kind: "create";
+      readonly name: string;
+      readonly expiresInDays: 30 | 90 | 365 | null;
+    }
+  | { readonly kind: "revoke"; readonly id: string }
+  | { readonly kind: "access"; readonly enabled: boolean };
 
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
 export interface Caller {
@@ -227,6 +245,19 @@ export interface ConnectionsBinding {
       }
   >;
   changeSkill(request: Caller & { readonly change: SkillChange }): Promise<Notice>;
+  /** The caller's own API tokens, or the workspace's when they are an admin. */
+  apiTokens(caller: Caller): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly enabled: boolean;
+        readonly tokens: readonly ApiToken[];
+      }
+  >;
+  /** The result holds a new token's text once. Nothing can read it again. */
+  changeApiTokens(
+    request: Caller & { readonly change: ApiChange },
+  ): Promise<Notice & { readonly token?: string }>;
   schedules(
     caller: Caller,
   ): Promise<

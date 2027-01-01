@@ -93,6 +93,13 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
     }
     case "skill":
       return `${who} ${detail.action} the workspace skill ${detail.name}.`;
+    case "api_token": {
+      const owner = members.get(detail.memberId) ?? detail.memberId;
+      const whose = detail.memberId === actor ? "" : ` of ${owner}`;
+      return `${who} ${detail.action} API token ${detail.id}${whose}.`;
+    }
+    case "api_access":
+      return `${who} turned API access ${detail.enabled ? "on" : "off"}.`;
     case "learning_channels":
       return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
     case "fact_forgotten":

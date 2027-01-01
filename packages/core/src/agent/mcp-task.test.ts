@@ -569,6 +569,20 @@ it("shows the workspace's refusal for a removed tool and still answers", async (
   expect(reply.finish).toHaveBeenCalledWith("That tool is gone.");
 });
 
+it("returns a private answer to an API caller, and lets outside text start no write", async () => {
+  const { deps } = fixture(
+    scripted([() => callTool(`${linear}/list_issues`), () => textReply("Private answer")]),
+  );
+  const catalog = task.catalog.map((entry) => ({ ...entry, private: true }));
+  const api = { capturePublicReply: true, capturePrivateReply: true, outside: true };
+  const result = await runMcpTask({ ...task, ...api, catalog }, deps);
+  expect(result.outcome).toEqual({ outcome: "done", publicReply: "Private answer" });
+  const [request] = vi.mocked(deps.callTool).mock.calls[0] ?? [];
+  expect(request).toMatchObject({ outsideTrigger: true });
+  // Without `readUntrusted: false`, the workspace treats the call as made after outside content.
+  expect(request).not.toHaveProperty("readUntrusted");
+});
+
 it("returns connections that need authorization", async () => {
   const { deps } = fixture(scripted([() => callTool(`${linear}/list_issues`)]));
   deps.callTool.mockResolvedValueOnce({ ok: false, code: "needs_auth", message: "Reconnect." });

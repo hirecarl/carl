@@ -51,6 +51,7 @@
         { "pattern": "hirecarl.com/slack/events", "zone_name": "hirecarl.com" },
         { "pattern": "hirecarl.com/slack/interactivity", "zone_name": "hirecarl.com" },
         { "pattern": "hirecarl.com/mcp/*", "zone_name": "hirecarl.com" },
+        { "pattern": "hirecarl.com/v1/*", "zone_name": "hirecarl.com" },
       ],
       "vars": {
         "CARL_MODE": "hosted",

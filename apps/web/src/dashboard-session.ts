@@ -2,6 +2,7 @@ import { memberId, workspaceId } from "@carl/core";
 import { account } from "@carl/db";
 import { and, eq } from "drizzle-orm";
 import { redirect } from "react-router";
+import type { z } from "zod";
 import { logRequestError } from "./log.js";
 import type { WebEnv } from "./services.js";
 
@@ -59,4 +60,27 @@ export async function agentData<T>(run: () => Promise<T>) {
     logRequestError(error);
     return undefined;
   }
+}
+
+/** A posted form with who sent it and the agent to ask, or the answer that ends the request. */
+export async function dashboardForm<Fields>(
+  request: Request,
+  services: Services,
+  form: z.ZodType<Fields>,
+  invalid: string,
+) {
+  if (!dashboardPost(request, services))
+    return new Response("Invalid request origin", { status: 403 });
+  const input = await agentData(() => request.formData());
+  const team = workspaceId.safeParse(input?.get("team"));
+  if (!input || !team.success) return { notice: "Choose a Slack workspace." };
+  const fields = form.safeParse(Object.fromEntries(input));
+  if (!fields.success) return { notice: invalid };
+  const scope = await dashboardCaller(request, services, team.data);
+  if (scope instanceof Response) return scope;
+  const { caller } = scope;
+  const binding = services.connections;
+  if (!binding) return { notice: dashboardUnavailable };
+  if (!caller) return { notice: fullMemberRequired };
+  return { binding, caller, input, fields: fields.data };
 }

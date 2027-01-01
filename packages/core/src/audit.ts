@@ -98,6 +98,13 @@ export const auditSetting = z.discriminatedUnion("kind", [
     action: z.enum(["added", "changed", "deleted", "proposed", "approved", "rejected"]),
     name: skillName,
   }),
+  z.object({
+    kind: z.literal("api_token"),
+    action: z.enum(["created", "revoked"]),
+    id: z.string().regex(/^[a-z2-7]{6}$/),
+    memberId,
+  }),
+  z.object({ kind: z.literal("api_access"), enabled: z.boolean() }),
   z.object({ kind: z.literal("learning_channels"), count: z.int().nonnegative() }),
   z.object({ kind: z.literal("fact_forgotten"), id: z.int().positive() }),
 ]);

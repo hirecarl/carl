@@ -63,9 +63,13 @@ import {
   slackErrorCode,
 } from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
-import { Agent } from "agents";
+import { Agent, getAgentByName } from "agents";
 import { z } from "zod";
+import { threadAgentName } from "./job.js";
 import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-status.js";
+import { apiAccessChange, apiCaller, apiJob, isApiTask } from "./public-api/contracts.js";
+import type { ApiJob, apiRequest } from "./public-api/contracts.js";
+import { WorkspaceApi } from "./public-api/workspace-api.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
@@ -229,6 +233,12 @@ type ReserveResult =
 export type TaskAdmission =
   { kind: "ok" } | { kind: "plan_inactive" } | { kind: "no_key" } | { kind: "not_installed" };
 
+const admissionRefusals = {
+  plan_inactive: "plan_inactive",
+  no_key: "no_model_key",
+  not_installed: "unavailable",
+} as const;
+
 const alwaysAllowRequest = z.object({
   workspaceId,
   actor: mcpActor,
@@ -284,6 +294,7 @@ export class WorkspaceAgent extends Agent<Env> {
     currentOrg: () => Promise<OrgId | undefined>;
   };
   private autoTopUp?: WorkspaceAutoTopUp;
+  private api?: WorkspaceApi;
   private skills?: WorkspaceSkills;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -558,6 +569,41 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
     });
     this.planUrl = mode.topUpUrl;
+    this.api = new WorkspaceApi({
+      storage: this.ctx.storage,
+      workspace: account,
+      logger,
+      currentOrg,
+      audit: (org, actor, detail) => {
+        this.audit.record(org, {
+          id: crypto.randomUUID(),
+          at: Date.now(),
+          actor,
+          detail,
+          link: null,
+        });
+      },
+      role: (member) => chat.memberRole(account, member),
+      refusal: async () => {
+        if (carlPaused(this.env)) return "paused";
+        const { kind } = await this.admit(account);
+        if (kind !== "ok") return admissionRefusals[kind];
+      },
+      openThread: async (member, text) => {
+        const { token } = await mode.credentials(account);
+        const channelId = await new SlackChannels(token).openDm(member);
+        const ref = { workspaceId: account, channelId, threadTs: "" };
+        return { channelId, threadTs: await chat.postMessage(ref, text) };
+      },
+      enqueue: async (job) => {
+        await this.env.CARL_JOBS.send(job);
+      },
+      stop: async (ref, task) => {
+        const thread = await getAgentByName(this.env.THREAD_AGENT, threadAgentName(ref));
+        return thread.stopApiTask(ref, task);
+      },
+      tokens: async (task) => (await billing.receipt(task))?.tokens,
+    });
     this.spending = {
       ledger,
       limits,
@@ -964,6 +1010,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.cleanup();
     this.audit.cleanup();
     this.skills?.cleanup();
+    this.api?.cleanup();
     const schedules = this.schedulesFor();
     await schedules.cleanup(now);
     await schedules.unread.cleanup(now);
@@ -1085,6 +1132,27 @@ export class WorkspaceAgent extends Agent<Env> {
     if (change.workspaceId !== this.name)
       throw new ValidationError("Activity workspace does not match this agent");
     this.activity?.record(change);
+    if (isApiTask(change.taskId)) this.api?.record(change);
+  }
+
+  /** One request with an API token (ADR 0055). The token itself says who is asking. */
+  apiRequest(raw: z.input<typeof apiRequest>) {
+    return this.owned(workspaceId.parse(this.name), this.api, "Workspace API").handle(raw);
+  }
+
+  claimApiTask(raw: ApiJob) {
+    const job = apiJob.parse(raw);
+    return this.owned(job.workspaceId, this.api, "Workspace API").claim(job);
+  }
+
+  /** For the dashboard, which checks that the caller is an active full member. */
+  async apiAccess(raw: z.input<typeof apiCaller>, rawChange?: z.input<typeof apiAccessChange>) {
+    const { workspaceId: workspace, memberId: member, orgId: org } = apiCaller.parse(raw);
+    const change = apiAccessChange.optional().parse(rawChange);
+    const api = this.owned(workspace, this.api, "Workspace API");
+    const admin = await this.isWorkspaceAdmin(workspace, member);
+    const result = change && (await api.change(member, org, admin, change));
+    return { admin, result, ...api.overview(member, org, admin) };
   }
 
   async dashboardActivity(raw: z.input<typeof activityScope>) {
@@ -1392,6 +1460,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
+    this.api?.clear(removedOrg, reinstall);
     this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }

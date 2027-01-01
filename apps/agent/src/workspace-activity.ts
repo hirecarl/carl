@@ -11,7 +11,7 @@ const staleAfter = 30 * 60_000;
 const memberLimit = 200;
 const pageLimit = 50;
 const timestamp = z.int().nonnegative();
-const kind = z.enum(["message", "schedule", "test"]);
+const kind = z.enum(["message", "schedule", "test", "api"]);
 const terminal = z.enum(["done", "stopped", "limited", "failed"]);
 const status = z.enum(["running", "waiting", ...terminal.options, "expired"]);
 const link = z.string().startsWith("https://").nullable();
@@ -31,7 +31,13 @@ const event = z.discriminatedUnion("event", [
     connection: z.string().nullable(),
     link,
   }),
-  z.object({ event: z.literal("finish"), status: terminal, link }),
+  z.object({
+    event: z.literal("finish"),
+    status: terminal,
+    link,
+    /** For the caller of an API task only. The activity history never keeps it. */
+    answer: z.string().optional(),
+  }),
   z.object({ event: z.literal("expire") }),
 ]);
 export const activityChange = activityScope.extend({ taskId, at: timestamp }).and(event);

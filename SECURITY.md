@@ -18,6 +18,7 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 - The App Home modal shows the MCP OAuth client secret as you type, and Slack includes it in the modal's submission state. The hosted dashboard masks the field.
 - Content Carl reads while working: Slack threads, tool results, repository code.
 - Each org's prepaid balance and ledger.
+- API tokens. Carl shows a token once and stores only its SHA-256 hash.
 
 ### Trust boundaries and threats
 
@@ -31,6 +32,7 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 | Sandbox → network | Secret exfiltration, abuse | No long-lived secrets in the sandbox; per-task, repo-scoped GitHub tokens; egress interception (ADR 0006) |
 | Web page → cloud browser | A page tricks Carl into acting, leaking data or reaching private addresses | Page text is untrusted data; typing, submitting and unclear clicks need the requester's approval and an unchanged page; only public HTTPS, checked on every request and redirect while Carl drives; no uploads, downloads or stored sign-ins. [ADR 0054](docs/adr/0054-cloud-browser.md) lists what can't be blocked |
 | Member → cloud browser | Carl or another member sees a password or takes the session | Carl can't read the page or its requests during a take-over; the live link goes only to the requester, in a Slack modal, and expires in 60 seconds |
+| API caller → Carl | A leaked token, or outside text sent through the API | A token acts as one member of one workspace and reads only the tasks it started; every request rechecks the member; tools that may write always ask in Slack; each request is visible in the member's DM; rate limits, expiry, and revocation by the member or an admin ([ADR 0055](docs/adr/0055-public-api.md)) |
 | Tenant → tenant | Cross-workspace data access | One Durable Object per workspace; every D1 query scoped by org; tenant-isolation test in CI |
 | Usage → balance | Overspending, negative balance | Reserve the maximum cost before every paid call; hard caps on output tokens and sandbox time; a database `CHECK` keeps the balance at or above zero |
 | Logs | Leaking secrets or content | One logger with a redaction helper; message text, prompts, keys and tokens are never logged |

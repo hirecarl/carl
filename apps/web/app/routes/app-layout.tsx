@@ -6,6 +6,7 @@ import {
   Cpu,
   CreditCard,
   Gauge,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -73,6 +74,7 @@ const groups = [
       ["Instructions", "/app/instructions", ScrollText],
       ["Model and keys", "/app/model", Cpu],
       ["Spend limits", "/app/limits", Gauge],
+      ["API", "/app/api", KeyRound],
     ],
   },
   {

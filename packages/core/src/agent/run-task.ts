@@ -176,7 +176,10 @@ export async function startingMessages(
 
 export async function runTask(task: TaskInput, deps: TaskDependencies): Promise<TaskOutcome> {
   const attachments = new Attachments();
-  const gate = new ToolGate(deps.approvals !== undefined, task.resume?.state.readUntrusted);
+  const gate = new ToolGate(
+    deps.approvals !== undefined,
+    task.resume?.state.readUntrusted ?? task.outside,
+  );
   const browser = taskBrowser(deps, { attachments, gate, task, maxTime, maxSteps });
   const { signal } = browser;
   const analysis = taskAnalysis(deps, {
@@ -221,7 +224,7 @@ async function runChatTask(
   const pending = attachments.files;
   const { resume } = task;
   const { signal } = browser;
-  const outside = startedOutside(task.schedule, resume?.state);
+  const outside = startedOutside(task, resume?.state);
   const progress = { stepsUsed: resume?.state.stepsUsed ?? 0 };
   let publicReply = "";
   let finalStepText: string | undefined;
