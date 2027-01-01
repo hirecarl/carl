@@ -322,7 +322,10 @@ it("stops at its cap and holds nothing after the refusal", async () => {
   await run(first);
   expect(model.doStreamCalls).toHaveLength(0);
   const { status, job, budget } = await state(f, id);
-  expect({ status, budget }).toEqual({ status: "paused", budget: env.DB ? "$0.0066 of the $0.01 cap" : "$0.006 of the $0.01 cap" });
+  expect({ status, budget }).toEqual({
+    status: "paused",
+    budget: env.DB ? "$0.0066 of the $0.01 cap" : "$0.006 of the $0.01 cap",
+  });
   expect(job.stopped).toContain("cap");
   expect(lastPost()).toContain(`Paused job \`${id}\``);
   await post(f.team, { text: `job ${id} cap $20`, thread: parent });
@@ -395,6 +398,15 @@ it("keeps jobs apart between members and workspaces", async () => {
       (async () => agent.jobStatus({ workspaceId: f.team, scheduleId: id }))(),
     ),
   ).rejects.toThrow();
+
+  // The plan shows in the job's channel and to its owner in a DM, but not to an admin elsewhere.
+  await post(f.team, { text: `job ${id}`, thread: parent, user: other });
+  expect(lastPost()).toContain("List the suppliers");
+  await post(f.team, { text: `job ${id}`, dm: true });
+  expect(lastPost()).toContain("List the suppliers");
+  await post(f.team, { text: `job ${id}`, dm: true, user: admin });
+  expect(lastPost()).toContain(id);
+  expect(lastPost()).not.toContain("List the suppliers");
 
   await post(f.team, { text: `job end ${id}`, thread: parent, user: other });
   expect(lastPost()).toContain("Only the member who started this job");

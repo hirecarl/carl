@@ -94,7 +94,6 @@ export class ScheduleJobs {
       status,
       job,
       notes,
-      waits: this.waits(schedule),
       budget: this.budget(schedule, this.host.spent(creator, id)),
     };
   }

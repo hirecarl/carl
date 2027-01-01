@@ -430,15 +430,15 @@ A job is a goal Carl works on over several days. Ask for one in your own words: 
 
 Each check-in does the next part of the plan, posts a short report in the thread and saves the plan and notes for the next one. It is charged to you like any other request and asks for the same approvals. A job's approval request stays open for 7 days. If Carl asks you a question, reply in the job's thread; you don't need to mention him. Your next message there counts as the answer, unless it is a command.
 
-| Command                         | What it does                                                      |
-| ------------------------------- | ----------------------------------------------------------------- |
-| `jobs`                          | Lists the jobs you can see                                        |
-| `job <id>`                      | Shows the plan, notes, cost and any open question                 |
-| `job pause\|resume\|end <id>`   | Controls a job. For its owner and workspace admins                |
-| `job <id> cap $20`              | Changes the spending cap. The owner only, like the commands below |
-| `job <id> until <date>`         | Changes the end date                                              |
-| `job <id> goal: <new goal>`     | Changes the goal                                                  |
-| `job <id> rhythm: <new rhythm>` | Changes how often Carl checks in, at most once an hour            |
+| Command                         | What it does                                                                              |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `jobs`                          | Lists the jobs you can see                                                                |
+| `job <id>`                      | Shows the plan, notes, cost and any open question, in the job's channel or its owner's DM |
+| `job pause\|resume\|end <id>`   | Controls a job. For its owner and workspace admins                                        |
+| `job <id> cap $20`              | Changes the spending cap. The owner only, like the commands below                         |
+| `job <id> until <date>`         | Changes the end date                                                                      |
+| `job <id> goal: <new goal>`     | Changes the goal                                                                          |
+| `job <id> rhythm: <new rhythm>` | Changes how often Carl checks in, at most once an hour                                    |
 
 A job ends when its goal is met or its end date passes. Carl pauses it when it reaches its cap or after 5 check-ins without progress. He always says why. If your workspace uses its own AI key, Carl can't count model costs toward the cap, and the draft says so. You can have 3 open jobs, and a workspace 10. See [ADR 0056](../../docs/adr/0056-helpers-and-jobs.md).
 

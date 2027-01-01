@@ -152,9 +152,11 @@ async function listJobs(message: InboundMessage, deps: ScheduleCommands) {
 async function viewJob(message: InboundMessage, deps: ScheduleCommands, id: string) {
   const job = (await visibleJobs(message, deps)).find((visible) => visible.id === id);
   if (!job) return;
-  const { workspaceId, userId } = message;
-  // An admin sees that a job in someone's DM exists, not what it found.
-  if (job.channelId.startsWith("D") && job.creator !== userId) return jobLine(job);
+  const { workspaceId, channelId, userId } = message;
+  // What a job found stays in its own conversation, or goes to its owner's DM.
+  const ownDm = job.creator === userId && channelId.startsWith("D");
+  if (job.channelId !== channelId && !ownDm)
+    return `${jobLine(job)}\nThe plan and notes show only in the job's own channel, or to its owner in a direct message with Carl.`;
   const store = await deps.store();
   const view = await store.jobStatus({ workspaceId, scheduleId: id });
   if (!view) return;

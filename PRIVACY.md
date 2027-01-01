@@ -14,7 +14,7 @@ Carl keeps a 30-day list of when and where each member asked him for something, 
 
 Carl checks Slack replies and reactions on scheduled posts and keeps only the IDs and timestamps needed for those checks.
 
-For a job, Carl stores the goal, the plan, short notes, and any question and answer, so the next check-in can go on. Members who can see the job can read them, except that only its owner can read a job from a direct message. Carl deletes them on uninstall.
+For a job, Carl stores the goal, the plan, short notes, and any question and answer, so the next check-in can go on. They show only in the conversation the job runs in, or to its owner in a direct message with Carl. Carl deletes them on uninstall.
 
 Carl stores the skills that members save, and sends a skill's text to the configured model provider when a task uses it. A personal skill is visible only to the member who saved it, and workspace admins can't read it in Carl. Carl deletes proposals nobody approves after 30 days, and all skills and proposals on uninstall.
 
