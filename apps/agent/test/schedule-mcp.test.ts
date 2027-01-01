@@ -221,6 +221,7 @@ async function fixture(name: string, visibility: "workspace" | "private" = "work
     team,
     org,
     workspace,
+    send,
     list: () =>
       workspace.listWorkspaceSchedules({
         workspaceId: team,
@@ -1356,4 +1357,116 @@ it("DMs followers only after the final answer and keeps resumed charges with the
     .filter((entry) => "taskId" in entry && entry.taskId === task);
   expect(charges).toContainEqual(expect.objectContaining({ kind: "reserve", memberId: creator }));
   expect(charges).not.toContainEqual(expect.objectContaining({ memberId: recipient }));
+});
+
+/** A job whose first check-in asked to approve a write, in the thread it was confirmed in. */
+async function waitingJob(name: string) {
+  const f = await fixture(name);
+  const call = mockConnection();
+  const thread = confirmThread(f);
+  const owner = { workspaceId: f.team, orgId: f.org, memberId: creator };
+  const day = 24 * 60 * 60_000;
+  const refusal = await f.workspace.saveScheduleDraft(
+    { ...owner, channelId: channel, threadTs: parent },
+    {
+      prompt: "Triage the Linear backlog",
+      rule: { kind: "interval", minutes: 240 },
+      tz: "UTC",
+      threadTs: parent,
+      connectionIds: [connectionId],
+      endAt: Date.now() + 30 * day,
+      job: { doneWhen: "It is empty", cap: 5_000_000, plan: [{ step: "Sort", status: "todo" }] },
+    },
+  );
+  expect(refusal).toBeUndefined();
+  expect(await f.post("confirm")).toContain("Started job");
+  const [saved] = await f.list();
+  const [first] = f.send.mock.calls;
+  const job = scheduleJob.parse(first?.[0]);
+  if (!saved) throw new Error("No job was saved");
+  const write = { name: `${connectionId}/${writeTool}`, arguments: {} };
+  const progress = { plan: [{ step: "Sort", status: "done" }] };
+  const steps = [
+    step("write", "call_tool", write),
+    step("save", "update_job", progress),
+    answerParts("Sorted."),
+  ];
+  const model = new FakeLanguageModel({
+    doStream: ({ prompt }) => {
+      const chunks = steps[prompt.filter(({ role }) => role === "tool").length] ?? [];
+      return Promise.resolve({ stream: simulateReadableStream<StreamPart>({ chunks }) });
+    },
+  });
+  await wireModel(thread, model);
+  await deliver(job);
+  const stub = await getAgentByName(env.THREAD_AGENT, thread);
+  const approval = await runInDurableObject(stub, (_agent, state) =>
+    state.storage.sql
+      .exec<{ id: string; expires_at: number }>(
+        "SELECT id, expires_at FROM approvals WHERE status = 'pending'",
+      )
+      .one(),
+  );
+  const view = async () => {
+    const found = await f.workspace.jobStatus({ workspaceId: f.team, scheduleId: saved.id });
+    if (!found) throw new Error("The job is missing");
+    return found;
+  };
+  /** Fires the armed timer and tells whether it queued a check-in. */
+  const fire = async () => {
+    const next = (await f.list()).find(({ id }) => id === saved.id)?.nextFireAt;
+    if (next == null) throw new Error("The job is not armed");
+    f.send.mockClear();
+    await f.workspace.fireJob({ scheduleId: saved.id, occurrence: next });
+    return f.send.mock.calls.length > 0;
+  };
+  const approve = () =>
+    stub.decideApproval({
+      kind: "approval",
+      approvalId: approval.id,
+      workspaceId: f.team,
+      thread,
+      memberId: creator,
+      decision: "approve",
+      cardChannel: dm,
+      cardTs: anchor,
+    });
+  return { f, call, id: saved.id, approval, view, fire, approve, day, stub };
+}
+
+it("keeps a job's check-in waiting for days and finishes it once the owner approves", async () => {
+  const { call, approval, view, fire, approve, day } = await waitingJob("job-approval");
+  // The request stays open for a week, and no timer starts a check-in meanwhile.
+  expect(approval.expires_at).toBeGreaterThan(Date.now() + 6.9 * day);
+  for (let count = 0; count < 8; count++) expect(await fire()).toBe(false);
+  expect(call).not.toHaveBeenCalled();
+  expect((await view()).status).toBe("active");
+
+  await approve();
+  expect(call).toHaveBeenCalledExactlyOnceWith(writeTool);
+  expect(await view()).toMatchObject({
+    status: "active",
+    job: { waiting: null, idle: 0, plan: [{ step: "Sort", status: "done" }] },
+  });
+  await approve();
+  expect(call).toHaveBeenCalledOnce();
+  expect(await fire()).toBe(true);
+});
+
+it("runs nothing that was approved after the job ended", async () => {
+  const { f, call, id, approve } = await waitingJob("job-approval-ended");
+  expect(await f.post(`job end ${id}`)).toContain("Ended job");
+  await approve();
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("checks in again after an approval request expired", async () => {
+  const { call, approval, view, fire, stub } = await waitingJob("job-approval-expired");
+  await runInDurableObject(stub, (_agent, state) => {
+    state.storage.sql.exec("UPDATE approvals SET expires_at = 1 WHERE id = ?", approval.id);
+  });
+  await stub.expireApproval({ id: approval.id });
+  expect((await view()).job.waiting).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+  expect(await fire()).toBe(true);
 });
