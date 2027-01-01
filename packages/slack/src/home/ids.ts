@@ -17,6 +17,12 @@ export const HOME_ACTIONS = Object.freeze({
   openOwnOAuthApp: "home:connections:oauth-app",
 });
 
+/** A member's own buttons, so they don't go through the admins-only `home:` route. */
+export const SCHEDULE_ACTIONS = Object.freeze({
+  pause: "myschedules:pause",
+  resume: "myschedules:resume",
+});
+
 export const HOME_MODALS = Object.freeze({
   key: "home:key:submit",
   limit: "home:limit:submit",

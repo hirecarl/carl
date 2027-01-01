@@ -194,6 +194,7 @@ import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory
 import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
+import { homeSchedules } from "./home-schedules.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
 import { WorkspaceWipe } from "./workspace-wipe.js";
@@ -2063,7 +2064,11 @@ export class WorkspaceAgent extends Agent<Env> {
       memberId: member,
       includeWorkspace: isAdmin,
     });
-    const state = await home.state(member, isAdmin, spend);
+    const org = await this.settingsFor(workspace).currentOrg();
+    const state = {
+      ...(await home.state(member, isAdmin, spend)),
+      schedules: homeSchedules(this.schedulesFor(workspace), workspace, org, member),
+    };
     const autoTopUp = isAdmin ? await this.autoTopUp?.home(Date.now()) : undefined;
     const withTopUp = autoTopUp ? { ...state, autoTopUp } : state;
     // Receipts are hosted only, and each member sees their own.

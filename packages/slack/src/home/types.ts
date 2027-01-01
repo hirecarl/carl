@@ -130,6 +130,22 @@ export interface WhoMayUseHome {
   readonly editable: boolean;
 }
 
+export interface ScheduleHome {
+  readonly id: string;
+  readonly prompt: string;
+  /** In words, like "Every weekday at 09:00". */
+  readonly schedule: string;
+  readonly status: "active" | "paused" | "done";
+  /** The next run in the schedule's time zone. */
+  readonly next: string | undefined;
+  readonly last: "done" | "waiting" | "failed" | "limited" | undefined;
+}
+
+export interface SchedulesHome {
+  readonly items: readonly ScheduleHome[];
+  readonly total: number;
+}
+
 /** Everything App Home shows one member. Admin-only data is absent for members. */
 export interface HomeState {
   readonly isAdmin: boolean;
@@ -143,6 +159,8 @@ export interface HomeState {
   /** Admins only. */
   readonly whoMayUse?: WhoMayUseHome | undefined;
   readonly connections: ConnectionsHome;
+  /** This member's own scheduled tasks. */
+  readonly schedules?: SchedulesHome | undefined;
   readonly spend: SpendHome;
   readonly memory: MemoryHome;
   readonly autoTopUp?: AutoTopUpHome;

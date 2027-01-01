@@ -572,3 +572,67 @@ it("lets an admin choose who may use Carl and shows others a Home without settin
   await expect(stub.chosenMembers(team)).resolves.toBeNull();
   await expect(stub.mayUseCarl(team, member)).resolves.toBe(true);
 });
+
+async function savedSchedule(team: WorkspaceId, creator: typeof member, prompt: string) {
+  const result = await (
+    await workspace(team)
+  ).createSchedule({
+    workspaceId: team,
+    memberId: creator,
+    channelId: "C0REPORTS",
+    tz: "Europe/London",
+    rule: { kind: "weekly", days: [1], time: "09:00" },
+    prompt,
+    connectionIds: [],
+    model: null,
+  });
+  if (result.kind !== "saved") throw new Error(`Schedule setup failed: ${result.kind}`);
+  return result.schedule.id;
+}
+
+const press = (team: WorkspaceId, user: string, actionId: string, value: string) =>
+  interact(action(team, user, { action_id: actionId, value }));
+
+async function statusOf(team: WorkspaceId, viewer: typeof member, id: string) {
+  const list = await (
+    await workspace(team)
+  ).listWorkspaceSchedules({ workspaceId: team, memberId: viewer, isAdmin: true });
+  return list.find((schedule) => schedule.id === id)?.status;
+}
+
+it("shows a member only their own schedules and lets only them pause and resume", async () => {
+  const team = newTeam();
+  const own = await savedSchedule(team, member, "Member digest");
+  await savedSchedule(team, alice, "Alice private digest");
+
+  await press(team, member, "myschedules:pause", own);
+  expect(await statusOf(team, member, own)).toBe("paused");
+  expect(publishedView().view).toContain("Member digest");
+  expect(publishedView().view).toContain("Paused · ");
+  expect(publishedView().view).not.toContain("Alice private digest");
+
+  await press(team, member, "myschedules:resume", own);
+  expect(await statusOf(team, member, own)).toBe("active");
+
+  // Neither another member nor a Slack admin changes it from App Home.
+  for (const other of [alice, admin]) {
+    requests.length = 0;
+    await press(team, other, "myschedules:pause", own);
+    expect(await statusOf(team, member, own)).toBe("active");
+    expect(requests.find(({ method }) => method === "views.open")?.body.get("view")).toContain(
+      "Only the creator",
+    );
+  }
+  expect(publishedView().view).not.toContain("Member digest");
+});
+
+it("refuses the schedule buttons from a member who can't use Carl", async () => {
+  const team = newTeam();
+  const own = await savedSchedule(team, member, "Member digest");
+  await (
+    await workspace(team)
+  ).setChosenMembers({ workspaceId: team, setBy: admin, members: [alice] });
+  await press(team, member, "myschedules:pause", own);
+  expect(await statusOf(team, member, own)).toBe("active");
+  expect(publishedView().view).not.toContain("Member digest");
+});

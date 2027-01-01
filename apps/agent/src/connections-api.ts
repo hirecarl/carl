@@ -70,7 +70,7 @@ const notInstalled: WebConnections = { role: "ineligible", connections: [], notS
 const ineligible = { role: "ineligible" } as const;
 const askAdmin = "Ask a Slack workspace admin to change this setting.";
 const membersOnly = "Sign in with a full member account for this Slack workspace.";
-const scheduleResult = {
+export const scheduleResult = {
   missing: "Schedule not found.",
   forbidden: "Only the creator or a Slack workspace admin can change this schedule.",
   paused: "Schedule paused. Resume it before running it.",
