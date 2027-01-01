@@ -59,8 +59,8 @@ const toolRow = z.object({
 
 export type McpToolRow = z.output<typeof toolRow>;
 export type ToolAccess = "allow" | "deny" | "always";
-const accessRow = z.object({
-  tool_name: z.string(),
+const toolNameRow = z.object({ tool_name: z.string() });
+const accessRow = toolNameRow.extend({
   access: z.enum(["allow", "deny"]).nullable().catch(null),
   decided_at: z.number(),
 });
@@ -103,7 +103,7 @@ const connectionsTable = `CREATE TABLE IF NOT EXISTS mcp_connections (
   oauth_requested_by TEXT, api TEXT, read_only INTEGER
 )`;
 /** Tables whose rows reference a connection. */
-const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy"] as const;
+const dependents = ["mcp_credentials", "mcp_tools", "mcp_tool_policy", "mcp_tool_resets"] as const;
 const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 const encoder = new TextEncoder();
 
@@ -168,6 +168,10 @@ export class McpStore {
       .parse(sql.exec("PRAGMA table_info(mcp_tool_policy)").toArray());
     if (!policyColumns.some(({ name }) => name === "access"))
       sql.exec("ALTER TABLE mcp_tool_policy ADD COLUMN access TEXT NOT NULL DEFAULT 'allow'");
+    sql.exec(`CREATE TABLE IF NOT EXISTS mcp_tool_resets (
+      connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+      tool_name TEXT NOT NULL, PRIMARY KEY (connection_id, tool_name)
+    )`);
     this.migrateNames();
     // FTS5 is supported in Durable Object SQLite. `search` weights name words highest.
     sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS mcp_tool_search USING fts5(
@@ -538,34 +542,76 @@ export class McpStore {
     );
   }
 
-  /** Drops every Auto and Always allow override, keeps Off, and returns the tools it reset. */
+  /** Drops and remembers Auto and Always allow overrides, and returns this attempt's resets. */
   clearGrants(id: string) {
-    const reset = [...this.toolAccess(id)].flatMap(([tool, access]) =>
-      access === "deny" ? [] : [tool],
+    return this.storage.transactionSync(() => {
+      const reset = toolNameRow.array().parse(
+        this.sql
+          .exec(
+            `DELETE FROM mcp_tool_policy WHERE connection_id = ?
+          AND (access = 'allow' OR (access = 'deny' AND decided_at < 0)) RETURNING tool_name`,
+            id,
+          )
+          .toArray(),
+      );
+      for (const { tool_name } of reset)
+        this.sql.exec(
+          "INSERT INTO mcp_tool_resets (connection_id, tool_name) VALUES (?, ?) ON CONFLICT DO NOTHING",
+          id,
+          tool_name,
+        );
+      return reset.map(({ tool_name }) => tool_name);
+    });
+  }
+
+  pendingToolResets(id: string) {
+    return toolNameRow
+      .array()
+      .parse(
+        this.sql
+          .exec("SELECT tool_name FROM mcp_tool_resets WHERE connection_id = ?", id)
+          .toArray(),
+      )
+      .map(({ tool_name }) => tool_name);
+  }
+
+  clearToolResets(id: string) {
+    this.sql.exec("DELETE FROM mcp_tool_resets WHERE connection_id = ?", id);
+  }
+
+  private forgetToolReset(id: string, tool: string) {
+    this.sql.exec(
+      "DELETE FROM mcp_tool_resets WHERE connection_id = ? AND tool_name = ?",
+      id,
+      tool,
     );
-    for (const tool of reset) this.clearToolAccess(id, tool);
-    return reset;
   }
 
   clearToolAccess(id: string, tool: string) {
-    this.sql.exec(
-      "DELETE FROM mcp_tool_policy WHERE connection_id = ? AND tool_name = ?",
-      id,
-      tool,
-    );
+    this.storage.transactionSync(() => {
+      this.sql.exec(
+        "DELETE FROM mcp_tool_policy WHERE connection_id = ? AND tool_name = ?",
+        id,
+        tool,
+      );
+      this.forgetToolReset(id, tool);
+    });
   }
 
   setToolAccess(id: string, tool: string, member: string, access: ToolAccess) {
-    this.sql.exec(
-      `INSERT INTO mcp_tool_policy (connection_id, tool_name, decided_by, decided_at, access)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT (connection_id, tool_name) DO UPDATE SET
-      decided_by = excluded.decided_by, decided_at = excluded.decided_at, access = excluded.access`,
-      id,
-      tool,
-      member,
-      // Older code reads the grant as Off. Its next allow or deny replaces the marker.
-      access === "always" ? -Date.now() : Date.now(),
-      access === "always" ? "deny" : access,
-    );
+    this.storage.transactionSync(() => {
+      this.sql.exec(
+        `INSERT INTO mcp_tool_policy (connection_id, tool_name, decided_by, decided_at, access)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (connection_id, tool_name) DO UPDATE SET
+        decided_by = excluded.decided_by, decided_at = excluded.decided_at, access = excluded.access`,
+        id,
+        tool,
+        member,
+        // Older code reads the grant as Off. Its next allow or deny replaces the marker.
+        access === "always" ? -Date.now() : Date.now(),
+        access === "always" ? "deny" : access,
+      );
+      this.forgetToolReset(id, tool);
+    });
   }
 }

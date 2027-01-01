@@ -663,6 +663,34 @@ it("reconnects with a new credential, keeps the operations and clears grants", a
   });
 });
 
+it("retries the reset notice when posting the API connection message fails", async () => {
+  const { run, id, call } = await connect("T_REST_NOTICE_RETRY", {
+    openapi_file: upload(document),
+  });
+  await run({ kind: "allow", id, tool: "createCustomer" });
+  respond = () => new HttpResponse(null, { status: 401 });
+  await expect(call("listCustomers")).resolves.toMatchObject({ code: "needs_auth" });
+  const link = z.url().parse((await run({ kind: "reconnect", id })).url);
+  let refused = 0;
+  network.use(
+    http.post(
+      "https://slack.com/api/chat.postMessage",
+      () => {
+        refused++;
+        return HttpResponse.json({ ok: false, error: "channel_not_found" });
+      },
+      { once: true },
+    ),
+  );
+  expect((await submit(link)).status).toBe(200);
+  expect(refused).toBe(1);
+
+  await expect(call("listCustomers")).resolves.toMatchObject({ code: "needs_auth" });
+  const retry = z.url().parse((await run({ kind: "reconnect", id })).url);
+  expect((await submit(retry)).status).toBe(200);
+  expect(messages.at(-1)?.text).toContain("ask again: `createCustomer`");
+});
+
 it("keeps a private API to its owner", async () => {
   const { call, stub, id } = await connect("T_REST_PRIVATE", {}, { private: true });
   await expect(call("get_request", { path: "/a" })).resolves.toMatchObject({ code: "not_found" });

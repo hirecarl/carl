@@ -872,6 +872,8 @@ function mockOAuthMcp(
         return HttpResponse.json({ access_token: `${oauthToken}-renewed`, token_type: "Bearer" });
       }
       pkce.exchanges++;
+      if (data.get("code") === "fixture-invalid-code")
+        return HttpResponse.json({ error: "invalid_grant" }, { status: 400 });
       expect(data.get("code")).toBe("fixture-authorization-code");
       const verifier = z
         .string()
@@ -2395,7 +2397,7 @@ it("keeps workspace-wide and custom connections for admins only", async () => {
   expect(listed.text).toContain("`gmail`");
 });
 
-it("moves connections to per-owner names and keeps their tools and credentials", async () => {
+it.each([false, true])("migrates per-owner names (pending reset: %s)", async (hasPendingReset) => {
   const stub = await getAgentByName(env.WORKSPACE_AGENT, "T_MCP_MIGRATE");
   const legacy = connectionId.parse("c_aaaaaaaa");
   const added = connectionId.parse("c_bbbbbbbb");
@@ -2429,6 +2431,15 @@ it("moves connections to per-owner names and keeps their tools and credentials",
       "INSERT INTO mcp_credentials (connection_id, kind, sealed, updated_at) VALUES (?, 'bearer', 'sealed', 1)",
       legacy,
     );
+    if (hasPendingReset) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS mcp_tool_resets (
+        connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL, PRIMARY KEY (connection_id, tool_name)
+      )`);
+      sql.exec("INSERT INTO mcp_tool_resets VALUES (?, 'search_threads')", legacy);
+    } else {
+      sql.exec("DROP TABLE IF EXISTS mcp_tool_resets");
+    }
     const store = new McpStore(state.storage);
     const row = store.get(legacy);
     if (!row) throw new Error("Expected the legacy connection");
@@ -2443,6 +2454,9 @@ it("moves connections to per-owner names and keeps their tools and credentials",
       connections: store.list().map(({ id, owner_member_id }) => [id, owner_member_id]),
       tools: store.tools(legacy).map(({ name }) => name),
       bearer: store.credential(legacy, "bearer"),
+      resets: sql
+        .exec("SELECT tool_name FROM mcp_tool_resets WHERE connection_id = ?", legacy)
+        .toArray(),
     };
   });
   expect(after).toEqual({
@@ -2452,6 +2466,7 @@ it("moves connections to per-owner names and keeps their tools and credentials",
     ],
     tools: ["search_threads"],
     bearer: "sealed",
+    resets: hasPendingReset ? [{ tool_name: "search_threads" }] : [],
   });
 });
 
@@ -2488,12 +2503,14 @@ function setPermissions(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
   });
 }
 
-function reconnects(stub: DurableObjectStub<WorkspaceAgent>) {
+function reconnects(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
   return runInDurableObject(stub, (_agent, { storage }) =>
     new WorkspaceAudit(storage, { warn: vi.fn() })
       .list(undefined, "settings")
       .flatMap(({ actor, detail }) =>
-        detail.kind === "connection" && detail.action === "reconnected"
+        detail.kind === "connection" &&
+        detail.action === "reconnected" &&
+        detail.connection.id === id
           ? [{ actor, reset: detail.reset }]
           : [],
       ),
@@ -2503,6 +2520,12 @@ function reconnects(stub: DurableObjectStub<WorkspaceAgent>) {
 function permissions(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
   return runInDurableObject(stub, (_agent, { storage }) =>
     Object.fromEntries(new McpStore(storage).toolAccess(id)),
+  );
+}
+
+function pendingResets(stub: DurableObjectStub<WorkspaceAgent>, id: string) {
+  return runInDurableObject(stub, (_agent, { storage }) =>
+    new McpStore(storage).pendingToolResets(id).sort(),
   );
 }
 
@@ -2521,7 +2544,7 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
   const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
   await setPermissions(first, id);
 
-  expect(await reconnects(first)).toEqual([]);
+  expect(await reconnects(first, id)).toEqual([]);
 
   const same = await reconnectLink(team, id, false);
   expect((await browser(same.url)).status).toBe(200);
@@ -2532,7 +2555,7 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
     drop_table: "deny",
   });
   expect(messages.some(({ text }) => text.includes("ask again"))).toBe(false);
-  expect(await reconnects(same.stub)).toEqual([]);
+  expect(await reconnects(same.stub, id)).toEqual([]);
 
   const other = await reconnectLink(team, id, true);
   const approved = approve(await browser(other.url), pkce);
@@ -2540,7 +2563,7 @@ it("resets granted tools after a new sign-in, and keeps them when the saved one 
   expect(pkce.exchanges).toBe(2);
   expect(await permissions(other.stub, id)).toEqual({ drop_table: "deny" });
   expect(messages.at(-1)?.text).toContain("these tools ask again: `add_note`, `add_row`");
-  expect(await reconnects(other.stub)).toEqual([
+  expect(await reconnects(other.stub, id)).toEqual([
     { actor: admin.memberId, reset: { tools: ["add_note", "add_row"], count: 2 } },
   ]);
   await other.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
@@ -2566,8 +2589,63 @@ it("keeps granted tools when the member cancels the new sign-in", async () => {
   refused.searchParams.set("error", "access_denied");
   expect((await browser(refused.href)).status).toBe(400);
   expect(await permissions(again.stub, id)).toMatchObject({ add_row: "allow" });
+  expect(await pendingResets(again.stub, id)).toEqual([]);
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 }, 25_000);
+
+it("names resets after a failed OAuth exchange and skips tools the admin decided on", async () => {
+  const target = "https://oauth-retry.example.test/mcp";
+  const team = "T_MCP_OAUTH";
+  const pkce = mockOAuthMcp(target, [
+    ...permissionTools,
+    { name: "archive_row", inputSchema: { type: "object" } },
+  ]);
+  const first = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const start = await first.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "connect", target, private: false },
+  });
+  const callback = approve(await browser(connectUrl(start.text)), pkce);
+  expect((await browser(callback.href)).status).toBe(200);
+  const id = connectionId.parse(callback.searchParams.get("state")?.split(".")[1]);
+  await setPermissions(first, id);
+  await first.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "allow", id, tool: "archive_row" },
+  });
+
+  const again = await reconnectLink(team, id, true);
+  const refused = approve(await browser(again.url), pkce);
+  refused.searchParams.set("code", "fixture-invalid-code");
+  const failure = await browser(refused.href);
+  expect(failure.status).toBe(400);
+  expect(await failure.text()).toContain("Reference: authorization:invalid_grant");
+  expect(await permissions(again.stub, id)).toEqual({ drop_table: "deny" });
+  await again.stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "allow", id, tool: "add_row" },
+  });
+  await again.stub.mcpCommand({
+    actor: admin,
+    ...anchor,
+    action: { kind: "ask", id, tool: "add_note" },
+  });
+  expect(await pendingResets(again.stub, id)).toEqual(["archive_row"]);
+
+  const retry = await reconnectLink(team, id, true);
+  const approved = approve(await browser(retry.url), pkce);
+  expect((await browser(approved.href)).status).toBe(200);
+  expect(messages.at(-1)?.text.split("ask again: ").at(1)).toBe("`add_row`, `archive_row`");
+  expect(await permissions(retry.stub, id)).toEqual({ drop_table: "deny" });
+  expect(await reconnects(retry.stub, id)).toEqual([
+    { actor: admin.memberId, reset: { tools: ["add_row"], count: 1 } },
+    { actor: admin.memberId, reset: { tools: ["add_note", "add_row", "archive_row"], count: 3 } },
+  ]);
+  await retry.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+}, 60_000);
 
 it("accepts a link without a requesting member and leaves it out of the audit", async () => {
   fakeTavily();
@@ -2583,7 +2661,7 @@ it("accepts a link without a requesting member and leaves it out of the audit", 
   delete old.requestedBy;
   const token = await cipher.sign(old);
   expect((await submit(new URL(token, again.url).href)).status).toBe(200);
-  expect(await reconnects(again.stub)).toEqual([]);
+  expect(await reconnects(again.stub, id)).toEqual([]);
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
@@ -2596,7 +2674,8 @@ it("resets granted tools when a new API key is entered", async () => {
   expect((await submit(again.url)).status).toBe(200);
   expect(await permissions(again.stub, id)).toEqual({ drop_table: "deny" });
   // The fixture server doesn't offer the granted tools, so none of them is named.
-  expect(await reconnects(again.stub)).toEqual([{ actor: admin.memberId }]);
+  expect(messages.some(({ text }) => text.includes("ask again"))).toBe(false);
+  expect(await reconnects(again.stub, id)).toEqual([{ actor: admin.memberId }]);
   await again.stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
 });
 
@@ -2608,4 +2687,60 @@ it("parses the command that sets what other members may do", () => {
     level: "read",
   });
   expect(parse("connection c_abcdefgh members admin")).toBeUndefined();
+});
+
+it("names tools reset by earlier API key attempts once and drops pending resets on disconnect", async () => {
+  const team = "T_MCP_KEY_RETRY";
+  const extra = Array.from({ length: 21 }, (_, i) => `extra_${String(i).padStart(2, "0")}`);
+  mockMcp(
+    tavilyUrl,
+    ({ headers }) => {
+      if (headers.get("authorization") !== `Bearer ${accessToken}`)
+        return HttpResponse.json({ message: "Unauthorized" }, { status: 401 });
+    },
+    [
+      ...permissionTools,
+      ...extra.map<FixtureTool>((name) => ({ name, inputSchema: { type: "object" } })),
+      ...tools,
+    ],
+  );
+  const wrongKey = (url: string) =>
+    browser(url, {
+      method: "POST",
+      headers: { origin: "null", "sec-fetch-site": "same-origin" },
+      body: new URLSearchParams({ token: tokenOf(url), key: "wrong-key" }),
+    });
+  const { stub, url, id } = await startTavily(team);
+  expect((await submit(url)).status).toBe(200);
+  await setPermissions(stub, id);
+  const failed = await reconnectLink(team, id, false);
+  expect((await wrongKey(failed.url)).status).toBe(400);
+  expect(await permissions(stub, id)).toEqual({ drop_table: "deny" });
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    for (const tool of [...extra, "tavily_search"])
+      store.setToolAccess(id, tool, admin.memberId, "allow");
+  });
+
+  const retry = await reconnectLink(team, id, false);
+  expect((await submit(retry.url)).status).toBe(200);
+  const advertised = messages.flatMap(
+    ({ text }) => text.split("ask again: ").at(1)?.split(", ") ?? [],
+  );
+  const named = ["add_note", "add_row", ...extra.slice(0, 18)].map((name) => `\`${name}\``);
+  expect(advertised).toEqual([...named, "…"]);
+  expect(await reconnects(stub, id)).toEqual([
+    { actor: admin.memberId, reset: { tools: extra.slice(0, 20), count: 21 } },
+    { actor: admin.memberId, reset: { tools: ["add_note", "add_row"], count: 2 } },
+  ]);
+
+  messages.length = 0;
+  expect((await submit((await reconnectLink(team, id, false)).url)).status).toBe(200);
+  expect(messages.some(({ text }) => text.includes("ask again"))).toBe(false);
+
+  await setPermissions(stub, id);
+  expect((await wrongKey((await reconnectLink(team, id, false)).url)).status).toBe(400);
+  expect(await pendingResets(stub, id)).toEqual(["add_note", "add_row"]);
+  await stub.mcpCommand({ actor: admin, ...anchor, action: { kind: "disconnect", id } });
+  expect(await pendingResets(stub, id)).toEqual([]);
 });

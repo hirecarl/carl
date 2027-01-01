@@ -19,7 +19,7 @@ Each approval card saves a grant at most once. If the queue delivers the click a
 
 ## Consequences
 
-Signing in again to the same account also resets the overrides, so an admin has to allow those tools again. A scheduled task that relied on them asks until then. Carl resets the overrides before it tests the new sign-in or key. If that attempt fails, for example on a mistyped key, the overrides are already gone and the message after a later success doesn't name them.
+Signing in again to the same account also resets the overrides, so an admin has to allow those tools again. A scheduled task that relied on them asks until then. Carl resets the overrides before it tests the new sign-in or key. If an attempt fails, Carl keeps the tool names for the next connection confirmation and clears them after posting it. The message names tools that still exist and still ask for approval. Carl leaves out any tool whose access an admin has set since its reset.
 
 The signed sign-in link carries the ID of the member who requested it, and Carl keeps it with the OAuth state for the callback. New credentials on a connection that has signed in before add a `reconnected` entry to the [audit trail](0040-workspace-audit-trail.md) with the names of up to 20 tools that ask again, even if the sign-in then fails after the reset. The entry names who requested the link, not who used it, because a link can be forwarded. Carl counts a connection as signed in before when it has cached tools, so one whose server listed none isn't logged. First sign-ins and links issued before this change add no entry.
 
