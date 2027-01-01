@@ -559,6 +559,7 @@ hostedIt(
 
 hostedIt("makes a page public only when the member approves it in Slack", async () => {
   const w = await workspace("pages");
+  await w.stub.operatePage(w.caller(ada), { kind: "public", enabled: true });
   await start(await w.token(ben));
   steps = [
     calls("publish_page", { title: "Late invoices", html: "<h1>Two are late</h1>" }),

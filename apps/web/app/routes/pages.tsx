@@ -101,7 +101,7 @@ export default function PagesPage({
             <Panel
               id="public"
               title="Public links"
-              help="A member has to approve each public page in Slack. Turning this off ends public access to every page at once."
+              help="Off until you turn it on. A member still has to approve each public page in Slack. Turning it off ends public access to every page at once."
             >
               <div className="panel-body">
                 <SettingsForm team={team} kind="public">

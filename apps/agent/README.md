@@ -99,7 +99,7 @@ Ask Carl for a page, for example `@Carl publish this summary as a page with a ch
 
 **Who can open a page.** Full members of your workspace can. On hosted Carl they sign in with Slack. On self-hosted Carl they send `page open <id>` and get a link that works for 15 minutes. Anyone who has that link can use it until then. A page made from a direct message, a private channel or a private connection opens only for its owner until they approve sharing it.
 
-**Public links.** Ask Carl to make a page public. He asks the person who requested it to approve that version, and visitors keep seeing that version until a newer one is approved. Admins can turn public links off, which closes every public page.
+**Public links.** These are off until an admin turns them on with `pages public on`. Then ask Carl to make a page public. He asks the person who requested it to approve that version, and visitors keep seeing that version until a newer one is approved. Turning public links off closes every public page.
 
 | Command                    | What it does                                                                |
 | -------------------------- | --------------------------------------------------------------------------- |

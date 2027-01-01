@@ -114,7 +114,8 @@ async function workspace(name: string) {
     const link = await agent.pageTicket(caller(member), id, "slack");
     return link === undefined ? undefined : (await get(link)).text();
   };
-  return { team, agent, caller, actor, publish, approve, openAs };
+  const allowPublic = () => agent.operatePage(caller(ada), { kind: "public", enabled: true });
+  return { team, agent, caller, actor, publish, approve, openAs, allowPublic };
 }
 
 function get(url: string, init?: RequestInit) {
@@ -226,6 +227,7 @@ it("keeps workspaces apart", async () => {
 
 it("opens a page to anyone only after approval of exactly that version", async () => {
   const w = await workspace("PUBLIC");
+  await w.allowPublic();
   const page = await w.publish();
   const { args, run } = await w.approve("share_public", page.id);
   expect(Object.keys(args)[0]).toBe("warning");
@@ -264,8 +266,21 @@ it("opens a page to anyone only after approval of exactly that version", async (
   await expectClosed(page.link);
 });
 
+it("keeps public links off until an admin turns them on", async () => {
+  const w = await workspace("DEFAULT");
+  const page = await w.publish();
+  await expect(w.approve("share_public", page.id)).rejects.toThrow("Public page links are off");
+  const on = { kind: "public" as const, enabled: true };
+  await expect(w.agent.operatePage(w.caller(ben), on)).resolves.toBe("forbidden");
+  await expect(w.agent.operatePage(w.caller(ada), on)).resolves.toBe("saved");
+  await expectClosed(page.link);
+  await (await w.approve("share_public", page.id)).run();
+  expect((await get(page.link)).status).toBe(200);
+});
+
 it("lets admins turn public links off for the whole workspace", async () => {
   const w = await workspace("OFF");
+  await w.allowPublic();
   const page = await w.publish();
   const { run } = await w.approve("share_public", page.id);
   await run();
@@ -276,7 +291,7 @@ it("lets admins turn public links off for the whole workspace", async () => {
   await expectClosed(page.link);
   // Neither an approval given before nor a new request works, and turning it on shares nothing.
   await expect(run()).resolves.toMatchObject({ kind: "refused" });
-  await expect(w.approve("share_public", page.id)).rejects.toThrow("turned public page links off");
+  await expect(w.approve("share_public", page.id)).rejects.toThrow("Public page links are off");
   await w.agent.operatePage(w.caller(ada), { ...off, enabled: true });
   await expectClosed(page.link);
   await runInDurableObject(w.agent, (_agent, { storage }) => {
@@ -387,6 +402,7 @@ it("limits what one page, member and workspace can hold", async () => {
 
 it("deletes a page with all its versions, by approval, by an admin and by age", async () => {
   const w = await workspace("DELETE");
+  await w.allowPublic();
   const files = [{ filename: "a.png", bytes: png }];
   const make = () => w.publish({ html: `<img src="a.png">`, files });
   const rows = () =>
@@ -425,6 +441,7 @@ it("deletes a page with all its versions, by approval, by an admin and by age", 
 
 it("deletes the pages of a workspace that removed Carl", async () => {
   const w = await workspace("REMOVED");
+  await w.allowPublic();
   const page = await w.publish();
   await (await w.approve("share_public", page.id)).run();
   const org = hosted ? w.caller(ben).orgId : undefined;
@@ -489,7 +506,7 @@ it.runIf(hosted)("gives the dashboard pages, changes and links for its own membe
   const slug = page.link.split("/").at(-1) ?? "";
   await expect(api.pages(caller(ben))).resolves.toMatchObject({
     role: "member",
-    overview: { publicLinks: true, pages: [{ id: page.id, own: true }] },
+    overview: { publicLinks: false, pages: [{ id: page.id, own: true }] },
   });
   await expect(api.pages(caller(cleo))).resolves.toMatchObject({ overview: { pages: [] } });
   await expect(api.pages(caller(ada))).resolves.toMatchObject({

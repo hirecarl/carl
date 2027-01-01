@@ -13,7 +13,7 @@ Members want Carl to publish a report as a web page and update it at the same li
 
 - **Own address.** Pages are served only on the host in `CARL_PAGES_URL`, which serves nothing else. Without it, Carl has no page tools. Carl refuses a host equal to, above or below the agent's or dashboard's host. A separate registrable domain is recommended.
 - **No scripts and no network.** The response headers sandbox the page into an origin of its own, without scripts, forms or outside requests. Scripts are left out because a policy can't stop one from sending data away by navigating its own page. Charts are images or inline SVG.
-- **Who can open it.** Workspace members, unless the page came from a private conversation or connection: then only its owner, until they approve sharing it. Anyone with the link only after the requester approves that exact version in Slack. Later versions need a new approval. Admins can turn public links off, which closes every public page, and can remove any page.
+- **Who can open it.** Workspace members, unless the page came from a private conversation or connection: then only its owner, until they approve sharing it. Anyone with the link only if an admin has turned public links on, and the requester approves that exact version in Slack. Later versions need a new approval. Turning public links off closes every public page, and can remove any page.
 - **Opening a page.** On hosted Carl, the dashboard checks the Slack sign-in and its workspace, then sends the member back with a link that works for 60 seconds. Self-hosted Carl has no dashboard, so `page open <id>` sends a link that works for 15 minutes.
 - **Limits.** 256 KiB of HTML, 1.5 MiB with images, 20 pages per member, 100 per workspace, 5 versions. A page is deleted 90 days after its last update.
 - **Storage.** The workspace's own SQLite database, so the wipe and an uninstall delete pages. Links hold 160 random bits. Publishing, sharing and deleting are in the audit log, without titles or links.
@@ -30,7 +30,7 @@ Members want Carl to publish a report as a web page and update it at the same li
 
 The choices above hold until the owner decides:
 
-- Public links are on by default. Each still needs an approval.
+- Public links are off until an admin turns them on. Each then still needs an approval.
 - Admins see that a private page exists, not its title.
 - Only the member who installed hosted Carl has the dashboard list.
 - The size and count limits, and the 90 days.

@@ -88,7 +88,8 @@ interface Services {
 const missing = "You have no page with that ID. Call read_page without id to list them.";
 const elsewhere =
   "That page holds something from a private conversation or connection. Ask for it in a direct message with Carl.";
-const publicOff = "A workspace admin turned public page links off.";
+const publicOff =
+  "Public page links are off in this workspace. A workspace admin can turn them on with `pages public on`.";
 
 const random = () => Array.from({ length: 6 }, shortId).join("").slice(0, 32);
 
@@ -153,12 +154,12 @@ export class WorkspacePages {
   }
 
   private publicKey(org: OrgId | undefined) {
-    return `pages:public-off:${org ?? ""}`;
+    return `pages:public:${org ?? ""}`;
   }
 
-  /** On until an admin turns it off: each page still needs a member's approval. */
+  /** Off until an admin turns it on. Each page then still needs a member's approval. */
   private publicLinks(org: OrgId | undefined) {
-    return this.services.storage.kv.get<boolean>(this.publicKey(org)) !== true;
+    return this.services.storage.kv.get<boolean>(this.publicKey(org)) === true;
   }
 
   private link({ slug }: Pick<PageRow, "slug">) {
@@ -468,7 +469,7 @@ export class WorkspacePages {
         if (!admin) return "forbidden" as const;
         const { enabled } = operation;
         if (this.publicLinks(org) === enabled) return "saved" as const;
-        storage.kv.put(this.publicKey(org), !enabled);
+        storage.kv.put(this.publicKey(org), enabled);
         // Turning them on again must not bring old public pages back.
         if (!enabled)
           this.run("UPDATE pages SET public_version = NULL WHERE org_id IS ?", org ?? null);
