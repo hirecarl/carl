@@ -19,8 +19,13 @@ import { escapeSlack } from "@carl/slack";
 import type { JobChange } from "./job-records.js";
 import { readLimitAmount } from "./limit-amount.js";
 import type { RouteResult } from "./mcp/workspace.js";
-import { asCreatorOrAdmin, visibleTo } from "./schedule-commands.js";
-import { readProfile, scheduleConnectionLines, scheduleQuote } from "./schedule-preview.js";
+import {
+  asCreatorOrAdmin,
+  readProfile,
+  scheduleConnectionLines,
+  scheduleQuote,
+  visibleTo,
+} from "./schedule-preview.js";
 import type { ScheduleCommands } from "./schedule-preview.js";
 import type { ScheduleRecord } from "./schedule-records.js";
 import { shortSlackPrompt } from "./slack-text.js";

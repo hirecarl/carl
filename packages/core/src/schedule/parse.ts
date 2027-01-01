@@ -17,6 +17,8 @@ import {
 } from "./zoned-time.js";
 import type { ScheduleRule } from "./zoned-time.js";
 
+/** The most a schedule keeps between runs, in characters. */
+export const scheduleNotesLimit = 2_000;
 export const schedulePrompt = z.string().min(1).max(2_000);
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const reminder = /^remind\s+me\b/i;

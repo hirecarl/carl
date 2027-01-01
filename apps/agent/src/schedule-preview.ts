@@ -12,7 +12,7 @@ import { parseGitHubReference } from "@carl/github";
 import { escapeSlack } from "@carl/slack";
 import { mcpSetupRequired, scheduleClauseNames } from "./mcp/workspace.js";
 import type { RouteResult } from "./mcp/workspace.js";
-import type { ScheduleRecord } from "./schedule-records.js";
+import type { ScheduleChange, ScheduleRecord } from "./schedule-records.js";
 import { errorCode } from "./wiring/config.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 import { webhookRunsPerWindow } from "./workspace-schedules.js";
@@ -64,6 +64,32 @@ export async function readProfile(
     logger.warn("schedule.member_profile.failed", { code: errorCode(error) });
     return { isAdmin: false };
   }
+}
+
+/** What `schedules` shows this member: their own, this channel's, or all for an admin. */
+export async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
+  const { workspaceId, channelId, userId: memberId } = message;
+  const { isAdmin } = await readProfile(deps, message);
+  return { workspaceId, orgId: deps.orgId, channelId, memberId, isAdmin };
+}
+
+type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
+
+/** Tries a change as the member, then as an admin if the creator check refused it. */
+export async function asCreatorOrAdmin<Result>(
+  message: InboundMessage,
+  deps: ScheduleCommands,
+  scheduleId: string,
+  change: (store: ScheduleCommandsStore, scope: ChangeScope, isAdmin: boolean) => Promise<Result>,
+  refused: (result: Result) => boolean,
+) {
+  const store = await deps.store();
+  const { workspaceId, userId: memberId } = message;
+  const scope = { workspaceId, orgId: deps.orgId, scheduleId, memberId };
+  const result = await change(store, scope, false);
+  if (refused(result) && (await readProfile(deps, message)).isAdmin)
+    return change(store, scope, true);
+  return result;
 }
 
 export function missingSchedule(id: string) {

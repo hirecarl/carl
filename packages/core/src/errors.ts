@@ -1,5 +1,3 @@
-import type { MicroUsd } from "./money.js";
-
 export type ErrorCode =
   | "config"
   | "validation"
@@ -84,7 +82,8 @@ export class SpendLimitError extends CarlError<"spend_limit"> {
 
 /** The job's next step could cost more than what is left under its cap (ADR 0056). */
 export class JobLimitError extends CarlError<"job_limit"> {
-  constructor(readonly cap: MicroUsd) {
+  /** `cap` is the formatted amount. */
+  constructor(readonly cap: string) {
     super("job_limit", "The job reached its spending cap");
   }
 }

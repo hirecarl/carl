@@ -36,14 +36,16 @@ import {
   confirmSchedulePrompt,
   frequencyLines,
   missingSchedule,
+  asCreatorOrAdmin,
   readProfile,
+  visibleTo,
   routeSchedulePrompt,
   scheduleCodingLines,
   scheduleConnectionLines,
   schedulePromptText,
   scheduleQuote,
 } from "./schedule-preview.js";
-import type { ScheduleCommands, ScheduleCommandsStore } from "./schedule-preview.js";
+import type { ScheduleCommands } from "./schedule-preview.js";
 import { jobHelp, jobStarted, manageJob, parseJobCommand } from "./job-commands.js";
 import { shortSlackPrompt } from "./slack-text.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
@@ -262,13 +264,6 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
   return draftSchedule(message, deps);
 }
 
-/** What `schedules` shows this member: their own, this channel's, or all for an admin. */
-export async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
-  const { workspaceId, channelId, userId: memberId } = message;
-  const { isAdmin } = await readProfile(deps, message);
-  return { workspaceId, orgId: deps.orgId, channelId, memberId, isAdmin };
-}
-
 export async function listSchedules(message: InboundMessage, deps: ScheduleCommands) {
   const scope = await visibleTo(message, deps);
   const store = await deps.store();
@@ -314,25 +309,6 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
     );
   }
   return [...lines, ...runs.map((run) => runLine(run, tz))].join("\n");
-}
-
-type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
-
-/** Tries a change as the member, then as an admin if the creator check refused it. */
-export async function asCreatorOrAdmin<Result>(
-  message: InboundMessage,
-  deps: ScheduleCommands,
-  scheduleId: string,
-  change: (store: ScheduleCommandsStore, scope: ChangeScope, isAdmin: boolean) => Promise<Result>,
-  refused: (result: Result) => boolean,
-) {
-  const store = await deps.store();
-  const { workspaceId, userId: memberId } = message;
-  const scope = { workspaceId, orgId: deps.orgId, scheduleId, memberId };
-  const result = await change(store, scope, false);
-  if (refused(result) && (await readProfile(deps, message)).isAdmin)
-    return change(store, scope, true);
-  return result;
 }
 
 export async function changeSchedule(

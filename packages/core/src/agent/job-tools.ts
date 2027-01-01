@@ -5,10 +5,9 @@ import type { JobToolName } from "../commands.js";
 import { jobAction } from "../commands.js";
 import type { MemberId } from "../ids.js";
 import { scheduleConnectionIds } from "../schedule/connections.js";
-import { schedulePrompt } from "../schedule/parse.js";
+import { scheduleNotesLimit, schedulePrompt } from "../schedule/parse.js";
 import { decideCarlToolPolicy } from "../tool-policy.js";
 import type { ToolGate } from "./approval.js";
-import { scheduleNotesLimit } from "./schedule-tools.js";
 import { toolsEstimate } from "./tool-estimate.js";
 
 /** A job: a goal Carl works on over several days, as check-ins of one schedule (ADR 0056). */
