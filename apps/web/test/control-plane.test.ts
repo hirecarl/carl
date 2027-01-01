@@ -46,6 +46,7 @@ import { loader as modelLoader } from "../app/routes/model.js";
 import Skill from "../app/routes/skill.js";
 import ApiTokens from "../app/routes/api.js";
 import Skills from "../app/routes/skills.js";
+import Pages from "../app/routes/pages.js";
 import { activityPage } from "../src/activity.js";
 import { createWebAuth } from "../src/auth.js";
 import { authForm } from "../src/auth-form.js";
@@ -64,6 +65,8 @@ import { usageCsv } from "../src/usage-csv.js";
 import { readyMadeTasks, repeats } from "../src/ready-made-tasks.js";
 import { apiAction, apiPage } from "../src/api-tokens.js";
 import { skillPage, skillsAction, skillsPage } from "../src/skills.js";
+import { openPage, signInToPage } from "../src/open-page.js";
+import { pagesAction, pagesPage } from "../src/pages.js";
 import { webServices } from "../src/services.js";
 
 const origin = "https://example.test";
@@ -123,13 +126,13 @@ async function startSignIn(cookie = "") {
   return { state, cookie: cookiePairs(response) };
 }
 
-async function signIn(name: string, priorCookie?: string) {
+async function signIn(name: string, priorCookie?: string, idToken = identityToken) {
   network.use(
     http.post("https://slack.com/api/openid.connect.token", () =>
       HttpResponse.json({
         ok: true,
         access_token: access,
-        id_token: identityToken,
+        id_token: idToken,
         token_type: "Bearer",
         scope: "openid,profile,email",
       }),
@@ -2120,6 +2123,136 @@ it("shows a new API token once, and other members' tokens to admins only", async
   expect(change).toHaveBeenCalledOnce();
 });
 
+/** An ID token as Slack signs it, for the workspace the person chose. */
+const slackIdentity = (team: string, user: string) =>
+  `header.${btoa(JSON.stringify({ "https://slack.com/team_id": team, "https://slack.com/user_id": user }))}.signature`;
+
+it("opens a published page only for the Slack member and workspace that signed in", async () => {
+  const slug = "a".repeat(32);
+  const ticket = `https://carl-pages.test/p/TREADER/${slug}?t=fixture`;
+  const binding = dashboardBinding();
+  const open = vi.spyOn(binding, "openPage").mockResolvedValue(ticket);
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const request = (cookie: string, team = "TREADER", page = slug) =>
+    new Request(`${origin}/open-page?${new URLSearchParams({ team, page }).toString()}`, {
+      headers: { Cookie: cookie },
+    });
+  await expect(openPage(request(""), services)).resolves.toEqual({ state: "signed-out" });
+
+  // This member never installed Carl, so they have no workspace on the dashboard.
+  const { cookie } = await signIn("Reader", undefined, slackIdentity("TREADER", "UReader"));
+  const opened = await openPage(request(cookie), services);
+  if (!(opened instanceof Response)) throw new Error("Expected a redirect");
+  expect(opened.headers.get("Location")).toBe(ticket);
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "TREADER",
+    memberId: "UReader",
+    page: slug,
+  });
+
+  // Another workspace, a token for someone else, and one Carl can't read never reach the agent.
+  await expect(openPage(request(cookie, "TOTHER"), services)).resolves.toEqual({ state: "closed" });
+  const other = await signIn("Swapped", undefined, slackIdentity("TREADER", "USomeoneElse"));
+  await expect(openPage(request(other.cookie), services)).resolves.toEqual({ state: "closed" });
+  const broken = await signIn("Broken");
+  await expect(openPage(request(broken.cookie), services)).resolves.toEqual({ state: "closed" });
+  await expect(openPage(request(cookie, "TREADER", "../x"), services)).resolves.toEqual({
+    state: "missing",
+  });
+  expect(open).toHaveBeenCalledOnce();
+
+  open.mockResolvedValue(undefined);
+  await expect(openPage(request(cookie), services)).resolves.toEqual({ state: "closed" });
+});
+
+it("comes back to the page after signing in, and to nowhere else", async () => {
+  const services = webServices(env, Date.now);
+  const slug = "b".repeat(32);
+  const post = (path: string, from = origin) =>
+    signInToPage(
+      new Request(`${origin}${path}`, {
+        method: "POST",
+        headers: { Origin: from, "cf-connecting-ip": nextSignInIp() },
+      }),
+      services,
+    );
+  const finish = async (path: string) => {
+    const started = await post(path);
+    expect(started.status).toBe(303);
+    const state = new URL(started.headers.get("Location") ?? "").searchParams.get("state") ?? "";
+    const query = new URLSearchParams({ state, code: "slack-code-fixture" });
+    const callback = await send(`/api/auth/callback/slack?${query.toString()}`, {
+      headers: { Cookie: cookiePairs(started), "cf-connecting-ip": "192.0.2.4" },
+    });
+    return callback.headers.get("Location");
+  };
+  await signIn("Return");
+  const path = `/open-page?team=TRETURN&page=${slug}`;
+  await expect(finish(`${path}&next=https://evil.example`)).resolves.toBe(path);
+  await expect(finish("/open-page?team=//evil.example&page=x")).resolves.toBe("/app");
+  expect((await post(path, "https://evil.example")).status).toBe(403);
+});
+
+it("lists published pages and lets admins remove them and turn public links off", async () => {
+  const owner = await signIn("PagesPage");
+  mockSlackInstall("TPAGESPAGE", () => HttpResponse.json({ ok: true }));
+  const install = await startInstall(owner);
+  await installCallback(install.cookie, install.state);
+  const binding = dashboardBinding();
+  const page = {
+    id: "abc234",
+    own: true,
+    owner: memberId.parse("UPagesPage"),
+    title: "Plan <b>",
+    link: "https://carl-pages.test/p/TPAGESPAGE/x",
+    latest: 2,
+    members: true,
+    public: true,
+    updatedAt: 0,
+    expiresAt: 90 * 86_400_000,
+  };
+  const hidden = { ...page, id: "xyz567", own: false, title: null, members: false, public: false };
+  const read = vi.spyOn(binding, "pages").mockResolvedValue({
+    role: "admin",
+    overview: {
+      publicLinks: true,
+      pages: [page, { ...hidden, owner: memberId.parse("UOther") }],
+    },
+  });
+  const change = vi.spyOn(binding, "changePages").mockResolvedValue({ notice: "Saved." });
+  const services = webServices({ ...env, CARL_AGENT: binding }, Date.now);
+  const headers = { Cookie: owner.cookie, Origin: origin };
+  const load = () => pagesPage(new Request(`${origin}/app/pages`, { headers }), services);
+  const loaderData = await load();
+  if (loaderData instanceof Response) throw new Error("Expected the pages");
+  const shown = await renderPage(createElement(Pages, { loaderData }));
+  expect(shown).toContain("Plan &lt;b&gt;");
+  expect(shown).toContain("Private page");
+  expect(shown).toContain("End public access");
+  expect(shown).toContain("Turn off public links");
+
+  const post = (fields: Record<string, string>) =>
+    pagesAction(
+      new Request(`${origin}/app/pages`, {
+        method: "POST",
+        headers,
+        body: new URLSearchParams({ team: "TPAGESPAGE", ...fields }),
+      }),
+      services,
+    );
+  await post({ kind: "public", enabled: "off" });
+  expect(change.mock.lastCall?.[0].change).toEqual({ kind: "public", enabled: false });
+  await post({ kind: "delete", id: "abc234", confirm: "yes" });
+  expect(change.mock.lastCall?.[0].change).toEqual({ kind: "delete", id: "abc234" });
+  // Deleting needs its confirmation, and nothing here can share a page.
+  await post({ kind: "delete", id: "abc234" });
+  await post({ kind: "share_public", id: "abc234" });
+  expect(change).toHaveBeenCalledTimes(2);
+
+  read.mockResolvedValue({ role: "member" });
+  await expect(load()).resolves.toMatchObject({ notice: "Pages aren't set up for Carl yet." });
+});
+
 async function renderPage(element: ReactNode) {
   const handler = createStaticHandler([{ path: "/app/skills", element }]);
   const context = await handler.query(new Request(`${origin}/app/skills`));
@@ -2141,6 +2274,9 @@ function dashboardBinding(): ConnectionsBinding {
     skills: () => Promise.resolve({ role: "ineligible" }),
     skill: () => Promise.resolve({ role: "ineligible" }),
     changeSkill: () => Promise.resolve({ notice: "Unavailable" }),
+    pages: () => Promise.resolve({ role: "ineligible" }),
+    changePages: () => Promise.resolve({ notice: "Unavailable" }),
+    openPage: () => Promise.resolve(undefined),
     apiTokens: () => Promise.resolve({ role: "ineligible" }),
     changeApiTokens: () => Promise.resolve({ notice: "Unavailable" }),
     schedules: () => Promise.resolve({ role: "ineligible" }),

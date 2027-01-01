@@ -83,6 +83,8 @@ import type {
 import { meterRun } from "./schedule-report.js";
 import { shortSchedulePrompt, shortSlackPrompt } from "./slack-text.js";
 import { instructionsCommand } from "./instructions-commands.js";
+import { pageCommand } from "./pages/commands.js";
+import { taskPageStore } from "./pages/task.js";
 import { skillCommand } from "./skill-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
@@ -150,9 +152,9 @@ function changesPersonalSkill(call: PendingCall) {
   return call.kind === "carl" && call.tool === "change_skill" && call.args.scope === "personal";
 }
 
-/** A personal skill is private, and a browser acts for the member who asked, so only they decide. */
+/** A personal skill is private, and browsers and pages are the requester's, so only they decide. */
 function requesterDecides(call: PendingCall) {
-  return call.kind === "browser" || changesPersonalSkill(call);
+  return call.kind === "browser" || call.kind === "page" || changesPersonalSkill(call);
 }
 
 /** Where the approval message went: its thread, or the DM it was sent to. */
@@ -391,7 +393,8 @@ export class ThreadAgent extends Agent<Env> {
         const skills =
           request || command || usage || instructions
             ? undefined
-            : await skillCommand(message, { store: workspace, orgId });
+            : ((await skillCommand(message, { store: workspace, orgId })) ??
+              (wiring.pagesUrl && (await pageCommand(message, orgId, workspace))));
         if (skills) {
           for (const [index, text] of skills.texts.entries()) {
             if (skills.private)
@@ -1061,7 +1064,11 @@ export class ThreadAgent extends Agent<Env> {
               decision: approve ? "approve" : "reject",
               channelId: row.thread.channelId,
               tool: auditToolName(
-                row.call.kind === "browser" ? `${row.call.tool}:${row.call.site}` : row.call.tool,
+                row.call.kind === "browser"
+                  ? `${row.call.tool}:${row.call.site}`
+                  : row.call.kind === "page"
+                    ? describePendingCall(row.call).tool
+                    : row.call.tool,
               ),
               ...(row.call.kind === "mcp" &&
                 row.call.copies && { count: approvedCalls(row.call).length }),
@@ -1561,6 +1568,8 @@ export class ThreadAgent extends Agent<Env> {
       ...(approvals ? { approvals } : {}),
       ...(analysis ? { analysis } : {}),
       media: { ...wiring.media, store: this.media },
+      // A test run changes nothing, so it gets no approvals and no pages.
+      ...(approvals && wiring.pagesUrl && { pages: taskPageStore(task, wiring) }),
       // Only a member's own message opens a browser: a scheduled or outside run has nobody to
       // approve an action or take over (ADR 0054).
       ...(approvals && task.trigger && !task.schedule && !isApiTask(task.id)

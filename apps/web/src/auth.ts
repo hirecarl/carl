@@ -155,7 +155,7 @@ export function webAuth(db: ReturnType<typeof createDb>, auth: ReturnType<typeof
   return {
     handle: auth.handler,
     // Through the HTTP handler, not auth.api, so the sign-in rate limit applies to the form too.
-    signIn(headers: Headers) {
+    signIn(headers: Headers, callbackURL = "/app") {
       const forwarded = new Headers(headers);
       forwarded.set("content-type", "application/json");
       forwarded.delete("content-length");
@@ -165,7 +165,7 @@ export function webAuth(db: ReturnType<typeof createDb>, auth: ReturnType<typeof
           headers: forwarded,
           body: JSON.stringify({
             provider: "slack",
-            callbackURL: "/app",
+            callbackURL,
             errorCallbackURL: signInErrorUrl,
           }),
         }),

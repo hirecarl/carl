@@ -6,6 +6,7 @@ import {
   Cpu,
   CreditCard,
   Gauge,
+  Globe,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -67,6 +68,7 @@ const groups = [
       ["Scheduled tasks", "/app/schedules", CalendarClock],
       ["Skills", "/app/skills", Sparkles],
       ["Memory", "/app/memory", Brain],
+      ["Pages", "/app/pages", Globe],
     ],
   },
   {

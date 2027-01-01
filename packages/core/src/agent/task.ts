@@ -5,6 +5,7 @@ import type { MemberId, TaskId, ThreadRef } from "../ids.js";
 import type { InboundMessage } from "../inbound.js";
 import type { MediaServices, MediaStore } from "../media.js";
 import type { ModelKeyProvider, ModelSpec } from "../model.js";
+import type { PageStore } from "../pages.js";
 import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
@@ -89,6 +90,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly analysis?: AnalysisServices;
   /** Images and speech (ADR 0053), with this thread's record of them. */
   readonly media?: MediaServices & { readonly store: MediaStore };
+  /** Publishes web pages at a stable link. Without it, no page tool is offered. */
+  readonly pages?: PageStore;
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
   /** A cloud browser for a member's own request. Without it, no browser tool is offered. */

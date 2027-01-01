@@ -47,6 +47,8 @@ import type {
   MicroUsd,
   ModelProvider,
   OrgId,
+  PageChange,
+  PageDraft,
   Reservation,
   ReservationId,
   SpendRequest,
@@ -72,6 +74,8 @@ import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-stat
 import { apiAccessChange, apiCaller, apiJob, isApiTask } from "./public-api/contracts.js";
 import type { ApiJob, ApiResult, apiRequest } from "./public-api/contracts.js";
 import { WorkspaceApi } from "./public-api/workspace-api.js";
+import { WorkspacePages, pageCaller, pageOperation, ticketMs } from "./pages/store.js";
+import type { PageActor, PageCaller, PageOperation } from "./pages/store.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
@@ -169,7 +173,7 @@ import {
   auditExportRequest,
   auditRequest,
 } from "./workspace-audit.js";
-import type { ApprovalAudit } from "./workspace-audit.js";
+import type { ApprovalAudit, RecordSetting } from "./workspace-audit.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
 import {
@@ -314,6 +318,7 @@ export class WorkspaceAgent extends Agent<Env> {
   };
   private autoTopUp?: WorkspaceAutoTopUp;
   private api?: WorkspaceApi;
+  private pages?: WorkspacePages;
   private skills?: WorkspaceSkills;
   private readonly wipe = new WorkspaceWipe(this.ctx.storage);
   private wipeDeps?: Parameters<WorkspaceWipe["tick"]>[0];
@@ -595,20 +600,41 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
     });
     this.planUrl = mode.topUpUrl;
+    // Throws when the entry can't be saved, so a change and its entry succeed or fail together.
+    const auditOrFail: RecordSetting = (org, actor, detail) => {
+      const entry = { id: crypto.randomUUID(), at: Date.now(), actor, detail, link: null };
+      this.audit.record(org, entry);
+    };
+    if (config.pagesUrl)
+      this.pages = new WorkspacePages({
+        storage: this.ctx.storage,
+        workspace: account,
+        pagesUrl: config.pagesUrl,
+        signIn: config.CARL_MODE === "hosted",
+        currentOrg,
+        mayOpen: async (member) => {
+          const role = await chat.memberRole(account, member);
+          return (role === "admin" || role === "member") && this.mayUseCarl(account, member);
+        },
+        isPublicChannel: async (channelId) => {
+          try {
+            const channel = await new SlackChannels((await mode.credentials(account)).token).info(
+              channelId,
+            );
+            return channel?.id === channelId && channel.is_ext_shared !== true;
+          } catch (error) {
+            logger.warn("pages.channel.lookup_failed", { code: errorCode(error) });
+            return false;
+          }
+        },
+        audit: auditOrFail,
+      });
     this.api = new WorkspaceApi({
       storage: this.ctx.storage,
       workspace: account,
       logger,
       currentOrg,
-      audit: (org, actor, detail) => {
-        this.audit.record(org, {
-          id: crypto.randomUUID(),
-          at: Date.now(),
-          actor,
-          detail,
-          link: null,
-        });
-      },
+      audit: auditOrFail,
       role: (member) => chat.memberRole(account, member),
       mayUse: (member) => this.mayUseCarl(account, member),
       refusal: async () => {
@@ -1231,6 +1257,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.audit.cleanup();
     this.skills?.cleanup();
     this.api?.cleanup();
+    this.pages?.cleanup();
     const schedules = this.schedulesFor();
     await schedules.cleanup(now);
     await schedules.unread.cleanup(now);
@@ -1378,6 +1405,48 @@ export class WorkspaceAgent extends Agent<Env> {
   claimApiTask(raw: ApiJob) {
     const job = apiJob.parse(raw);
     return this.owned(job.workspaceId, this.api, "Workspace API").claim(job);
+  }
+
+  // ---- Published pages (ADR 0057). ----
+
+  publishPage(actor: PageActor, draft: PageDraft) {
+    return this.pagesFor(actor.workspaceId).publish(actor, draft);
+  }
+
+  readPage(actor: PageActor, id: string | undefined, offset: number) {
+    return this.pagesFor(actor.workspaceId).read(actor, id, offset);
+  }
+
+  /** `approved` is set only by a thread that runs a member's approval. */
+  changePage(actor: PageActor, change: PageChange, approved: boolean) {
+    return this.pagesFor(actor.workspaceId).change(actor, change, approved);
+  }
+
+  async pagesOverview(raw: PageCaller) {
+    const caller = pageCaller.parse(raw);
+    const admin = await this.isWorkspaceAdmin(caller.workspaceId, caller.memberId);
+    return { admin, ...this.pagesFor(caller.workspaceId).overview(caller, admin) };
+  }
+
+  async operatePage(raw: PageCaller, operation: PageOperation) {
+    const caller = pageCaller.parse(raw);
+    const admin = await this.isWorkspaceAdmin(caller.workspaceId, caller.memberId);
+    return this.pagesFor(caller.workspaceId).operate(caller, admin, pageOperation.parse(operation));
+  }
+
+  pageTicket(raw: PageCaller, page: string, from: keyof typeof ticketMs) {
+    const caller = pageCaller.parse(raw);
+    return this.pagesFor(caller.workspaceId).ticket(caller, page, ticketMs[from]);
+  }
+
+  /** What a browser sees at a page's link. Nothing while a wipe runs. */
+  openPage(slug: string, ticket: string | undefined, latest: boolean) {
+    return this.wipe.blocks() ? undefined : this.pages?.open(slug, ticket, latest);
+  }
+
+  private pagesFor(workspace: WorkspaceId) {
+    if (this.wipe.blocks()) throw new ValidationError("This workspace's data is being deleted");
+    return this.owned(workspace, this.pages, "Workspace pages");
   }
 
   /** For the dashboard, which checks that the caller is an active full member. */
@@ -1740,6 +1809,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
     this.api?.clear(removedOrg, reinstall);
+    this.pages?.clear(removedOrg, reinstall);
     this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
     // The rest of a hosted workspace's data follows, unless Carl is already back (ADR 0060).

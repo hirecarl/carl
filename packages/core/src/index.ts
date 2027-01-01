@@ -22,6 +22,7 @@ export * from "./log.js";
 export * from "./media.js";
 export * from "./model.js";
 export * from "./money.js";
+export * from "./pages.js";
 export * from "./telemetry.js";
 export * from "./tool-policy.js";
 export * from "./abort.js";

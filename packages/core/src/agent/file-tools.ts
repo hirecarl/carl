@@ -58,6 +58,15 @@ export class Attachments {
     this.pending.push(file);
     this.bytes += size;
   }
+
+  /** Takes files out of the reply that went somewhere else, such as onto a page. */
+  remove(filenames: readonly string[]) {
+    for (const filename of filenames) {
+      const index = this.pending.findIndex((file) => file.filename === filename);
+      const [removed] = index < 0 ? [] : this.pending.splice(index, 1);
+      this.bytes -= removed?.bytes.byteLength ?? 0;
+    }
+  }
 }
 
 export function fileTools(attachments: Attachments) {

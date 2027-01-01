@@ -80,6 +80,9 @@ async function workspace(name: string) {
   if (env.DB) await install(team, org);
   const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
   await agent.setWorkspaceInstructions({ workspaceId: team, setBy: admin, text: `Notes ${name}` });
+  const actor = { workspaceId: team, memberId: member, orgId: env.DB ? org : undefined };
+  const draft = { title: "Plan", html: "<h1>Plan</h1>", files: [], private: false };
+  await agent.publishPage({ ...actor, channelId: "C1" }, draft);
   const threadName = `${team}:C1:1.000001`;
   const thread = await getAgentByName(env.THREAD_AGENT, threadName);
   await agent.enterThread(threadName);
@@ -394,9 +397,9 @@ hosted("gives the dashboard's wipe and export to this workspace's admins only", 
   const second = await api().auditExport({ ...caller, query: { ...query, before: first.next } });
   if (second.role !== "admin") throw new Error("Expected a page");
   const ids = [...first.rows, ...second.rows].map(({ id }) => id);
-  // 600 inserted and the instructions edit, each once, then nothing more.
-  expect(new Set(ids).size).toBe(601);
-  expect(ids).toHaveLength(601);
+  // 600 inserted and the instructions edit and the page, each once, then nothing more.
+  expect(new Set(ids).size).toBe(602);
+  expect(ids).toHaveLength(602);
   expect(second.next).toBeUndefined();
 
   const after = await api().auditExport({ ...caller, query });
