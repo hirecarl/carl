@@ -1,7 +1,16 @@
-import { auditFilter, auditRow, formatUsd, mcpPresets } from "@carl/core";
-import type { AuditRow } from "@carl/core";
+import {
+  auditExportLimit,
+  auditFilter,
+  auditRetentionMs,
+  auditRow,
+  csvLine,
+  formatUsd,
+  mcpPresets,
+} from "@carl/core";
+import type { AuditCursor, AuditRow } from "@carl/core";
 import { modelName } from "@carl/slack";
-import { agentData } from "./dashboard-session.js";
+import { z } from "zod";
+import { agentData, dashboardCaller, dashboardUnavailable } from "./dashboard-session.js";
 import type { Services } from "./dashboard-session.js";
 import { loadWorkspaceData } from "./dashboard-settings.js";
 
@@ -97,6 +106,12 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
     case "fact_forgotten":
       return `${who} forgot fact #${String(detail.id)}.`;
+    case "audit_export":
+      return `${who} exported the activity log.`;
+    case "wipe":
+      return detail.action === "requested"
+        ? `${who} asked to delete all workspace data.`
+        : `${who} cancelled the deletion of workspace data.`;
     case "settled": {
       const kind = { model: "model use", sandbox: "sandbox time", tool: "tool use" };
       return detail.spendKind === null
@@ -139,7 +154,159 @@ export async function auditPage(request: Request, services: Services) {
   return {
     team,
     filter,
+    days: exportDays(),
     notice: result?.role === "member" ? "Only workspace admins can view the activity log." : notice,
     rows: result?.rows,
   };
+}
+
+interface Columns {
+  readonly action: string;
+  readonly target?: string;
+  readonly tool?: string | null;
+  readonly connection?: string | undefined;
+}
+
+/** The machine-readable columns of one row. What a row doesn't have stays empty. */
+function columns({ detail }: AuditRow, members: Directory, channels: Directory): Columns {
+  const member = (id: string) => members.get(id) ?? id;
+  switch (detail.kind) {
+    case "approval":
+      return {
+        action: `approval.${detail.decision}`,
+        target: channels.get(detail.channelId) ?? detail.channelId,
+        tool: detail.tool,
+        connection: detail.connection && approvalConnection(detail.connection),
+      };
+    case "connection":
+      return {
+        action: `connection.${detail.action}`,
+        connection: connectionName(detail.connection),
+      };
+    case "tool_policy":
+      return {
+        action: `tool_policy.${detail.policy}`,
+        tool: detail.tool,
+        connection: connectionName(detail.connection),
+      };
+    case "schedule":
+      return { action: `schedule.${detail.action}`, target: detail.id };
+    case "skill":
+      return { action: `skill.${detail.action}`, target: detail.name };
+    case "member_limit":
+      return { action: detail.kind, target: member(detail.memberId) };
+    case "model":
+      return { action: detail.kind, target: modelName(detail.model) };
+    case "model_key":
+      return { action: `model_key.${detail.action}`, target: detail.provider };
+    case "fact_forgotten":
+      return { action: detail.kind, target: String(detail.id) };
+    case "wipe":
+      return { action: `wipe.${detail.action}` };
+    default:
+      return { action: detail.kind };
+  }
+}
+
+const csvHeader = [
+  "Time (UTC)",
+  "Actor ID",
+  "Actor",
+  "Action",
+  "Target",
+  "Tool",
+  "Connection",
+  "Description",
+  "Slack link",
+];
+
+function csvRow(row: AuditRow, members: Directory, channels: Directory) {
+  const { action, target, tool, connection } = columns(row, members, channels);
+  return csvLine([
+    new Date(row.at).toISOString(),
+    row.actor,
+    row.actor && (members.get(row.actor) ?? null),
+    action,
+    target ?? null,
+    tool ?? null,
+    connection ?? null,
+    description(row, members, channels),
+    row.link,
+  ]);
+}
+
+const day = z.iso.date();
+const dayMs = 86_400_000;
+/** The first and last day an export form offers: the 90 days the log keeps. */
+function exportDays(now = Date.now()) {
+  const iso = (at: number) => new Date(at).toISOString().slice(0, 10);
+  return { from: iso(now - auditRetentionMs), to: iso(now) };
+}
+
+/**
+ * The activity log from one UTC day to another, as a CSV download. Pages are read from the agent
+ * as the browser takes them, and the file stops at `auditExportLimit` rows.
+ */
+export async function auditCsv(request: Request, services: Services) {
+  const params = new URL(request.url).searchParams;
+  const filter = auditFilter.safeParse(params.get("type")).data ?? "all";
+  const from = day.safeParse(params.get("from"));
+  const to = day.safeParse(params.get("to"));
+  if (!from.success || !to.success || from.data > to.data)
+    return new Response("Choose a first and last day, like 2026-12-31", { status: 400 });
+  const scope = await dashboardCaller(request, services);
+  if (scope instanceof Response) return scope;
+  const binding = services.connections;
+  const { caller } = scope;
+  if (!binding || !caller) return new Response(dashboardUnavailable, { status: 503 });
+
+  const range = { filter, from: Date.parse(from.data), to: Date.parse(to.data) + dayMs };
+  const page = (before?: AuditCursor) =>
+    binding.auditExport({ ...caller, query: { ...range, ...(before && { before }) } });
+  const first = await agentData(() => page());
+  if (!first) return new Response(dashboardUnavailable, { status: 503 });
+  if (first.role !== "admin")
+    return new Response("Only workspace admins can export the activity log.", { status: 403 });
+
+  const names = async (kind: "members" | "channels") => {
+    const list = await agentData(() => binding.directory({ ...caller, kind }));
+    return new Map(list?.names.map(({ id, name }) => [id, name]));
+  };
+  const [members, channels] = await Promise.all([names("members"), names("channels")]);
+  const encoder = new TextEncoder();
+  let current: typeof first | undefined = first;
+  let next: AuditCursor | undefined;
+  let written = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      // Excel uses the UTF-8 byte order mark to recognize the encoding.
+      controller.enqueue(encoder.encode(`\uFEFF${csvLine(csvHeader)}`));
+    },
+    async pull(controller) {
+      const found: Awaited<ReturnType<typeof page>> = current ?? (await page(next));
+      current = undefined;
+      // Access can end in the middle of a long export. Fail the download, not just the rows.
+      if (found.role !== "admin") throw new Error("Export access ended");
+      const rows = auditRow
+        .array()
+        .parse(found.rows)
+        .slice(0, auditExportLimit - written);
+      written += rows.length;
+      next = found.next;
+      const lines = rows.map((row) => csvRow(row, members, channels));
+      if (next && written >= auditExportLimit) {
+        lines.push(
+          csvLine([`Stopped at ${String(auditExportLimit)} rows. Choose fewer days for the rest.`]),
+        );
+      }
+      if (lines.length) controller.enqueue(encoder.encode(lines.join("")));
+      if (!next || written >= auditExportLimit) controller.close();
+    },
+  });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="carl-activity-${from.data}-to-${to.data}.csv"`,
+    },
+  });
 }

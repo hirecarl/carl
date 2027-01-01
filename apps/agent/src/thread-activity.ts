@@ -18,6 +18,11 @@ export class ThreadActivity {
 
   constructor(private readonly ctx: DurableObjectState) {}
 
+  /** Waits for the writes already on their way. */
+  async settled() {
+    await Promise.all(this.writes.values());
+  }
+
   record(
     { id, ref, memberId }: ActivityTask,
     wiring: Pick<Wiring, "workspace">,

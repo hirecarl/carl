@@ -7,7 +7,7 @@ import type { KnowledgeStore } from "./workspace-knowledge.js";
 export async function syncKnowledge(
   store: KnowledgeStore,
   client: SlackChannels,
-  config: { calls: number; page: number; days: number },
+  config: { calls: number; page: number; days: number; since?: number },
   active: () => boolean,
   now: number,
 ) {
@@ -58,7 +58,8 @@ export async function syncKnowledge(
     const requestAt = Date.now();
     if (install.history_after > requestAt) return;
     store.historyAfter(requestAt + Math.ceil(60_000 / config.calls));
-    const oldest = ((install.installed_at - config.days * day) / 1_000).toFixed(6);
+    const from = Math.max(install.installed_at - config.days * day, config.since ?? 0);
+    const oldest = (from / 1_000).toFixed(6);
     const result = await client.history(id, config.page, oldest, channel.oldest_ts);
     if (!active()) return;
     const next = result.oldestTs ?? channel.oldest_ts;

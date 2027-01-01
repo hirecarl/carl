@@ -2,7 +2,7 @@ import { UpstreamError, memberId, workspaceId } from "@carl/core";
 import { SlackAPIClient, SlackAPIConnectionError } from "slack-web-api-client";
 import { z } from "zod";
 import { publicMessage } from "./channel-events.js";
-import { slackCall } from "./client.js";
+import { slackCall, slackErrorCode } from "./client.js";
 
 const cursorMetadata = z.object({ next_cursor: z.string().optional() }).optional();
 export const publicChannel = z.object({
@@ -50,6 +50,16 @@ export class SlackChannels {
 
   identity() {
     return slackCall("auth.test", () => this.client.auth.test(), identity);
+  }
+
+  /** Revokes the token this client uses. One Slack already refuses counts as revoked. */
+  async revoke() {
+    try {
+      await slackCall("auth.revoke", () => this.client.auth.revoke());
+    } catch (error) {
+      if (!["invalid_auth", "token_revoked", "account_inactive"].includes(slackErrorCode(error)))
+        throw error;
+    }
   }
 
   async list(cursor: string) {

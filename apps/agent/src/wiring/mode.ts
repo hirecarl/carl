@@ -1,8 +1,8 @@
-import { AutoTopUps, HostedAccess } from "@carl/billing";
-import type { MediaServices, ModelProvider } from "@carl/core";
+import { AutoTopUps, HostedAccess, deleteWorkspaceRows, wipeBilling } from "@carl/billing";
+import type { MediaServices, ModelProvider, WipeBilling } from "@carl/core";
 import { ConfigError, NotInstalledError } from "@carl/core";
 import type { Logger, MemberId, MicroUsd, ModelKeyProvider, OrgId, WorkspaceId } from "@carl/core";
-import { D1SlackInstallations, importTokenKey } from "@carl/slack";
+import { D1SlackInstallations, SlackChannels, importTokenKey } from "@carl/slack";
 import { getAgentByName } from "agents";
 import { z } from "zod";
 import { errorCode } from "./config.js";
@@ -52,6 +52,14 @@ interface ModeServices {
     fetcher?: typeof fetch,
   ): MediaServices;
   billing(services: WorkspaceServices): WorkspaceBilling;
+  /** Hosted only: what a workspace wipe does outside the agent's own storage (ADR 0059). */
+  wipe?: {
+    billing(workspace: WorkspaceId, org: OrgId): Promise<WipeBilling>;
+    /** The organization Carl is installed for, or undefined after an uninstall. */
+    installedOrg(workspace: WorkspaceId): Promise<OrgId | undefined>;
+    /** Revokes the bot token and deletes the D1 rows. Safe to run again. */
+    remove(workspace: WorkspaceId, org: OrgId, startedAt: number): Promise<void>;
+  };
   /** Hosted only: auto top-up settings, shared with the web dashboard through D1. */
   autoTopUps?: AutoTopUps;
   /** Hosted only: the organization's plan and own-key switch, shared with the web through D1. */
@@ -228,6 +236,20 @@ export function modeServices(env: Env, config: AgentConfig): ModeServices {
         { sandboxDaily: config.BYOK_SANDBOX_DAILY_CAP, toolDaily: config.BYOK_TOOL_DAILY_CAP },
         services,
       ),
+    wipe: {
+      billing: (team, org) => wipeBilling(database, team, org),
+      async installedOrg(team) {
+        return (await (await installations()).find(team))?.orgId;
+      },
+      async remove(team, org, startedAt) {
+        const store = await installations();
+        const current = await store.find(team);
+        // A newer install keeps its token: it was made after the wipe started.
+        if (current?.orgId === org && current.installedAt <= startedAt)
+          await new SlackChannels((await store.credentials(team)).token).revoke();
+        await deleteWorkspaceRows(database, { team, org, startedAt });
+      },
+    },
     autoTopUps: AutoTopUps.forD1(database),
     access,
     ...(config.CARL_WEB_URL ? { topUpUrl: new URL("/app/billing", config.CARL_WEB_URL).href } : {}),

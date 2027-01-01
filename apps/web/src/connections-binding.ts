@@ -1,4 +1,6 @@
+import type { z } from "zod";
 import type {
+  AuditCursor,
   AuditFilter,
   AuditRow,
   McpPreset,
@@ -12,7 +14,9 @@ import type {
   OrgId,
   TaskId,
   ToolPolicy,
+  WipePreview,
   WorkspaceId,
+  auditExport,
 } from "@carl/core";
 import type { HomeState, KeyProvider, SlackNames } from "@carl/slack";
 
@@ -247,6 +251,27 @@ export interface ConnectionsBinding {
     | { readonly role: "ineligible" | "member" }
     | { readonly role: "admin"; readonly rows: readonly AuditRow[] }
   >;
+  auditExport(request: Caller & { readonly query: z.input<typeof auditExport> }): Promise<
+    | { readonly role: "ineligible" | "member" }
+    | {
+        readonly role: "admin";
+        readonly rows: readonly AuditRow[];
+        readonly next?: AuditCursor | undefined;
+      }
+  >;
+  /** The preview is for workspace admins only. */
+  wipePreview(
+    caller: Caller,
+  ): Promise<
+    | { readonly role: "ineligible" | "member" }
+    | { readonly role: "admin"; readonly preview: WipePreview }
+  >;
+  changeWipe(
+    request: Caller & {
+      readonly action:
+        { readonly kind: "delete"; readonly name: string } | { readonly kind: "cancel" };
+    },
+  ): Promise<Notice>;
   taskDefaults(caller: Caller): Promise<
     | { readonly role: "ineligible" }
     | {

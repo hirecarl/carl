@@ -10,6 +10,7 @@ import {
   ToolLimitError,
   ValidationError,
   auditRetentionMs,
+  auditExportPageSize,
   browserLimits,
   auditRowLimit,
   describeSchedule,
@@ -32,6 +33,7 @@ import {
   graceNudge,
 } from "@carl/core";
 import type {
+  AuditCursor,
   AuditRow,
   AuditSetting,
   DeferredStoppedCharge,
@@ -63,7 +65,7 @@ import {
   slackErrorCode,
 } from "@carl/slack";
 import type { ChannelObservation } from "@carl/slack";
-import { Agent } from "agents";
+import { Agent, getAgentByName } from "agents";
 import { z } from "zod";
 import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-status.js";
 import { KnowledgeModel } from "./knowledge-model.js";
@@ -152,10 +154,16 @@ import { modeServices } from "./wiring/mode.js";
 import { carlPaused } from "./pause.js";
 import { bedrockCredentials } from "./wiring/model.js";
 import { generationId, lookupGeneration } from "./wiring/openrouter-stopped.js";
+import { reservationKeyPrefix } from "./wiring/workspace.js";
 import type { BillingAccount, WorkspaceBilling } from "./wiring/workspace.js";
 import { WorkspaceActivity, activityChange, activityScope } from "./workspace-activity.js";
 import type { ActivityChange } from "./workspace-activity.js";
-import { WorkspaceAudit, approvalAudit, auditRequest } from "./workspace-audit.js";
+import {
+  WorkspaceAudit,
+  approvalAudit,
+  auditExportRequest,
+  auditRequest,
+} from "./workspace-audit.js";
 import type { ApprovalAudit } from "./workspace-audit.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
@@ -183,6 +191,9 @@ import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
+import { WorkspaceWipe } from "./workspace-wipe.js";
+import { threadAgentName } from "./job.js";
+import { permalinkThread } from "./schedule-report.js";
 import {
   WorkspaceSkills,
   savedSkill,
@@ -193,6 +204,7 @@ import {
 import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
+const wipeTickSeconds = 60;
 // Cloudflare can retain a queue delivery for up to 14 days.
 const dropNoticeTtlMs = 14 * claimTtlMs;
 const dropNoticePrefix = "drop-notice:";
@@ -285,6 +297,8 @@ export class WorkspaceAgent extends Agent<Env> {
   };
   private autoTopUp?: WorkspaceAutoTopUp;
   private skills?: WorkspaceSkills;
+  private readonly wipe = new WorkspaceWipe(this.ctx.storage);
+  private wipeDeps?: Parameters<WorkspaceWipe["tick"]>[0];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -587,6 +601,8 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
       audit: this.audit.setting,
       install: () => mode.learningInstall(account),
+      // A wipe also covers history Carl would read again.
+      since: () => this.wipe.doneAt(),
       model: new KnowledgeModel({
         storage,
         logger,
@@ -606,21 +622,7 @@ export class WorkspaceAgent extends Agent<Env> {
         },
         billing: {
           reserve: (request, org, id, ownKey) => this.reserve(request, org, id, ownKey),
-          close: async (id, org, actual) => {
-            const { billing } = this.ready();
-            const original = await billing.accountForReservation(id, org);
-            if (!original) return;
-            const rows = await original.ledger.entries(original.account, { reservationId: id });
-            if (
-              rows.some((row) => row.kind === "reserve") &&
-              !rows.some((row) => row.kind === "settle" || row.kind === "release")
-            ) {
-              if (actual === undefined) await this.release(id, org);
-              else await this.settle(id, actual, org);
-            } else {
-              await billing.forget(id);
-            }
-          },
+          close: (id, org, actual) => this.closeReservation(id, actual, org),
         },
       }),
     });
@@ -724,6 +726,133 @@ export class WorkspaceAgent extends Agent<Env> {
     await this.schedule("0 * * * *", "cleanupClaims");
     // Mondays 15:00 UTC. Cron schedules dedupe by callback, expression and payload.
     await this.schedule("0 15 * * 1", "weeklyUsageReport", undefined, { idempotent: true });
+    const disarm = async () => {
+      for (const { id, callback } of await this.listSchedules())
+        if (callback === "tickWipe") await this.cancelSchedule(id);
+    };
+    const arm = async () => {
+      await this.scheduleEvery(wipeTickSeconds, "tickWipe");
+    };
+    const hosted = mode.wipe;
+    this.wipeDeps = {
+      storage,
+      logger,
+      arm,
+      disarm,
+      isAdmin: (member) => admins.isAdmin(member),
+      currentOrg,
+      notifyAdmins: async (text) => {
+        try {
+          for (const member of await admins.list())
+            await chat.postDirectMessage(account, member, text);
+        } catch (error) {
+          logger.warn("wipe.notice_failed", { code: errorCode(error) });
+        }
+      },
+      name: async () => {
+        const { token } = await mode.credentials(account);
+        return (await new SlackChannels(token).identity()).team ?? account;
+      },
+      hosted: hosted && {
+        billing: (org) => hosted.billing(account, org),
+        installedOrg: () => hosted.installedOrg(account),
+        remove: (org, startedAt) => hosted.remove(account, org, startedAt),
+      },
+      audit: (org, member, action) => {
+        this.audit.setting(org, member, { kind: "wipe", action });
+      },
+      earlierThreads: () => this.earlierThreads(),
+      wipeThread: async (name) => {
+        await (await getAgentByName(this.env.THREAD_AGENT, name)).wipe();
+      },
+      closeReservations: () => this.closeReservations(),
+      restart: async () => {
+        await this.mcp.closeAllConnections();
+        await this.onStart();
+      },
+    };
+    // A wipe that was waiting or running when this object stopped carries on.
+    if (this.wipe.state()) await arm();
+  }
+
+  wipePreview(workspace: WorkspaceId, member: MemberId) {
+    return this.wipe.preview(memberId.parse(member), this.wipeFor(workspace));
+  }
+
+  requestWipe(workspace: WorkspaceId, member: MemberId, typed: string) {
+    return this.wipe.request(
+      memberId.parse(member),
+      z.string().max(200).parse(typed),
+      this.wipeFor(workspace),
+    );
+  }
+
+  cancelWipe(workspace: WorkspaceId, member: MemberId) {
+    return this.wipe.cancel(memberId.parse(member), this.wipeFor(workspace));
+  }
+
+  async tickWipe() {
+    await this.wipe.tick(this.wipeFor(workspaceId.parse(this.name)));
+  }
+
+  enterThread(name: string, at?: number) {
+    return this.wipe.enter(z.string().min(1).max(512).parse(name), z.number().optional().parse(at));
+  }
+
+  private wipeFor(workspace: WorkspaceId) {
+    return this.owned(workspace, this.wipeDeps, "Workspace wipe");
+  }
+
+  /** Threads known from before Carl listed them: recent tasks and scheduled task threads. */
+  private earlierThreads() {
+    const rows = z.array(z.object({ channel: z.string(), thread: z.string() })).parse(
+      this.sql`SELECT channel_id AS channel, COALESCE(thread_ts, 'schedule-' || id) AS thread
+          FROM schedules
+          UNION SELECT s.channel_id, r.anchor_ts FROM schedule_runs AS r
+            JOIN schedules AS s ON s.id = r.schedule_id WHERE r.anchor_ts IS NOT NULL`,
+    );
+    const recent = z
+      .array(z.object({ channel: z.string(), link: z.string() }))
+      .parse(this.sql`SELECT channel_id AS channel, link FROM activity WHERE link IS NOT NULL`);
+    for (const { channel, link } of recent) {
+      const thread = permalinkThread(link);
+      if (thread) rows.push({ channel, thread });
+    }
+    return rows.map(({ channel, thread }) =>
+      threadAgentName({
+        workspaceId: workspaceId.parse(this.name),
+        channelId: channel,
+        threadTs: thread,
+      }),
+    );
+  }
+
+  private async closeReservations() {
+    for (const { callback, payload } of await this.listSchedules()) {
+      if (callback !== "finishStoppedCharge") continue;
+      const { reservationId: id, fallback } = stoppedTimer.parse(payload);
+      await this.closeReservation(id, fallback);
+    }
+    const open = await this.ctx.storage.list({ prefix: reservationKeyPrefix });
+    for (const key of open.keys())
+      await this.closeReservation(reservationId.parse(key.slice(reservationKeyPrefix.length)));
+  }
+
+  /** Settles a reservation still open at `actual`, or releases it when the cost is unknown. */
+  private async closeReservation(id: ReservationId, actual?: MicroUsd, org?: OrgId) {
+    const { billing } = this.ready();
+    const original = await billing.accountForReservation(id, org);
+    if (!original) return;
+    const rows = await original.ledger.entries(original.account, { reservationId: id });
+    if (
+      rows.some((row) => row.kind === "reserve") &&
+      !rows.some((row) => row.kind === "settle" || row.kind === "release")
+    ) {
+      if (actual === undefined) await this.release(id, org);
+      else await this.settle(id, actual, org);
+    } else {
+      await billing.forget(id);
+    }
   }
 
   override createMcpOAuthProvider(callbackUrl: string) {
@@ -924,7 +1053,9 @@ export class WorkspaceAgent extends Agent<Env> {
     );
   }
 
-  claimEvent(eventId: string, workspace: WorkspaceId): boolean {
+  /** False for a duplicate, and for an event a workspace wipe has passed. */
+  claimEvent(eventId: string, workspace: WorkspaceId, sentAt?: number): boolean {
+    if (this.wipe.blocks(sentAt)) return false;
     return this.claim(eventIdentifier.parse(eventId), workspace, claimTtlMs);
   }
 
@@ -1127,6 +1258,43 @@ export class WorkspaceAgent extends Agent<Env> {
       ...event,
       detail: { ...detail, ...(connection && { connection }) },
     });
+  }
+
+  /**
+   * One page of the audit log as a CSV export reads it, for an admin of this organization. The
+   * first page is recorded in the log itself, after it is read.
+   */
+  async dashboardAuditExport(
+    raw: z.input<typeof auditExportRequest>,
+  ): Promise<{ rows: AuditRow[]; next?: AuditCursor | undefined } | undefined> {
+    const {
+      workspaceId: workspace,
+      memberId: member,
+      orgId: org,
+      ...query
+    } = auditExportRequest.parse(raw);
+    const { admins, currentOrg } = this.settingsFor(workspace);
+    if (!(await admins.isAdmin(member)) || (await currentOrg()) !== org) return;
+    const { filter, from, to, before } = query;
+    const events = this.audit.page(org, query, auditExportPageSize);
+    let spend: AuditRow[] = [];
+    if (filter === "all" || filter === "spend") {
+      if (!this.env.DB) throw new ConfigError(["DB"]);
+      // The log shows 90 days, so the export does too.
+      const since = Math.max(Date.now() - auditRetentionMs, from - 1);
+      const keys = this.spendFor(workspace).ledger.paidSettlementKeys(since);
+      spend = await auditSpend(this.env.DB, org, since, keys, auditExportPageSize, {
+        until: to,
+        before,
+      });
+    }
+    // Newest first, ties broken by ID the way SQLite compares it, so the next page can resume.
+    const rows = [...events, ...spend]
+      .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
+      .slice(0, auditExportPageSize);
+    if (!before) this.audit.setting(org, member, { kind: "audit_export", filter, from, to });
+    const last = rows.length === auditExportPageSize ? rows.at(-1) : undefined;
+    return { rows, next: last && { at: last.at, id: last.id } };
   }
 
   async dashboardAudit(raw: z.input<typeof auditRequest>): Promise<AuditRow[] | undefined> {
@@ -1336,6 +1504,10 @@ export class WorkspaceAgent extends Agent<Env> {
 
   async observeKnowledge(raw: ChannelObservation) {
     const observation = channelObservation.parse(raw);
+    const { event } = observation;
+    // Messages from before a wipe must not teach Carl again.
+    if (this.wipe.blocks(event.kind === "observed" ? Number(event.message.ts) * 1_000 : undefined))
+      return;
     const knowledge = this.knowledgeFor(observation.workspaceId);
     const session = await knowledge.begin();
     if (!session || session.store.current()?.generation !== session.install.generation) return;
@@ -1368,6 +1540,7 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   async tickKnowledge() {
+    if (this.wipe.blocks()) return;
     const knowledge = this.knowledgeFor(workspaceId.parse(this.name));
     await knowledge.tick();
     await this.stopIdleKnowledge(knowledge);
@@ -1380,6 +1553,8 @@ export class WorkspaceAgent extends Agent<Env> {
     removedGeneration?: string,
     reinstalledAt?: number,
   ) {
+    // The wipe clears everything, and a late uninstall event must not write to what is left.
+    if (this.wipe.blocks(occurredAt)) return;
     const knowledge = this.knowledgeFor(workspace);
     const { config } = this;
     const generation =

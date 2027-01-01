@@ -12,6 +12,7 @@ import {
   Plug,
   ScrollText,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { Fragment, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
@@ -80,6 +81,7 @@ const groups = [
     pages: [
       ["Usage", "/app/usage", ChartColumn],
       ["Billing", "/app/billing", CreditCard],
+      ["Delete data", "/app/delete", Trash2],
     ],
   },
 ] as const;

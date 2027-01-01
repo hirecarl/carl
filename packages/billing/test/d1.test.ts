@@ -342,6 +342,13 @@ it("filters zero-cost settlements and limits audit spend after grouping", async 
     { at: 20, actor: "member", detail: { kind: "settled", amount: 60, spendKind: null } },
     { at: 5, actor: null, detail: { kind: "topup", amount: 100 } },
   ]);
+  // An export reads one row at a time and resumes after the last one.
+  const page = (before?: { at: number; id: string }) =>
+    auditSpend(env.DB, org, 0, ["one", "two", "free"], 1, { until: 21, before });
+  const [task] = await page();
+  const [topup] = await page(task);
+  expect([task?.at, topup?.at]).toEqual([20, 5]);
+  await expect(page(topup)).resolves.toEqual([]);
 });
 
 it("pages forward through the ledger with an after cursor", async () => {

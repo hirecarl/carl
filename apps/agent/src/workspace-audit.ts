@@ -1,6 +1,7 @@
 import {
   auditApproval,
   auditDetail,
+  auditExport,
   auditFilter,
   auditMetadata,
   auditPermalink,
@@ -18,6 +19,11 @@ import { clearWorkspaceHistory } from "./workspace-history.js";
 
 const scope = z.object({ workspaceId, orgId: orgId.optional() });
 export const auditRequest = scope.extend({ memberId, filter: auditFilter });
+export const auditExportRequest = auditExport.extend({
+  workspaceId,
+  orgId,
+  memberId,
+});
 export const approvalAudit = scope.extend({
   id: z.string().regex(/^[a-f0-9]{32}$/),
   at: auditMetadata.shape.at,
@@ -113,6 +119,34 @@ export class WorkspaceAudit {
           filter,
           Number(filter === "approvals"),
           auditRowLimit,
+        )
+        .toArray(),
+    );
+  }
+
+  /** One page of an export: events from `from` up to `to`, newest first, after `before`. */
+  page(
+    org: OrgId | undefined,
+    { filter, from, to, before }: z.output<typeof auditExport>,
+    limit: number,
+  ) {
+    if (filter === "spend") return [];
+    return eventRow.array().parse(
+      this.storage.sql
+        .exec(
+          `SELECT id, at, actor, detail, link FROM audit_events
+        WHERE org_id IS ? AND at > ? AND at >= ? AND at < ?
+          AND (? = 'all' OR (kind = 'approval') = ?) AND (at, id) < (?, ?)
+        ORDER BY at DESC, id DESC LIMIT ?`,
+          org ?? null,
+          this.now() - auditRetentionMs,
+          from,
+          to,
+          filter,
+          Number(filter === "approvals"),
+          before?.at ?? Number.MAX_SAFE_INTEGER,
+          before?.id ?? "",
+          limit,
         )
         .toArray(),
     );

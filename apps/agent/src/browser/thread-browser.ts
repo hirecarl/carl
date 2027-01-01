@@ -436,6 +436,12 @@ export class ThreadBrowser {
     }
   }
 
+  /** Closes whatever browser the thread has, whoever's task it is. */
+  async closeAll() {
+    if (this.live) await this.close(this.live.task);
+    else await this.check();
+  }
+
   /**
    * Runs every few seconds while a browser is open. Keeps it from idling out, closes it at its
    * time limit, and cleans up after a restart or a failed close.
