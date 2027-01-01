@@ -22,6 +22,7 @@ Members want Carl to publish a report as a web page and update it at the same li
 
 - A page can still mislead its reader or link to a harmful site, and its CSS can hide the footer that says Carl made it.
 - Anyone with a public link can pass it on. A member's short-lived link works for whoever holds it until it ends.
+- The operator sees the paths of opened pages in request logs, and a public page's path is its whole link.
 - Public visits are served by the workspace's Durable Object. An operator can add a Cloudflare rate limit on the pages host.
 - Only the member who installed hosted Carl sees the dashboard's Pages list. Others use `pages` in Slack.
 

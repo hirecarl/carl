@@ -72,7 +72,7 @@ type Image = z.output<typeof imageRow>;
 interface Services {
   readonly storage: DurableObjectStorage;
   readonly workspace: WorkspaceId;
-  readonly pagesUrl: string;
+  readonly pagesUrl: string | undefined;
   /** Members open pages through the dashboard's sign-in. False: with a link Carl sends them. */
   readonly signIn: boolean;
   readonly currentOrg: () => Promise<OrgId | undefined>;
@@ -162,7 +162,7 @@ export class WorkspacePages {
   }
 
   private link({ slug }: Pick<PageRow, "slug">) {
-    return `${this.services.pagesUrl}/p/${this.services.workspace}/${slug}`;
+    return `${this.services.pagesUrl ?? ""}/p/${this.services.workspace}/${slug}`;
   }
 
   /** The link that shows its owner the newest version, whatever visitors see. */

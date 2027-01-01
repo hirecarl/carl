@@ -322,7 +322,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     };
   }
 
-  /** Published pages (ADR 0057). `pages` is missing where the deployment has no address for them. */
+  /** Published pages (ADR 0057). `overview` is missing where the deployment has no address for them. */
   async pages(raw: Caller) {
     const input = caller.parse(raw);
     const found = await this.#member(input);

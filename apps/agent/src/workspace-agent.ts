@@ -605,30 +605,30 @@ export class WorkspaceAgent extends Agent<Env> {
       const entry = { id: crypto.randomUUID(), at: Date.now(), actor, detail, link: null };
       this.audit.record(org, entry);
     };
-    if (config.pagesUrl)
-      this.pages = new WorkspacePages({
-        storage: this.ctx.storage,
-        workspace: account,
-        pagesUrl: config.pagesUrl,
-        signIn: config.CARL_MODE === "hosted",
-        currentOrg,
-        mayOpen: async (member) => {
-          const role = await chat.memberRole(account, member);
-          return (role === "admin" || role === "member") && this.mayUseCarl(account, member);
-        },
-        isPublicChannel: async (channelId) => {
-          try {
-            const channel = await new SlackChannels((await mode.credentials(account)).token).info(
-              channelId,
-            );
-            return channel?.id === channelId && channel.is_ext_shared !== true;
-          } catch (error) {
-            logger.warn("pages.channel.lookup_failed", { code: errorCode(error) });
-            return false;
-          }
-        },
-        audit: auditOrFail,
-      });
+    // Also without an address for pages, so pages from before still expire and are deleted.
+    this.pages = new WorkspacePages({
+      storage: this.ctx.storage,
+      workspace: account,
+      pagesUrl: config.pagesUrl,
+      signIn: config.CARL_MODE === "hosted",
+      currentOrg,
+      mayOpen: async (member) => {
+        const role = await chat.memberRole(account, member);
+        return (role === "admin" || role === "member") && this.mayUseCarl(account, member);
+      },
+      isPublicChannel: async (channelId) => {
+        try {
+          const channel = await new SlackChannels((await mode.credentials(account)).token).info(
+            channelId,
+          );
+          return channel?.id === channelId && channel.is_ext_shared !== true;
+        } catch (error) {
+          logger.warn("pages.channel.lookup_failed", { code: errorCode(error) });
+          return false;
+        }
+      },
+      audit: auditOrFail,
+    });
     this.api = new WorkspaceApi({
       storage: this.ctx.storage,
       workspace: account,
@@ -1446,6 +1446,7 @@ export class WorkspaceAgent extends Agent<Env> {
 
   private pagesFor(workspace: WorkspaceId) {
     if (this.wipe.blocks()) throw new ValidationError("This workspace's data is being deleted");
+    if (!this.config.pagesUrl) throw new ConfigError("CARL_PAGES_URL isn't set");
     return this.owned(workspace, this.pages, "Workspace pages");
   }
 
