@@ -38,12 +38,12 @@ describe("job tools", () => {
     const jobs = commands();
     const gate = new ToolGate(true);
     const { tools } = jobTools(jobs, gate, () => false);
-    await tools.manage_job.execute?.({ action: "list" }, options);
-    await tools.manage_job.execute?.({ action: "view", id: "abcdef" }, options);
+    await tools.manage_job.execute({ action: "list" }, options);
+    await tools.manage_job.execute({ action: "view", id: "abcdef" }, options);
     expect(jobs.manage).toHaveBeenCalledTimes(2);
     expect(gate.pending).toBeUndefined();
 
-    await tools.manage_job.execute?.({ action: "set_cap", id: "abcdef", value: "$900" }, options);
+    await tools.manage_job.execute({ action: "set_cap", id: "abcdef", value: "$900" }, options);
     expect(jobs.manage).toHaveBeenCalledTimes(2);
     expect(gate.pending).toMatchObject({
       kind: "carl",
@@ -55,7 +55,7 @@ describe("job tools", () => {
   it("asks before it drafts a job once the task read outside content", async () => {
     const jobs = commands();
     const gate = new ToolGate(true, true);
-    await jobTools(jobs, gate, () => false).tools.create_job.execute?.(draft, options);
+    await jobTools(jobs, gate, () => false).tools.create_job.execute(draft, options);
     expect(jobs.create).not.toHaveBeenCalled();
     expect(gate.pending).toMatchObject({ tool: "create_job" });
   });
@@ -64,10 +64,10 @@ describe("job tools", () => {
     const inChannel = commands();
     const gate = new ToolGate(true);
     const refused = jobTools(inChannel, gate, () => true).tools.create_job;
-    await expect(refused.execute?.(draft, options)).resolves.toContain("private connection");
+    await expect(refused.execute(draft, options)).resolves.toContain("private connection");
     expect(inChannel.create).not.toHaveBeenCalled();
     const inDm = commands(true);
-    await jobTools(inDm, gate, () => true).tools.create_job.execute?.(draft, options);
+    await jobTools(inDm, gate, () => true).tools.create_job.execute(draft, options);
     expect(inDm.create).toHaveBeenCalledOnce();
   });
 
@@ -85,6 +85,6 @@ describe("job tools", () => {
   it("tells the model when the state could not be saved", async () => {
     const job = checkIn({ update: () => Promise.reject(new Error("offline")) });
     const { update_job: tool } = jobRunTools(job).tools;
-    await expect(tool.execute?.({ notes: "x" }, options)).resolves.toContain("couldn't save");
+    await expect(tool.execute({ notes: "x" }, options)).resolves.toContain("couldn't save");
   });
 });
