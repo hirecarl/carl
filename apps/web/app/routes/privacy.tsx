@@ -70,7 +70,9 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Schedules and settings.</strong> Scheduled tasks, tool connections and workspace
-          settings that admins configure.
+          settings that admins configure, including a brand kit (logo, colours, font and tone) if an
+          admin saves one. Carl sends the kit to the code sandbox when he makes a file, and the
+          colours and tone to the model provider when he makes a file or an image.
         </li>
         <li>
           <strong>Workspace activity log.</strong> Carl keeps up to 1,000 approval decisions and

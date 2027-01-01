@@ -189,6 +189,15 @@ Workspace admins and owners set them in Carl's App Home under **Workspace instru
 
 Carl adds them after its own rules, so they cannot turn off its safety rules. Content labeled untrusted stays data, and tools keep their approvals. Changing the instructions changes the cached prompt, so the next request in each thread pays one cache write.
 
+## Brand kit
+
+Admins can save a brand kit so the files Carl makes look like yours: a logo, up to 4 colours, a font name and a short note on tone. Carl uses it for documents, decks, PDFs and charts from the analysis sandbox, and mentions the colours and tone when he makes images. Ask for a file without branding to get a plain one.
+
+- On hosted Carl, set it on the dashboard's Instructions page. The logo must be a PNG or JPEG of up to 256 KB and 4,000 pixels a side.
+- On self-hosted Carl, set the colours, font and tone in App Home under **Brand kit**. Self-hosted installs can't add a logo yet.
+
+The font applies to Word and PowerPoint files, and shows only where that font is installed. PDFs and charts use Carl's own font. Deleting the workspace's data deletes the kit, and so does uninstalling hosted Carl. See [ADR 0061](../../docs/adr/0061-question-buttons-and-brand-kit.md).
+
 ## Who can use Carl
 
 Every full member of the Slack workspace can use Carl by default. Workspace admins and owners can limit this to chosen members, up to 100, in Carl's App Home or, on hosted Carl, on the dashboard's Instructions page. Admins and owners can always use Carl. A schedule owned by a member who was left out pauses, and admins get a message. Slack guests and members from other organizations can't use Carl.
