@@ -9,7 +9,14 @@ const model = {
   unchecked: "Could not check",
   skipped: "Not checked",
 };
-const events = { received: "Received", none: "None yet", unchecked: "Could not check" };
+const events = {
+  received: "Received",
+  "last-day": "Received in the last day",
+  "last-week": "Received in the last week",
+  stale: "Last received over a week ago",
+  none: "None yet",
+  unchecked: "Could not check",
+};
 
 export function statusCard(status: SetupStatus) {
   return html`<section class="card">
@@ -20,10 +27,15 @@ export function statusCard(status: SetupStatus) {
       <span>Slack events: <strong>${events[status.events]}</strong></span>
     </p>
     ${
-      status.events === "none"
+      status.events === "none" || status.events === "stale"
         ? html`<p>
-            Check the Request URL in Slack's Event Subscriptions and the signing secret in your
-            Worker settings. Invite Carl to a channel or send Carl a DM.
+            ${
+              status.events === "stale"
+                ? "This is normal if nobody has written to Carl. Otherwise, check"
+                : "Check"
+            }
+            the Request URL in Slack's Event Subscriptions and the signing secret in your Worker
+            settings.${status.events === "none" ? " Invite Carl to a channel or send Carl a DM." : ""}
           </p>`
         : ""
     }
