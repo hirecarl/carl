@@ -153,7 +153,7 @@ function message(team: WorkspaceId, userId: MemberId, text: string): InboundMess
 
 it("looks up member override, then workspace default, then configuration", async () => {
   const { team, stub, limitOf } = await workspace("T_PRECEDENCE");
-  const configDefault = hosted ? undefined : 50_000;
+  const configDefault = hosted ? undefined : 100_000;
   expect(await limitOf(alice)).toBe(configDefault);
   const setDefault = (setting: Parameters<typeof stub.setDefaultMemberLimit>[0]["setting"]) =>
     stub.setDefaultMemberLimit({ workspaceId: team, setBy: admin, setting });
@@ -215,23 +215,23 @@ it("enforces a stored member limit in the reserve step at the exact boundary", a
 selfHostIt("alerts admins once per threshold of the monthly cap", async () => {
   const { team, stub, reserve, spend } = await workspace("T_ALERTS");
   await stub.setDefaultMemberLimit({ workspaceId: team, setBy: admin, setting: { kind: "none" } });
-  const first = await spend(alice, 50_000);
+  const first = await spend(alice, 100_000);
   await vi.waitFor(() => {
     expect(adminDms()).toHaveLength(1);
   });
-  expect(adminDms()[0]).toContain("used 50% of its monthly cap ($0.05 of $0.10)");
-  await stub.settle(first, microUsd(50_000));
-  await spend(bob, 30_000);
+  expect(adminDms()[0]).toContain("used 50% of its monthly cap ($0.10 of $0.20)");
+  await stub.settle(first, microUsd(100_000));
+  await spend(bob, 60_000);
   await vi.waitFor(() => {
     expect(adminDms()).toHaveLength(2);
   });
   expect(adminDms()[1]).toContain("used 80%");
-  await expect(reserve(bob, 20_001)).resolves.toEqual({ kind: "spend_limit", scope: "workspace" });
+  await expect(reserve(bob, 40_001)).resolves.toEqual({ kind: "spend_limit", scope: "workspace" });
   await vi.waitFor(() => {
     expect(adminDms()).toHaveLength(3);
   });
   expect(adminDms()[2]).toContain("used 100%");
-  await reserve(bob, 20_001);
+  await reserve(bob, 40_001);
   await stub.weeklyUsageReport();
   // The weekly report runs after the queued alert check, so a duplicate would come first.
   expect(adminDms()).toHaveLength(4);
@@ -241,7 +241,7 @@ selfHostIt("alerts admins once per threshold of the monthly cap", async () => {
 selfHostIt("names only the highest threshold crossed by one settle", async () => {
   const { team, stub, spend } = await workspace("T_ALERT_JUMP");
   await stub.setDefaultMemberLimit({ workspaceId: team, setBy: admin, setting: { kind: "none" } });
-  await spend(alice, 85_000);
+  await spend(alice, 170_000);
   await stub.weeklyUsageReport();
   expect(adminDms()).toHaveLength(2);
   expect(adminDms()[0]).toContain("used 80%");

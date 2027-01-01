@@ -48,8 +48,8 @@ function loopProject(mode: "hosted" | "selfhost") {
                 }
               : {
                   SLACK_BOT_TOKEN: "fixture-slack-bot",
-                  MONTHLY_CAP_USD: "0.1",
-                  DEFAULT_MEMBER_LIMIT_USD: "0.05",
+                  MONTHLY_CAP_USD: "0.2",
+                  DEFAULT_MEMBER_LIMIT_USD: "0.1",
                 }),
           },
         },
@@ -111,7 +111,7 @@ export default defineConfig({
               bindings: {
                 ...bindings,
                 SLACK_BOT_TOKEN: "fixture-slack-bot",
-                MONTHLY_CAP_USD: "0.05",
+                MONTHLY_CAP_USD: "0.1",
                 KNOWLEDGE_MODEL_ID: "claude-haiku-5-5",
                 // Pre-registered OAuth clients. Asana stays unset for the "not set up" path.
                 MCP_GOOGLE_CLIENT_ID: "fixture-google-client",

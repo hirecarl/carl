@@ -1038,7 +1038,7 @@ it("reports an unpriced OpenRouter model without opening a stream or writing led
 it("posts a limit message without calling the model or reserving again at the cap", async () => {
   const job = await ingest("T_cap", "Ev_at_cap");
   const { workspaceId: team } = job.message;
-  const amount = microUsd(50_000);
+  const amount = microUsd(100_000);
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
   const seed = await workspace.reserve({
     workspaceId: team,
@@ -1058,7 +1058,7 @@ it("posts a limit message without calling the model or reserving again at the ca
   await vi.waitFor(() => {
     expect(alerts()).toHaveLength(1);
   });
-  expect(alerts()[0]?.body.get("text")).toContain("used 100% of its monthly cap ($0.05 of $0.05)");
+  expect(alerts()[0]?.body.get("text")).toContain("used 100% of its monthly cap ($0.10 of $0.10)");
   const thread = requests.filter(
     ({ method, body }) =>
       !["users.list", "conversations.open", "users.info"].includes(method) &&
