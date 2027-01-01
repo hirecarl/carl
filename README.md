@@ -116,6 +116,8 @@ To choose a model for this schedule, use `@Carl every Monday at 9 with claude-op
 
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
 
+Use `@Carl schedules` to find the ID of a schedule you created. Change it with `@Carl schedule <id> task: <new task>`, `@Carl schedule <id> time: <new timing>` or `@Carl schedule <id> model <model id|default>`. Reply `confirm` in the preview's thread to save the change.
+
 **4. Notes to action items.** Needs no integrations.
 
 ```text

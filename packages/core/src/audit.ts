@@ -80,6 +80,7 @@ export const auditSetting = z.discriminatedUnion("kind", [
     kind: z.literal("schedule"),
     action: z.enum([
       "created",
+      "changed",
       "paused",
       "resumed",
       "deleted",

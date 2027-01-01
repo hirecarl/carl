@@ -78,6 +78,7 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
     case "schedule": {
       const actions = {
         created: "created",
+        changed: "changed",
         paused: "paused",
         resumed: "resumed",
         deleted: "deleted",

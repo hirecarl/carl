@@ -100,6 +100,7 @@ import type {
 import {
   draftOwner,
   draftSchedule,
+  scheduleEditDraft,
   newSchedule,
   handoverDecision,
   handoverRequest,
@@ -976,6 +977,20 @@ export class WorkspaceAgent extends Agent<Env> {
       throw new ValidationError("Schedule destination does not match the draft thread");
     }
     return this.schedulesFor(scope.workspaceId).saveDraft(scope, value);
+  }
+
+  scheduleForEdit(owner: DraftOwner, id: string) {
+    const scope = draftOwner.parse(owner);
+    const { scheduleId } = scheduleLookup.parse({ workspaceId: scope.workspaceId, scheduleId: id });
+    return Promise.resolve(this.schedulesFor(scope.workspaceId).scheduleForEdit(scope, scheduleId));
+  }
+
+  saveScheduleEditDraft(owner: DraftOwner, draft: z.input<typeof scheduleEditDraft>) {
+    const scope = draftOwner.parse(owner);
+    return this.schedulesFor(scope.workspaceId).saveEditDraft(
+      scope,
+      scheduleEditDraft.parse(draft),
+    );
   }
 
   confirmScheduleDraft(owner: DraftOwner) {

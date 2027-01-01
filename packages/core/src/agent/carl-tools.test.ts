@@ -125,6 +125,17 @@ it.each(["Jan 31", null])("sets the end date to %s", async (endDate) => {
   expect(commands.manageSchedule).toHaveBeenCalledExactlyOnceWith(input);
 });
 
+it.each([
+  ["set_task", "Summarize support tickets"],
+  ["set_time", "every 30 minutes"],
+  ["set_model", "default"],
+] as const)("forwards the edit action %s and its value", async (action, value) => {
+  const { commands, tools } = setup();
+  const input = { id: "abcdef", action, value };
+  await executeTool(tools.manage_schedule.execute, input);
+  expect(commands.manageSchedule).toHaveBeenCalledExactlyOnceWith(input);
+});
+
 it("saves a fact", async () => {
   const { commands, tools } = setup();
   const input = { fact: "The team meets on Mondays" };

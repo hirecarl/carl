@@ -457,7 +457,7 @@ export class ThreadAgent extends Agent<Env> {
         };
         const pauseUnavailable = async (
           pause: NonNullable<ScheduleFinish["pause"]>,
-          failure?: Pick<ScheduleFinish, "unavailableConnectionId" | "reason">,
+          failure?: Pick<ScheduleFinish, "unavailableConnectionId" | "unavailableModel" | "reason">,
         ) => {
           started = true;
           failedEarly();
@@ -470,7 +470,7 @@ export class ThreadAgent extends Agent<Env> {
             provider: modelOverride.provider,
             modelId: modelOverride.id,
           });
-          await pauseUnavailable("model_unavailable");
+          await pauseUnavailable("model_unavailable", { unavailableModel: modelOverride });
           return;
         }
         // Recheck access as the creator before posting or charging. RPC errors retry the run.
@@ -1192,6 +1192,7 @@ export class ThreadAgent extends Agent<Env> {
               memberId: row.requester,
               isAdmin: false,
               action: "pause",
+              unavailableModel: modelOverride,
             });
           }
           await wiring.chat.postPrivateMessage(

@@ -59,6 +59,7 @@ function loopProject(mode: "hosted" | "selfhost") {
       include: [
         "test/hosted-loop.test.ts",
         "test/schedule-loop.test.ts",
+        "test/schedule-edit.test.ts",
         "test/spend-loop.test.ts",
         "test/schedule-mcp.test.ts",
         "test/connections-api.test.ts",
@@ -115,6 +116,7 @@ export default defineConfig({
           exclude: [
             "test/hosted-loop.test.ts",
             "test/schedule-loop.test.ts",
+            "test/schedule-edit.test.ts",
             "test/spend-loop.test.ts",
             "test/schedule-mcp.test.ts",
             "test/connections-api.test.ts",

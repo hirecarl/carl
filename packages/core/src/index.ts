@@ -31,6 +31,8 @@ export {
   chatCommand,
   isScheduleRequest,
   parseSchedule,
+  parseScheduleTiming,
+  reminderPrompt,
   parseScheduleEndDate,
   resolveScheduleModel,
   schedulePrompt,
@@ -43,6 +45,7 @@ export {
   formatScheduleEnd,
   nextFire,
   scheduleRule,
+  clockScheduleRule,
   githubScheduleEvent,
   githubScheduleRepo,
   scheduleZone,
@@ -92,6 +95,7 @@ export {
   connectionAction,
   memoryAction,
   scheduleAction,
+  scheduleEditAction,
   toolAccess,
 } from "./commands.js";
 export type { CarlToolName } from "./commands.js";

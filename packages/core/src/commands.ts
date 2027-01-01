@@ -7,6 +7,7 @@ import { z } from "zod";
 export const connectionAction = z.enum(["reconnect", "enable", "disable", "disconnect"]);
 export const toolAccess = z.enum(["allow", "deny", "ask"]);
 export const scheduleAction = z.enum(["run", "pause", "resume", "delete"]);
+export const scheduleEditAction = z.enum(["set_task", "set_time", "set_model"]);
 export const memoryAction = z.enum(["edit", "delete"]);
 
 const connectionActions = connectionAction.options.join("|");
@@ -26,6 +27,9 @@ export const commandUsage = {
   githubSchedule: "on github issue opened in owner/repo label bug: summarize the issue",
   schedules: "schedules",
   manageSchedule: `schedule ${scheduleAction.options.join("|")} <id>`,
+  setScheduleTask: "schedule <id> task: <new task>",
+  setScheduleTime: "schedule <id> time: <new timing>",
+  setScheduleModel: "schedule <id> model <model id|default>",
   setScheduleEnd: "schedule <id> until <date>",
   clearScheduleEnd: "schedule <id> no end date",
   scheduleRuns: "schedule runs <id>",

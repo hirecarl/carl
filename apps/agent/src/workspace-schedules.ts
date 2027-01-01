@@ -25,16 +25,24 @@ import { ScheduleFollowers } from "./schedule-followers.js";
 import type { FollowerServices } from "./schedule-followers.js";
 import { ScheduleUnread } from "./schedule-unread.js";
 import type { UnreadServices } from "./schedule-unread.js";
+import { sameModel } from "./model-choices.js";
 import { scheduleModelError } from "./model-policy.js";
 import type { ScheduleModelPolicy } from "./model-policy.js";
 import { scheduleCapNotice } from "./schedule-report.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
+  applyScheduleEdit,
+  encodeScheduleConnections,
+  encodeScheduleRule,
+  isCadence,
+  scheduleEditTiming,
+} from "./schedule-edits.js";
+import {
   scheduleHistoryRow,
   scheduleOccurrence,
   scheduleRecord,
   scheduleTrigger,
-  storedDraft,
+  storedScheduleDraft,
   handoverRequest,
   handoverDecision,
 } from "./schedule-records.js";
@@ -46,6 +54,7 @@ import type {
   ScheduleAnchor,
   ScheduleApprovalFailure,
   ScheduleChange,
+  ScheduleEditDraft,
   ScheduleEndDateChange,
   ScheduleFinish,
   ScheduleGitHubCall,
@@ -214,6 +223,9 @@ type ConfirmResult =
   | { kind: "elapsed" }
   | ModelRefusal
   | ConnectionRefusal
+  | { kind: "edit_conflict"; reason: "missing" | "forbidden" | "stale"; id: string }
+  | { kind: "edit_refused"; error: string }
+  | { kind: "edited"; schedule: ScheduleRecord }
   | {
       kind: "saved";
       schedule: ScheduleRecord;
@@ -307,11 +319,16 @@ async function newWebhook() {
   return { secret, hash: await webhookHash(secret) };
 }
 
-/** Interval and watch rules, which older deployments don't know. */
-function isCadence(
-  rule: ScheduleRecord["rule"],
-): rule is Extract<ScheduleRecord["rule"], { minutes: number }> {
-  return rule.kind === "interval" || rule.kind === "watch";
+/** Whether an edit already removed the connection or model that stopped an older run. */
+function editedAway(
+  { connectionIds, model }: ScheduleRecord,
+  {
+    unavailableConnectionId,
+    unavailableModel: used,
+  }: Partial<Pick<ScheduleFinish, "unavailableConnectionId" | "unavailableModel">>,
+) {
+  if (unavailableConnectionId) return !connectionIds.includes(unavailableConnectionId);
+  return used !== undefined && !(model && sameModel(model, used));
 }
 
 /** Incoming event runs avoid timer keys (whole seconds) and manual keys (a minute plus 1 ms). */
@@ -370,6 +387,7 @@ export class WorkspaceSchedules {
       sql`ALTER TABLE schedules ADD COLUMN cap_notified_at INTEGER`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
+    if (!columns.has("edited_by")) sql`ALTER TABLE schedules ADD COLUMN edited_by TEXT`;
     // An interval or watch rule. `rule` holds a timerless webhook rule an older deployment can read.
     if (!columns.has("cadence")) sql`ALTER TABLE schedules ADD COLUMN cadence TEXT`;
     if (!columns.has("revision"))
@@ -401,6 +419,10 @@ export class WorkspaceSchedules {
     sql`CREATE TRIGGER IF NOT EXISTS schedule_connections_revision
       AFTER UPDATE OF connection_ids ON schedules
       WHEN OLD.connection_ids IS NOT NEW.connection_ids
+      BEGIN UPDATE schedules SET revision = revision + 1 WHERE id = NEW.id; END`;
+    sql`CREATE TRIGGER IF NOT EXISTS schedule_cadence_revision
+      AFTER UPDATE OF cadence ON schedules
+      WHEN OLD.cadence IS NOT NEW.cadence
       BEGIN UPDATE schedules SET revision = revision + 1 WHERE id = NEW.id; END`;
     // Keep past offer IDs tied to their recipients so old Slack buttons can still get a reply.
     sql`CREATE TABLE IF NOT EXISTS schedule_offers (
@@ -529,11 +551,57 @@ export class WorkspaceSchedules {
           this.dropDraft(owner);
           return refusal;
         }
-        this.sql`INSERT INTO schedule_drafts (key, payload, expires_at)
-        VALUES (${draftKey(owner)}, ${JSON.stringify({ ...draft, orgId: owner.orgId ?? null })}, ${Date.now() + draftTtlMs})
-        ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
+        this.writeDraft(owner, draft);
       });
     });
+  }
+
+  private writeDraft(owner: DraftOwner, draft: DraftSchedule | ScheduleEditDraft) {
+    this.sql`INSERT INTO schedule_drafts (key, payload, expires_at)
+      VALUES (${draftKey(owner)}, ${JSON.stringify({ ...draft, orgId: owner.orgId ?? null })}, ${Date.now() + draftTtlMs})
+      ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
+  }
+
+  scheduleForEdit(
+    owner: DraftOwner,
+    scheduleId: string,
+    expectedRevision?: number,
+  ): "missing" | "forbidden" | "stale" | { schedule: ScheduleRecord; revision: number } {
+    const schedule = this.getInOrg(scheduleId, owner.orgId);
+    if (!schedule) return "missing";
+    const revision = this.revision(scheduleId);
+    if (expectedRevision !== undefined && revision !== expectedRevision) return "stale";
+    if (schedule.creator !== owner.memberId) return "forbidden";
+    return { schedule, revision };
+  }
+
+  saveEditDraft(owner: DraftOwner, draft: ScheduleEditDraft) {
+    return this.inDraftOrder(owner, () =>
+      this.serialize(async () => {
+        const target = this.scheduleForEdit(owner, draft.scheduleId, draft.revision);
+        if (typeof target === "string") return target;
+        const { schedule } = target;
+        const refusal = await this.editRefusal(schedule, draft.edit);
+        if (refusal) return refusal;
+        if (draft.edit.kind === "time") {
+          const timing = scheduleEditTiming(schedule, draft.edit.rule, Date.now());
+          if ("error" in timing) return timing;
+        }
+        this.writeDraft(owner, draft);
+      }),
+    );
+  }
+
+  /** Checks only what the edit changes, so one broken setting can't block fixing another. */
+  private async editRefusal(schedule: ScheduleRecord, edit: ScheduleEditDraft["edit"]) {
+    const { creator, channelId, orgId } = schedule;
+    if (edit.kind === "model") return (await this.prepareModelCheck(creator, edit.model))?.();
+    if (edit.kind === "task")
+      return this.connectionRefusal(
+        { memberId: creator, channelId },
+        orgId ?? undefined,
+        edit.connectionIds,
+      );
   }
 
   private watchRefusal({ rule }: Pick<DraftSchedule, "rule">) {
@@ -574,7 +642,7 @@ export class WorkspaceSchedules {
     const row = this.sql`SELECT payload FROM schedule_drafts
       WHERE key = ${draftKey(owner)} AND expires_at > ${Date.now()}`[0];
     if (!row) return;
-    const draft = storedDraft.parse(JSON.parse(draftRow.parse(row).payload));
+    const draft = storedScheduleDraft.parse(JSON.parse(draftRow.parse(row).payload));
     if (draft.orgId === (owner.orgId ?? null)) return draft;
   }
 
@@ -607,12 +675,13 @@ export class WorkspaceSchedules {
     return this.inDraftOrder<ConfirmResult>(owner, async () => {
       const current = this.readDraft(owner);
       if (!current) return { kind: "missing" };
+      if ("edit" in current) return this.serialize(() => this.confirmEdit(owner));
       const channelRefusal = await this.slackChannelRefusal(owner, current);
       if (channelRefusal) return channelRefusal;
       const checkModel = await this.prepareModelCheck(owner.memberId, current.model);
       return this.serialize(async () => {
         const draft = this.readDraft(owner);
-        if (!draft) return { kind: "missing" };
+        if (!draft || "edit" in draft) return { kind: "missing" };
         const refusal =
           this.watchRefusal(draft) ??
           checkModel?.() ??
@@ -635,6 +704,30 @@ export class WorkspaceSchedules {
         return { kind: "saved", schedule, secret: webhook?.secret };
       });
     });
+  }
+
+  private async confirmEdit(owner: DraftOwner): Promise<ConfirmResult> {
+    const draft = this.readDraft(owner);
+    if (!draft || !("edit" in draft)) return { kind: "missing" };
+    const { scheduleId: id, edit } = draft;
+    const target = this.scheduleForEdit(owner, id, draft.revision);
+    if (typeof target === "string") {
+      this.dropDraft(owner);
+      return { kind: "edit_conflict", reason: target, id };
+    }
+    const refusal = await this.editRefusal(target.schedule, edit);
+    if (refusal) return refusal;
+    const invalid = await applyScheduleEdit(this.storage, this.services, target.schedule, edit);
+    this.dropDraft(owner);
+    if (invalid) return { kind: "edit_refused", error: invalid.error };
+    // The creator hears about a failure once until a run succeeds. An edit may not have fixed it.
+    this.sql`UPDATE schedules SET failure_notified = 0, edited_by = ${owner.memberId}
+      WHERE id = ${id}`;
+    this.pendingFailureNotices.delete(id);
+    const schedule = this.get(id);
+    if (!schedule) throw new UpstreamError("The saved schedule could not be read");
+    this.services.audit(owner.orgId, owner.memberId, { kind: "schedule", action: "changed", id });
+    return { kind: "edited", schedule };
   }
 
   /**
@@ -672,20 +765,17 @@ export class WorkspaceSchedules {
     const now = Date.now();
     let id = shortId();
     while (this.get(id)) id = shortId();
-    const cadence = isCadence(draft.rule) ? JSON.stringify(draft.rule) : null;
-    const rule = cadence === null ? JSON.stringify(draft.rule) : '{"kind":"webhook"}';
+    const { rule, cadence } = encodeScheduleRule(draft.rule);
     const timer =
       next === null
         ? null
         : await this.services.arm({ scheduleId: id, occurrence: next }, cadence !== null);
-    // The old single column too, so a rolled-back deployment keeps a lone connection.
-    const [first = null, second] = draft.connectionIds;
-    const legacyId = second === undefined ? first : null;
+    const { legacyId, connectionIds } = encodeScheduleConnections(draft.connectionIds);
     this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, connection_ids, prompt, tz, rule, status,
         next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model, cadence
       ) VALUES (
-        ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${legacyId}, ${JSON.stringify(draft.connectionIds)},
+        ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${legacyId}, ${connectionIds},
         ${draft.prompt}, ${draft.tz}, ${rule}, 'active', ${next}, ${timer}, ${now}, ${now},
         ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)},
         ${cadence}
@@ -784,11 +874,15 @@ export class WorkspaceSchedules {
 
   /** The schedule if the change's member may change it: its creator or an admin. */
   private changeable(change: Omit<ScheduleChange, "action">) {
-    const schedule = this.get(change.scheduleId);
-    if (schedule?.orgId !== (change.orgId ?? null) || schedule.status === "deleted")
-      return "missing";
+    const schedule = this.getInOrg(change.scheduleId, change.orgId);
+    if (!schedule) return "missing";
     if (schedule.creator !== change.memberId && !change.isAdmin) return "forbidden";
     return schedule;
+  }
+
+  private getInOrg(id: string, orgId: OrgId | undefined) {
+    const schedule = this.get(id);
+    if (schedule?.orgId === (orgId ?? null) && schedule.status !== "deleted") return schedule;
   }
 
   private revision(id: string) {
@@ -981,6 +1075,7 @@ export class WorkspaceSchedules {
             : "pending";
         }
         case "pause":
+          if (change.unavailableModel && editedAway(schedule, change)) return schedule.status;
           if (schedule.status !== "done") {
             await this.stop(schedule, "paused", change.memberId);
             return "paused";
@@ -1516,8 +1611,13 @@ export class WorkspaceSchedules {
     if (!schedule || schedule.status === "deleted" || schedule.status === "paused")
       return { kind: "skip" };
     const now = Date.now();
+    // A run queued before a handover keeps its owner, unless someone else has since edited the
+    // schedule. Then it runs as the current owner, never with another member's text.
     const rows = this.sql`UPDATE schedule_runs SET state = 'running',
-      attempts = attempts + 1, updated_at = ${now}
+      attempts = attempts + 1, updated_at = ${now},
+      owner = CASE WHEN owner IS NOT NULL AND EXISTS (SELECT 1 FROM schedules
+          WHERE id = ${scheduleId} AND edited_by IS NOT NULL AND edited_by <> schedule_runs.owner)
+        THEN ${schedule.creator} ELSE owner END
       WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence} AND attempts < ${maxRunAttempts}
         AND (state = 'queued' OR (state = 'running' AND updated_at <= ${now - staleRunMs}))
       RETURNING attempts, anchor_ts AS anchorTs, trigger, payload, owner`;
@@ -1588,7 +1688,9 @@ export class WorkspaceSchedules {
           this.pendingFailureNotices.delete(scheduleId);
         }
         const failed = result === "failed" || result === "limited";
-        const shouldPause = outcome === "limited" || pause !== undefined;
+        const shouldPause =
+          outcome === "limited" ||
+          (pause !== undefined && !(schedule && editedAway(schedule, request)));
         if (!failed && !shouldPause) return;
         if (!schedule || schedule.status === "deleted") return;
         const paused =
