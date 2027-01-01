@@ -15,6 +15,8 @@ import {
   scheduleRuns,
 } from "./schedule-commands.js";
 import { draftScheduleEdit } from "./schedule-edit-commands.js";
+import { draftJob, manageJob } from "./job-commands.js";
+import { isApiTask } from "./public-api/contracts.js";
 import type { ScheduleCommands } from "./schedule-preview.js";
 import { changeSkillText } from "./skill-commands.js";
 import { errorCode } from "./wiring/config.js";
@@ -181,5 +183,36 @@ export function carlCommands(message: InboundMessage, wiring: ThreadWiring): Car
       run("change_skill", async () =>
         changeSkillText(await workspace(), { workspaceId, orgId, memberId }, input),
       ),
+    // An API request has nobody in the thread to confirm a job or answer its questions.
+    ...(!isApiTask(eventId) && {
+      jobs: {
+        inDm: channelId.startsWith("D"),
+        create: (input) =>
+          run("create_job", () =>
+            draftJob(
+              message,
+              {
+                ...schedules,
+                ownKey: wiring.ownKey,
+                post: async (text) => {
+                  await chat.postMessage(ref, text);
+                },
+                ...(mcp && {
+                  routeConnections: (connectionIds) =>
+                    mcp.scheduleRoute({ actor: { memberId, orgId }, connectionIds }),
+                }),
+              },
+              input,
+            ),
+          ),
+        manage: (input) =>
+          run(
+            "manage_job",
+            async () =>
+              (await manageJob(message, schedules, input)) ??
+              "I couldn't find that job. Use `jobs` to check the ID.",
+          ),
+      },
+    }),
   };
 }

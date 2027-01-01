@@ -120,6 +120,8 @@ For a temporary schedule, put `until Jan 31` after the time and before the comma
 
 Use `@Carl schedules` to find the ID of a schedule you created. Change it with `@Carl schedule <id> task: <new task>`, `@Carl schedule <id> time: <new timing>` or `@Carl schedule <id> model <model id|default>`. Reply `confirm` in the preview's thread to save the change.
 
+For a goal that takes days, tell Carl what you want and when it is done, such as `@Carl work on getting a price from all ten suppliers by Jan 31, and spend at most $20`. He posts a plan for you to `confirm`. See [Jobs](apps/agent/README.md#jobs).
+
 **4. Notes to action items.** Needs no integrations.
 
 ```text

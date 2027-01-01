@@ -120,6 +120,17 @@ export class WorkspaceLedger implements Ledger {
     return rows.map(({ id }) => reservationId.parse(id));
   }
 
+  /** What a member's tasks with this ID prefix settled, plus what they still hold. */
+  spentOn(member: MemberId, prefix: string) {
+    const [row] = this.sql`SELECT COALESCE(SUM(amount_micro_usd), 0) AS amount
+      FROM ledger_entries AS entry
+      WHERE member_id = ${member} AND task_id >= ${prefix} AND task_id < ${`${prefix}\uffff`}
+        AND (kind = 'settle' OR (kind = 'reserve' AND NOT EXISTS (
+          SELECT 1 FROM ledger_entries AS closed
+          WHERE closed.reservation_id = entry.reservation_id AND closed.kind <> 'reserve')))`;
+    return ledgerRow.pick({ amount: true }).parse(row).amount;
+  }
+
   paidSettlementKeys(since: number) {
     const entries = this.sql`
       SELECT idempotencyKey FROM ledger_rows

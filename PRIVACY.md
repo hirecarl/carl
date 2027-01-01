@@ -14,6 +14,8 @@ Carl keeps a 30-day list of when and where each member asked him for something, 
 
 Carl checks Slack replies and reactions on scheduled posts and keeps only the IDs and timestamps needed for those checks.
 
+For a job, Carl stores the goal, the plan, short notes, and any question and answer, so the next check-in can go on. They show only in the conversation the job runs in, or to its owner in a direct message with Carl. Carl deletes them on uninstall.
+
 Carl stores the skills that members save, and sends a skill's text to the configured model provider when a task uses it. A personal skill is visible only to the member who saved it, and workspace admins can't read it in Carl. Carl deletes proposals nobody approves after 30 days, and all skills and proposals on uninstall.
 
 When Carl uses a website for a member, the page loads in a temporary browser at Cloudflare. Carl sends page text to the configured model provider and posts screenshots in the thread when asked. While the member has control, Carl can't read the page, so passwords and codes they type go only to Cloudflare's browser and the site. Afterwards, what Carl reads from a signed-in page can appear in the conversation. Carl keeps no recording, and cookies and sign-ins are gone when the browser closes, after at most 20 minutes. An approval request holds what Carl would type into a page, like other approval requests.

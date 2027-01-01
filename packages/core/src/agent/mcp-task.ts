@@ -20,7 +20,6 @@ import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
-import { carlTools } from "./carl-tools.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
@@ -28,6 +27,7 @@ import {
   parseCallName,
   searchResultText,
 } from "./connection-tools.js";
+import { taskHelpers } from "./helper-tools.js";
 import { startingMessages, stoppedMessage } from "./run-task.js";
 import { startedOutside } from "./schedule-tools.js";
 import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
@@ -152,7 +152,9 @@ export async function runMcpTask(
   const outside = startedOutside(task, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   let grantUntrusted =
-    (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
+    (saved !== undefined && saved.grantUntrusted !== false) ||
+    Boolean(task.schedule?.notes) ||
+    task.schedule?.job !== undefined;
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
@@ -176,6 +178,19 @@ export async function runMcpTask(
     return searchResultText(result);
   };
 
+  // Every call, also a helper's, carries who asks and what the task has read so far.
+  const callTool = (
+    request: Pick<McpToolRequest, "connectionId" | "tool" | "args" | "deadline" | "readOnly">,
+  ) =>
+    deps.callTool({
+      taskId: id,
+      actor,
+      ...request,
+      ...outsideTrigger,
+      ...(gate.readUntrusted ? {} : { readUntrusted: false }),
+      grantUntrusted,
+    });
+
   const call = async (name: string, args: McpArguments, toolCallId: string) => {
     const parsed = parseCallName(name);
     if (!parsed.success)
@@ -191,20 +206,8 @@ export async function runMcpTask(
     calls++;
     if (entry.private) privateReply = true;
     const readOnly = task.schedule?.testRun ? { readOnly: true as const } : {};
-    const trust = gate.readUntrusted ? {} : { readUntrusted: false };
     const result = await withAbort(signal, () =>
-      deps.callTool({
-        taskId: id,
-        actor,
-        connectionId,
-        tool,
-        args,
-        deadline: browser.limits.deadline,
-        ...outsideTrigger,
-        ...trust,
-        grantUntrusted,
-        ...readOnly,
-      }),
+      callTool({ connectionId, tool, args, deadline: browser.limits.deadline, ...readOnly }),
     );
     if (!result.ok) {
       if (result.code === "needs_auth") reconnect.add(connectionId);
@@ -276,13 +279,40 @@ export async function runMcpTask(
     isPrivate: () => privateReply,
   });
 
+  const connections = connectionList(catalog);
+  const helpers =
+    task.helpers && catalog.length
+      ? taskHelpers(deps, {
+          task,
+          gate,
+          catalog,
+          connections,
+          signal,
+          deadline: browser.limits.deadline,
+          used: saved?.helpers ?? 0,
+          search,
+          ...(results ? { read } : {}),
+          callTool,
+          resultText: (text) => mcpResultText(id, text, deps),
+          onPrivate: () => {
+            privateReply = true;
+          },
+          onOutsideContent: () => {
+            gate.markUntrusted();
+            grantUntrusted = true;
+          },
+          onReconnect: (connectionId) => reconnect.add(connectionId),
+        })
+      : undefined;
+
   const skills = await taskSkills(task, deps);
   const shared = sharedTools({
-    commands:
-      task.commands &&
-      carlTools(task.commands, gate, () => {
-        grantUntrusted = true;
-      }),
+    commands: task.commands,
+    gate,
+    isPrivate: () => privateReply,
+    onOutsideContent: () => {
+      grantUntrusted = true;
+    },
     schedule: task.schedule,
     outside,
     attachments,
@@ -292,9 +322,14 @@ export async function runMcpTask(
   });
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
+    ...helpers?.tools,
     ...shared.tools,
   };
-  const toolEstimates = [connectionToolsEstimate(Boolean(results)), ...shared.estimates];
+  const toolEstimates = [
+    connectionToolsEstimate(Boolean(results)),
+    ...(helpers ? [helpers.estimate] : []),
+    ...shared.estimates,
+  ];
 
   let answer: string | undefined;
   let finalText: string | undefined;
@@ -335,7 +370,7 @@ export async function runMcpTask(
             ...browser.instructions,
             ...(task.commands ? [commandInstruction] : []),
             ...(skills.instructions ? [skills.instructions] : []),
-            connectionList(catalog),
+            connections,
           ].join(" "),
           progress,
           signal,
@@ -384,6 +419,7 @@ export async function runMcpTask(
         calls,
         personalSkills: skills.personal,
         ...browser.state,
+        ...(helpers?.used ? { helpers: helpers.used } : {}),
         mcp,
         ...outsideTrigger,
         grantUntrusted,
@@ -431,6 +467,7 @@ export async function runMcpTask(
     });
     if (!stop?.aborted) await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
   } finally {
+    await helpers?.settled();
     await analysis.dispose();
     if (!task.privateReply) await clearTaskStatus(task, deps);
   }

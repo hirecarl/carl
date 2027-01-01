@@ -424,6 +424,28 @@ Say `use <name>` to use the API, as in `@Carl use billing to list unpaid invoice
 
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
 
+## Jobs
+
+A job is a goal Carl works on over several days. Ask for one in your own words: the goal, how to tell that it is done, and if you like an end date and the most it may spend. Carl posts a draft with a plan, a check-in rhythm, an end date and a spending cap. Reply `confirm` in that thread to start it. Nothing runs before that.
+
+Each check-in does the next part of the plan, posts a short report in the thread and saves the plan and notes for the next one. It is charged to you like any other request and asks for the same approvals. A job's approval request stays open for 7 days. If Carl asks you a question, reply in the job's thread; you don't need to mention him. Your next message there counts as the answer, unless it is a command.
+
+| Command                         | What it does                                                                              |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `jobs`                          | Lists the jobs you can see                                                                |
+| `job <id>`                      | Shows the plan, notes, cost and any open question, in the job's channel or its owner's DM |
+| `job pause\|resume\|end <id>`   | Controls a job. For its owner and workspace admins                                        |
+| `job <id> cap $20`              | Changes the spending cap. The owner only, like the commands below                         |
+| `job <id> until <date>`         | Changes the end date                                                                      |
+| `job <id> goal: <new goal>`     | Changes the goal                                                                          |
+| `job <id> rhythm: <new rhythm>` | Changes how often Carl checks in, at most once an hour                                    |
+
+A job ends when its goal is met or its end date passes. Carl pauses it when it reaches its cap or after 5 check-ins without progress. He always says why. If your workspace uses its own AI key, Carl can't count model costs toward the cap, and the draft says so. You can have 3 open jobs, and a workspace 10. See [ADR 0056](../../docs/adr/0056-helpers-and-jobs.md).
+
+## Helpers
+
+For a request that needs a lot of reading in connected services, Carl can split the work between up to three helpers at the same time, and six for one request. A helper can only read. Its cost is part of the same receipt and the same limits, and Stop ends all of them. Requests from the public API can't use helpers or start jobs.
+
 ## API
 
 Hosted Carl only, for now ([ADR 0055](../../docs/adr/0055-public-api.md)). On self-hosted Carl these paths answer 404.

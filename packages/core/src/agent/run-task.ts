@@ -14,9 +14,10 @@ import { ToolGate, requestApproval, resumedMessages } from "./approval.js";
 import { taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
-import { carlTools } from "./carl-tools.js";
+import { jobMessages } from "./job-tools.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
-import { scheduleNotesLimit, scheduleWebhookBodyLimit, startedOutside } from "./schedule-tools.js";
+import { scheduleWebhookBodyLimit, startedOutside } from "./schedule-tools.js";
+import { scheduleNotesLimit } from "../schedule/parse.js";
 import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { estimateInput, isPrivateLimit, limitMessage } from "./task-helpers.js";
@@ -74,6 +75,7 @@ function approvedRequest(prompt: string, memberId: MemberId, run?: ScheduledRun)
  * messages labeled untrusted. Notes are omitted while empty.
  */
 function scheduledMessages(prompt: string, memberId: MemberId, run?: ScheduledRun) {
+  if (run?.job) return jobMessages(prompt, memberId, run.job, run.notes);
   const messages = [approvedRequest(prompt, memberId, run)];
   if (run?.notes)
     messages.push({
@@ -258,7 +260,8 @@ async function runChatTask(
     ]);
     messages.push(...skills.messages, ...(await media.messages()));
     const { tools, estimates } = sharedTools({
-      commands: commands && carlTools(commands, gate),
+      commands,
+      gate,
       schedule: task.schedule,
       outside,
       attachments,

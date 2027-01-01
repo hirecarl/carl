@@ -196,6 +196,8 @@ import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
+import type { TimerKind } from "./workspace-schedules.js";
+import { jobAnswer, jobChange, jobSave, jobWait, jobWaitEnd } from "./job-records.js";
 import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
 import { WorkspaceWipe } from "./workspace-wipe.js";
 import { permalinkThread } from "./schedule-report.js";
@@ -242,7 +244,14 @@ type ReserveResult =
   | { kind: "plan_inactive" }
   | { kind: "sandbox_limit"; limit: number }
   | { kind: "tool_limit"; limit: number }
+  | { kind: "job_limit"; cap: MicroUsd }
   | { kind: "not_installed" };
+
+const timerCallbacks = {
+  clock: "fireSchedule",
+  cadence: "fireCadence",
+  job: "fireJob",
+} as const satisfies Record<TimerKind, string>;
 
 /** Whether a member's task may start, answered before anything is reserved. */
 export type TaskAdmission =
@@ -459,9 +468,11 @@ export class WorkspaceAgent extends Agent<Env> {
           const recipients = (await admins.list())
             .filter((member) => member !== creator)
             .slice(0, 5);
-          let action = "Recreate or delete the schedule.";
+          const kind = schedule.job ? "job" : "schedule";
+          let action = `Recreate or ${schedule.job ? "end" : "delete"} the ${kind}.`;
           if (
             status !== "done" &&
+            !schedule.job &&
             !schedule.channelId.startsWith("D") &&
             !schedule.connectionIds.some((id) =>
               this.integrations?.isPrivateConnection(id, schedule.orgId ?? undefined),
@@ -477,8 +488,8 @@ export class WorkspaceAgent extends Agent<Env> {
           }
           const outcome =
             status === "done"
-              ? `Carl skipped a run of finished schedule ${id}`
-              : `Carl paused schedule ${id}`;
+              ? `Carl skipped a run of finished ${kind} ${id}`
+              : `Carl paused ${kind} ${id}`;
           const text = `${outcome} because its owner ${why}. ${action}`;
           for (const member of recipients) {
             try {
@@ -561,14 +572,13 @@ export class WorkspaceAgent extends Agent<Env> {
         const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
         return { role, choices, defaultModel };
       },
-      arm: async (payload, repeating) =>
+      jobSpend: (owner, id) => this.spendFor(account).ledger.spentOn(owner, `schedule:${id}:`),
+      arm: async (payload, timer) =>
         (
-          await this.schedule(
-            new Date(payload.occurrence),
-            repeating ? "fireCadence" : "fireSchedule",
-            payload,
-            { idempotent: true, retry: { maxAttempts: 3 } },
-          )
+          await this.schedule(new Date(payload.occurrence), timerCallbacks[timer], payload, {
+            idempotent: true,
+            retry: { maxAttempts: 3 },
+          })
         ).id,
       paused: () => carlPaused(this.env),
       cancel: (id) => this.cancelSchedule(id),
@@ -1273,6 +1283,7 @@ export class WorkspaceAgent extends Agent<Env> {
       orgId: org,
       threadTs: null,
       endAt: null,
+      job: null,
     });
   }
 
@@ -1335,12 +1346,13 @@ export class WorkspaceAgent extends Agent<Env> {
           channelId,
           connectionIds,
           orgId,
+          job,
         }) => {
           const own = creator === parsed.memberId;
           return {
             id,
             prompt: own ? prompt : shortSchedulePrompt(prompt),
-            schedule: describeSchedule(rule),
+            schedule: `${job ? "Job. " : ""}${describeSchedule(rule)}`,
             tz,
             status,
             nextFireAt,
@@ -1509,6 +1521,41 @@ export class WorkspaceAgent extends Agent<Env> {
   /** Timers of interval and watch schedules. See `ScheduleServices.arm`. */
   fireCadence(payload: ScheduleOccurrence, timer?: { id: string }) {
     return this.fireSchedule(payload, timer);
+  }
+
+  /** Timers of jobs. See `TimerKind`. */
+  fireJob(payload: ScheduleOccurrence, timer?: { id: string }) {
+    return this.fireSchedule(payload, timer);
+  }
+
+  jobStatus(request: ScheduleLookup) {
+    const { workspaceId, scheduleId } = scheduleLookup.parse(request);
+    return Promise.resolve(this.schedulesFor(workspaceId).jobs.view(scheduleId));
+  }
+
+  saveJob(raw: z.input<typeof jobSave>) {
+    const request = jobSave.parse(raw);
+    return this.schedulesFor(request.workspaceId).saveJob(request);
+  }
+
+  waitForJobApproval(raw: z.input<typeof jobWait>) {
+    const request = jobWait.parse(raw);
+    this.schedulesFor(request.workspaceId).jobs.wait(request);
+  }
+
+  endJobWait(raw: z.input<typeof jobWaitEnd>) {
+    const request = jobWaitEnd.parse(raw);
+    return this.schedulesFor(request.workspaceId).endJobWait(request);
+  }
+
+  answerJob(raw: z.input<typeof jobAnswer>) {
+    const request = jobAnswer.parse(raw);
+    return this.schedulesFor(request.workspaceId).answerJob(request);
+  }
+
+  changeJob(raw: z.input<typeof jobChange>) {
+    const request = jobChange.parse(raw);
+    return this.schedulesFor(request.workspaceId).changeJob(request);
   }
 
   offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
@@ -1821,6 +1868,12 @@ export class WorkspaceAgent extends Agent<Env> {
         taskId: spend.taskId,
         maxMicroUsd: reservation.request.maxCost,
       });
+      // Checked with this hold in the ledger, so steps that run at once can't pass the cap together.
+      const cap = this.schedules?.jobs.overCap(spend.taskId);
+      if (cap !== undefined) {
+        await this.release(reservation.id, expectedOrg);
+        return { kind: "job_limit", cap };
+      }
       return { kind: "reserved", reservation };
     } catch (error) {
       if (error instanceof SpendLimitError) {

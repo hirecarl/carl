@@ -29,6 +29,8 @@ export const pendingCall = z.discriminatedUnion("kind", [
     connectionName: z.string().min(1),
     tool: z.string().min(1).max(128),
     args: toolArguments,
+    /** A job's request stays open longer than a day (ADR 0056). */
+    waitDays: z.int().positive().optional(),
     /** A REST API's tool: the method and address this call sends. */
     request: z.string().optional(),
     copies: z
@@ -50,12 +52,15 @@ export type PendingCall = z.output<typeof pendingCall>;
 /** How long a member has to decide: a browser is paid by the minute, so its requests are short. */
 export function approvalWait(call: PendingCall) {
   const minute = 60_000;
-  return call.kind === "browser"
-    ? {
-        ms: browserLimits.waitMinutes * minute,
-        text: `${String(browserLimits.waitMinutes)} minutes`,
-      }
-    : { ms: 24 * 60 * minute, text: "24 hours" };
+  const day = 24 * 60 * minute;
+  if (call.kind === "browser")
+    return {
+      ms: browserLimits.waitMinutes * minute,
+      text: `${String(browserLimits.waitMinutes)} minutes`,
+    };
+  return call.kind === "mcp" && call.waitDays
+    ? { ms: call.waitDays * day, text: `${String(call.waitDays)} days` }
+    : { ms: day, text: "24 hours" };
 }
 
 /** A paused task's working state (ADR 0009: deleted when the approval is decided or expires). */
@@ -75,6 +80,8 @@ export interface SuspendedTask {
   readonly personalSkills?: readonly string[] | undefined;
   /** The task has used a browser, so it keeps the longer limits. */
   readonly browser?: true | undefined;
+  /** How many helpers the task has started (ADR 0056). */
+  readonly helpers?: number | undefined;
   /** What an MCP task needs to continue its search_tools / call_tool / read_result loop. */
   readonly mcp?:
     | {
@@ -100,6 +107,7 @@ export const suspendedTask: z.ZodType<SuspendedTask> = z.object({
   scheduleModel: modelSpec.optional(),
   personalSkills: z.array(z.string()).optional(),
   browser: z.literal(true).optional(),
+  helpers: z.int().nonnegative().optional(),
   mcp: z
     .object({
       actor: mcpActor,
@@ -255,6 +263,7 @@ const subjects: Partial<Record<CarlToolName, string>> = {
   schedule_webhook: "the webhook of schedule",
   change_memory: "saved fact",
   change_skill: "skill",
+  manage_job: "job",
 };
 
 function plain(value: JSONValue | undefined) {
@@ -278,6 +287,14 @@ export function describePendingCall(call: PendingCall): {
   const action = plain(call.args.action);
   const subject = subjects[call.tool];
   if (!action || !subject) return { tool: call.tool };
+  if (call.tool === "manage_job" && action.startsWith("set_")) {
+    const field = action.slice("set_".length).replace("_", " ");
+    const { id = null, value = null } = call.args;
+    return {
+      tool: action,
+      description: `Change the ${field} of job ${plain(id) ?? ""} to: ${plain(value) ?? ""}`,
+    };
+  }
   const verb = action.charAt(0).toUpperCase() + action.slice(1);
   return {
     tool: action,

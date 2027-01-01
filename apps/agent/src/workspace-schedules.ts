@@ -18,6 +18,7 @@ import type {
   Logger,
   MemberId,
   MemberRoleLookup,
+  MicroUsd,
   ModelSpec,
   OrgId,
   WatchValidators,
@@ -29,6 +30,8 @@ import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
 import { ScheduleWatches, watchDelay, watchLimit } from "./schedule-watches.js";
+import { ScheduleJobs, newJobState } from "./schedule-jobs.js";
+import type { JobAnswer, JobChange, JobSave, JobWaitEnd } from "./job-records.js";
 import { ScheduleFollowers } from "./schedule-followers.js";
 import type { FollowerServices } from "./schedule-followers.js";
 import { ScheduleUnread } from "./schedule-unread.js";
@@ -54,6 +57,7 @@ import {
   handoverRequest,
   handoverDecision,
 } from "./schedule-records.js";
+import { jobState } from "./job-records.js";
 import { errorCode } from "./wiring/config.js";
 import type {
   DraftOwner,
@@ -136,6 +140,7 @@ const scheduleRow = z.object({
   timer_id: z.string().nullable(),
   notes: z.string().nullable(),
   webhook_hash: z.string().nullable(),
+  job: z.string().nullable(),
 });
 
 function decode(row: Record<string, string | number | boolean | null>) {
@@ -153,9 +158,11 @@ function decode(row: Record<string, string | number | boolean | null>) {
     model,
     notes,
     webhook_hash,
+    job,
     ...values
   } = scheduleRow.parse(row);
-  const decodedRule: unknown = JSON.parse(cadence ?? rule);
+  const decodedJob = job === null ? null : jobState.parse(JSON.parse(job));
+  const decodedRule: unknown = decodedJob?.rule ?? JSON.parse(cadence ?? rule);
   const decodedModel: unknown = model === null ? null : JSON.parse(model);
   const ids: unknown =
     connection_ids === null
@@ -176,6 +183,7 @@ function decode(row: Record<string, string | number | boolean | null>) {
     model: decodedModel,
     notes: notes ?? "",
     webhook: webhook_hash !== null,
+    job: decodedJob,
   });
 }
 
@@ -217,6 +225,8 @@ type StartResult =
       anchorTs: string | null;
       trigger: ScheduleTrigger;
       payload: string | null;
+      /** For a job's check-in. */
+      job?: { budget: string; last: boolean } | undefined;
     };
 interface ModelRefusal {
   kind: "model_refused";
@@ -275,11 +285,9 @@ interface ScheduleServices {
     ids: string[],
   ): Promise<string | undefined>;
   modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
-  /**
-   * Interval and watch timers use their own callback, so a rolled-back deployment drops them
-   * instead of running them as something else.
-   */
-  arm(payload: ScheduleOccurrence, repeating: boolean): Promise<string>;
+  arm(payload: ScheduleOccurrence, timer: TimerKind): Promise<string>;
+  /** What a job has settled and holds right now. */
+  jobSpend(owner: MemberId, id: string): MicroUsd;
   /** Carl is paused for the whole deployment. */
   paused(): boolean;
   cancel(timerId: string): Promise<boolean>;
@@ -306,6 +314,16 @@ interface ScheduleServices {
     paused: boolean,
     anchorTs: string | null,
   ): Promise<void>;
+}
+
+/**
+ * Interval and watch schedules and jobs each have their own timer callback, so a rolled-back
+ * deployment drops their timers instead of running them as something else.
+ */
+export type TimerKind = "clock" | "cadence" | "job";
+
+function timerKind({ rule, job }: Pick<ScheduleRecord, "rule" | "job">): TimerKind {
+  return job ? "job" : isCadence(rule) ? "cadence" : "clock";
 }
 
 interface CapNotice {
@@ -342,6 +360,14 @@ function editedAway(
   return used !== undefined && !(model && sameModel(model, used));
 }
 
+function stopReason(request: ScheduleFinish | ScheduleApprovalFailure) {
+  if ("limitMessage" in request && request.limitMessage) return request.limitMessage;
+  if (request.pause === "model_unavailable") return "Its model is unavailable.";
+  return request.pause === "connection_unavailable"
+    ? "One of its connections is unavailable."
+    : "A check-in could not run.";
+}
+
 /** Incoming event runs avoid timer keys (whole seconds) and manual keys (a minute plus 1 ms). */
 function eventOccurrence(after: number) {
   let occurrence = after;
@@ -353,6 +379,7 @@ export class WorkspaceSchedules {
   readonly followers: ScheduleFollowers;
   private readonly watches: ScheduleWatches;
   readonly unread: ScheduleUnread;
+  readonly jobs: ScheduleJobs;
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
   private readonly pendingFailureNotices = new Map<string, number>();
@@ -401,6 +428,7 @@ export class WorkspaceSchedules {
     if (!columns.has("edited_by")) sql`ALTER TABLE schedules ADD COLUMN edited_by TEXT`;
     // An interval or watch rule. `rule` holds a timerless webhook rule an older deployment can read.
     if (!columns.has("cadence")) sql`ALTER TABLE schedules ADD COLUMN cadence TEXT`;
+    if (!columns.has("job")) sql`ALTER TABLE schedules ADD COLUMN job TEXT`;
     if (!columns.has("revision"))
       sql`ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`;
     if (!columns.has("slack_active_since")) {
@@ -510,9 +538,16 @@ export class WorkspaceSchedules {
         ON schedule_history (schedule_id, finished_at)`;
     });
     this.watches = new ScheduleWatches(sql);
+    this.jobs = new ScheduleJobs(sql, {
+      get: (id) => this.get(id),
+      setStatus: (schedule, status) => {
+        this.updateTimer(schedule, status, null, null);
+      },
+      spent: (owner, id) => services.jobSpend(owner, id),
+    });
     this.followers = new ScheduleFollowers(
       sql,
-      (id) => this.get(id),
+      (id) => this.plain(id),
       services.followers,
       services.logger,
     );
@@ -554,7 +589,7 @@ export class WorkspaceSchedules {
       const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
       return this.serialize(async () => {
         const refusal =
-          this.watchRefusal(draft) ??
+          this.countRefusal(owner, draft) ??
           channelRefusal ??
           checkModel?.() ??
           (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
@@ -579,7 +614,7 @@ export class WorkspaceSchedules {
     expectedRevision?: number,
   ): "missing" | "forbidden" | "stale" | { schedule: ScheduleRecord; revision: number } {
     const schedule = this.getInOrg(scheduleId, owner.orgId);
-    if (!schedule) return "missing";
+    if (!schedule || schedule.job) return "missing";
     const revision = this.revision(scheduleId);
     if (expectedRevision !== undefined && revision !== expectedRevision) return "stale";
     if (schedule.creator !== owner.memberId) return "forbidden";
@@ -615,7 +650,11 @@ export class WorkspaceSchedules {
       );
   }
 
-  private watchRefusal({ rule }: Pick<DraftSchedule, "rule">) {
+  private countRefusal(owner: DraftOwner, { rule, job }: DraftSchedule) {
+    if (job) {
+      const error = this.jobs.refusal(owner.memberId);
+      return error ? ({ kind: "model_refused", error } satisfies ModelRefusal) : undefined;
+    }
     if (rule.kind !== "watch") return;
     const { watching } = z.object({ watching: z.int() }).parse(
       this.sql`SELECT COUNT(*) AS watching FROM schedules
@@ -694,7 +733,7 @@ export class WorkspaceSchedules {
         const draft = this.readDraft(owner);
         if (!draft || "edit" in draft) return { kind: "missing" };
         const refusal =
-          this.watchRefusal(draft) ??
+          this.countRefusal(owner, draft) ??
           checkModel?.() ??
           (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
         if (refusal) return refusal;
@@ -712,6 +751,8 @@ export class WorkspaceSchedules {
         }
         const schedule = await this.insert(owner, draft, next, webhook?.hash);
         this.dropDraft(owner);
+        // A job's first check-in starts at once instead of a test run.
+        if (schedule.job) await this.runSoon(schedule.id);
         return { kind: "saved", schedule, secret: webhook?.secret };
       });
     });
@@ -776,20 +817,26 @@ export class WorkspaceSchedules {
     const now = Date.now();
     let id = shortId();
     while (this.get(id)) id = shortId();
-    const { rule, cadence } = encodeScheduleRule(draft.rule);
+    const job = newJobState(draft);
+    const { rule, cadence } = job
+      ? { rule: '{"kind":"webhook"}', cadence: null }
+      : encodeScheduleRule(draft.rule);
     const timer =
       next === null
         ? null
-        : await this.services.arm({ scheduleId: id, occurrence: next }, cadence !== null);
+        : await this.services.arm(
+            { scheduleId: id, occurrence: next },
+            timerKind({ rule: draft.rule, job }),
+          );
     const { legacyId, connectionIds } = encodeScheduleConnections(draft.connectionIds);
     this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, connection_ids, prompt, tz, rule, status,
-        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model, cadence
+        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model, cadence, job
       ) VALUES (
         ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${legacyId}, ${connectionIds},
         ${draft.prompt}, ${draft.tz}, ${rule}, 'active', ${next}, ${timer}, ${now}, ${now},
         ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)},
-        ${cadence}
+        ${cadence}, ${job === null ? null : JSON.stringify(job)}
       )`;
     const schedule = this.get(id);
     if (!schedule) throw new UpstreamError("The saved schedule could not be read");
@@ -810,6 +857,12 @@ export class WorkspaceSchedules {
   get(id: string) {
     const row = this.sql`SELECT * FROM schedules WHERE id = ${id}`[0];
     return row ? decode(row) : undefined;
+  }
+
+  /** A schedule that isn't a job. Jobs have no webhook, followers, handover or schedule edits. */
+  private plain(id: string) {
+    const schedule = this.get(id);
+    return schedule?.job ? undefined : schedule;
   }
 
   private async stop(schedule: ScheduleRecord, status: "paused" | "deleted", actor?: MemberId) {
@@ -863,7 +916,7 @@ export class WorkspaceSchedules {
     }
     const timer = await this.services.arm(
       { scheduleId: schedule.id, occurrence },
-      isCadence(schedule.rule),
+      timerKind(schedule),
     );
     this.updateTimer(schedule, "active", occurrence, timer);
     return "active";
@@ -903,7 +956,7 @@ export class WorkspaceSchedules {
   async offerHandover(raw: z.input<typeof handoverRequest>) {
     const { scheduleId: id, memberId: sender, orgId, target } = handoverRequest.parse(raw);
     const missing = "I couldn't find that schedule.";
-    const schedule = this.get(id);
+    const schedule = this.plain(id);
     if (!schedule || schedule.status === "deleted" || schedule.orgId !== (orgId ?? null))
       return missing;
     const revision = this.revision(id);
@@ -1079,7 +1132,12 @@ export class WorkspaceSchedules {
             if (!baseline) return "unchecked";
             payload = watchSnapshot(schedule.rule.url, baseline);
           }
-          if (isCadence(schedule.rule) && this.busy(schedule.id, occurrence)) return "busy";
+          if (schedule.job && schedule.status === "done") return "done";
+          if (
+            ((isCadence(schedule.rule) || schedule.job) && this.busy(schedule.id, occurrence)) ||
+            this.jobs.waits(schedule)
+          )
+            return "busy";
           if (!this.insertRun(schedule.id, occurrence, "manual", payload)) return "already queued";
           return (await this.enqueue({ scheduleId: schedule.id, occurrence }))
             ? "queued"
@@ -1089,6 +1147,7 @@ export class WorkspaceSchedules {
           if (change.unavailableModel && editedAway(schedule, change)) return schedule.status;
           if (schedule.status !== "done") {
             await this.stop(schedule, "paused", change.memberId);
+            this.jobs.noteStop(schedule.id, "A member paused it.");
             return "paused";
           }
           return "done";
@@ -1097,6 +1156,8 @@ export class WorkspaceSchedules {
           return "deleted";
         case "resume": {
           const now = Date.now();
+          if (schedule.job && schedule.status === "done") return "done";
+          if (schedule.status === "paused") this.jobs.resumed(schedule.id);
           if (
             schedule.endAt !== null &&
             nextFire(schedule.rule, schedule.tz, now, schedule.endAt) === undefined
@@ -1114,6 +1175,14 @@ export class WorkspaceSchedules {
       if (typeof schedule === "string") return { kind: schedule };
       if (!isRepeating(schedule.rule))
         return { kind: "invalid", message: "Only recurring schedules can have an end date." };
+      if (schedule.job && (change.endDate === null || schedule.status === "done"))
+        return {
+          kind: "invalid",
+          message:
+            change.endDate === null
+              ? "A job needs an end date."
+              : "This job has ended. Ask Carl to start a new one.",
+        };
       const now = Date.now();
       const armedOccurrence =
         schedule.status === "active" && schedule.timerId ? schedule.nextFireAt : null;
@@ -1141,6 +1210,7 @@ export class WorkspaceSchedules {
     return this.serialize(async () => {
       const schedule = this.changeable(change);
       if (typeof schedule === "string") return { kind: schedule };
+      if (schedule.job) return { kind: "missing" };
       if (schedule.rule.kind === "github") return { kind: "github only" };
       if (schedule.rule.kind === "slack") return { kind: "slack only" };
       if (schedule.rule.kind === "watch") return { kind: "watch only" };
@@ -1534,9 +1604,17 @@ export class WorkspaceSchedules {
       const schedule = this.due(payload, timerId);
       if (!schedule) return;
       const skip =
-        schedule.rule.kind === "interval" &&
-        (this.services.paused() || this.busy(scheduleId, occurrence));
-      if (!skip) this.insertRun(scheduleId, occurrence, "timer");
+        (schedule.rule.kind === "interval" || schedule.job !== null) &&
+        (this.services.paused() || this.busy(scheduleId, occurrence) || this.jobs.waits(schedule));
+      if (!skip) {
+        // Killed check-ins never settled the job, so a limit they reached applies here.
+        const stopped = this.jobs.settle(scheduleId, { done: false, waiting: false });
+        if (stopped) {
+          this.tellJobOwner(schedule, stopped);
+          return;
+        }
+        this.insertRun(scheduleId, occurrence, "timer");
+      }
       try {
         const queued = this.sql`SELECT 1 FROM schedule_runs WHERE schedule_id = ${scheduleId}
           AND occurrence = ${occurrence} AND state = 'queued' AND attempts = 0`;
@@ -1546,10 +1624,78 @@ export class WorkspaceSchedules {
       } finally {
         // A late interval timer resumes from now rather than replaying the ones it missed.
         const after =
-          schedule.rule.kind === "interval" ? Math.max(Date.now(), occurrence) : occurrence;
-        await this.armAfter(schedule, after);
+          schedule.rule.kind === "interval" || schedule.job
+            ? Math.max(Date.now(), occurrence)
+            : occurrence;
+        const status = await this.armAfter(schedule, after);
+        // A run that is still going settles the job itself.
+        if (skip && status === "done" && !this.busy(scheduleId, occurrence))
+          this.tellJobOwner(schedule, this.jobs.endUnrun(scheduleId));
       }
     });
+  }
+
+  /** Starts a job's check-in now. The run is stored first, so cleanup sends one that got lost. */
+  private async runSoon(scheduleId: string) {
+    let occurrence = eventOccurrence(Date.now());
+    while (!this.insertRun(scheduleId, occurrence, "manual"))
+      occurrence = eventOccurrence(occurrence + 1);
+    await this.enqueue({ scheduleId, occurrence });
+  }
+
+  /** For a job that stopped outside a check-in, so its thread has nobody to post there. */
+  private tellJobOwner({ creator }: ScheduleRecord, text: string | undefined) {
+    if (text) this.services.background(this.notify(creator, text));
+  }
+
+  saveJob(request: JobSave) {
+    return this.serialize(() => this.jobs.save(request));
+  }
+
+  /** Stores the owner's answer and starts the next check-in. */
+  answerJob(request: JobAnswer) {
+    return this.serialize(async () => {
+      const id = this.jobs.answer(request);
+      if (id) await this.runSoon(id);
+      return id;
+    });
+  }
+
+  endJobWait(request: JobWaitEnd) {
+    return this.serialize(async () => {
+      const timer = this.get(request.scheduleId)?.timerId;
+      const notice = this.jobs.endWait(request);
+      await this.dropTimer(request.scheduleId, timer);
+      return notice;
+    });
+  }
+
+  changeJob(change: JobChange) {
+    return this.serialize(async () => {
+      const result = this.jobs.change(change);
+      const schedule = this.get(change.scheduleId);
+      if (result !== "changed" || !schedule) return result;
+      if (change.edit.kind === "rhythm" && schedule.status === "active")
+        await this.replaceTimer(schedule, Date.now(), change.memberId);
+      const { scheduleId: id, memberId: actor } = change;
+      this.services.audit(schedule.orgId ?? undefined, actor, {
+        kind: "schedule",
+        action: "changed",
+        id,
+      });
+      return result;
+    });
+  }
+
+  /** Cancels a timer that a job no longer has because it stopped. */
+  private async dropTimer(id: string, timer: string | null | undefined) {
+    if (!timer || this.get(id)?.timerId === timer) return;
+    try {
+      await this.services.cancel(timer);
+    } catch (error) {
+      // The callback checks the stored timer ID, so a leftover timer starts nothing.
+      this.services.logger.warn("schedule.job.timer_cancel_failed", { code: errorCode(error) });
+    }
   }
 
   private insertRun(
@@ -1606,6 +1752,7 @@ export class WorkspaceSchedules {
         )
           return;
         if (schedule.status === "active") this.updateTimer(schedule, "paused", null, null);
+        this.jobs.noteStop(scheduleId, `Its owner ${why}.`);
         return schedule.status === "active" ? { ...schedule, status: "paused" as const } : schedule;
       });
       if (changed && schedule?.status === "active" && schedule.timerId) {
@@ -1649,6 +1796,7 @@ export class WorkspaceSchedules {
     if (!row) return { kind: "skip" };
     const { attempts, anchorTs, trigger, payload, owner } = startRow.parse(row);
     const creator = owner ?? schedule.creator;
+    const job = this.jobs.begin(scheduleId, occurrence, attempts === 1);
     return {
       kind: "run",
       schedule: { ...schedule, creator },
@@ -1656,6 +1804,7 @@ export class WorkspaceSchedules {
       anchorTs,
       trigger,
       payload,
+      ...(job && { job }),
     };
   }
 
@@ -1669,7 +1818,9 @@ export class WorkspaceSchedules {
    * Records a run's outcome. A terminal outcome adds a history row and drops the webhook payload
    * (ADR 0009); a retry records nothing.
    */
-  async finish(request: ScheduleFinish | ScheduleApprovalFailure) {
+  async finish(
+    request: ScheduleFinish | ScheduleApprovalFailure,
+  ): Promise<{ state: string; paused: boolean; notice?: string | undefined }> {
     const { scheduleId, occurrence, outcome, pause } = request;
     const attempt = "attempt" in request ? request.attempt : null;
     const approvalOwner = "memberId" in request ? request.memberId : null;
@@ -1679,7 +1830,9 @@ export class WorkspaceSchedules {
     const reason = request.unavailableConnectionId
       ? `Connection ${request.unavailableConnectionId} is unavailable. ${request.reason ?? ""}`.trimEnd()
       : (request.reason ?? null);
+    let jobNotice: string | undefined;
     const finished = await this.serialize(async () => {
+      const jobTimer = this.jobs.find(scheduleId)?.timerId;
       const finished = this.storage.transactionSync(() => {
         const [row] = this
           .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
@@ -1734,6 +1887,7 @@ export class WorkspaceSchedules {
             this.sql`UPDATE schedules SET failure_notified = 1
               WHERE id = ${scheduleId} AND (${Number(paused)} = 1 OR failure_notified = 0)
               RETURNING id`.length > 0);
+        if (paused) this.jobs.noteStop(scheduleId, stopReason(request));
         return {
           schedule: { ...schedule, creator: runOwner ?? schedule.creator },
           paused,
@@ -1742,6 +1896,19 @@ export class WorkspaceSchedules {
           current,
         };
       });
+      // In the same turn as the run's own state, so a restart can't separate them.
+      if (attempt !== null && state !== "queued")
+        jobNotice = this.jobs.settle(scheduleId, {
+          done: state === "done" && !waiting,
+          waiting: Boolean(waiting),
+        });
+      if (jobNotice) await this.dropTimer(scheduleId, jobTimer);
+      // A failed check-in may have no thread to post in, so its owner hears by DM.
+      if (jobNotice && state === "failed") {
+        const schedule = this.get(scheduleId);
+        if (schedule) this.tellJobOwner(schedule, jobNotice);
+        jobNotice = undefined;
+      }
       if (!finished) return;
       if (finished.notify && finished.current) {
         if (finished.paused) this.pendingFailureNotices.delete(scheduleId);
@@ -1770,7 +1937,7 @@ export class WorkspaceSchedules {
           this.pendingFailureNotices.delete(scheduleId);
       }
     }
-    return { state, paused: finished?.paused ?? false };
+    return { state, paused: finished?.paused ?? false, notice: jobNotice };
   }
 
   /** Adds one finished run to its schedule's history and keeps only the latest rows. */
@@ -1839,7 +2006,7 @@ export class WorkspaceSchedules {
       for (const run of runs) await this.enqueue(scheduleOccurrence.parse(run));
       // A rolled-back deployment drops these timers; arm them again after rolling forward.
       const stalled = this.sql`SELECT * FROM schedules WHERE status = 'active'
-        AND cadence IS NOT NULL AND (next_fire_at IS NULL OR next_fire_at < ${now - staleRunMs})`;
+        AND (cadence IS NOT NULL OR job IS NOT NULL) AND (next_fire_at IS NULL OR next_fire_at < ${now - staleRunMs})`;
       for (const schedule of stalled.map(decode)) await this.armAfter(schedule, now);
     });
   }
