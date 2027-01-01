@@ -16,6 +16,7 @@ import {
   runMcpTask,
   runTask,
   taskId,
+  workspaceId as workspaceSchema,
 } from "@carl/core";
 import type {
   ApprovalRequester,
@@ -89,6 +90,8 @@ import { wireThread } from "./wiring/thread.js";
 const recentMessageLimit = 1_024;
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
+const notChosen =
+  "A workspace admin chose who can use Carl, and you're not on the list. Ask an admin to add you.";
 const privateRefusal = "I couldn't run this. I sent you a direct message with the reason.";
 const sentPrivately = "I sent you the answer in a direct message.";
 const noKeyMessage =
@@ -278,9 +281,19 @@ export class ThreadAgent extends Agent<Env> {
           admins,
         } = wiring;
         // Guests, restricted accounts and other workspaces' members can't spend this workspace's credits.
-        if (await chat.isOutsider(workspaceId, userId)) {
+        const refusal = (await chat.isOutsider(workspaceId, userId))
+          ? notEligible
+          : (await (await workspace()).mayUseCarl(workspaceId, userId))
+            ? undefined
+            : notChosen;
+        if (refusal) {
           needsNotice = false;
-          await replyPrivately(deps.chat, ref, userId, notEligible);
+          // A follow-up may not be meant for Carl, so it gets no note.
+          if (
+            inbound.trigger !== "follow-up" &&
+            (await (await workspace()).claimRefusalNote(userId, workspaceId))
+          )
+            await chat.postPrivateMessage(ref, userId, refusal, "");
           return;
         }
         const request = parseReplyModel(inbound.text);
@@ -798,6 +811,10 @@ export class ThreadAgent extends Agent<Env> {
   /** A live link to the browser, for the member who opened it and nobody else. */
   async browserLink(rawRequest: { readonly member: MemberId; readonly control: boolean }) {
     const { member, control } = browserLinkRequest.parse(rawRequest);
+    const [segment = ""] = this.name.split(":");
+    const account = workspaceSchema.parse(decodeURIComponent(segment));
+    const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, account);
+    if (!(await workspace.mayUseCarl(account, member))) return { kind: "refused" as const };
     return this.browser.link(member, control);
   }
 
@@ -880,6 +897,10 @@ export class ThreadAgent extends Agent<Env> {
       logger.info("approval.refused", { ...fields, code: "not_requester_or_admin" });
       return;
     }
+    // A member an admin has since removed gets nothing run for them, whoever clicks (ADR 0058).
+    const workspace = await wiring.workspace();
+    if (!(await workspace.mayUseCarl(job.workspaceId, row.requester)))
+      return this.closeForRemovedMember(row, job, wiring);
     const now = Date.now();
     const always = job.decision === "always";
     const grant = always ? await this.grantAlwaysAllow(row, job, wiring) : undefined;
@@ -957,6 +978,19 @@ export class ThreadAgent extends Agent<Env> {
     }
     this.approvals.finish(row.id, approve ? "approved" : "rejected");
     await this.cleanUpApproval(row);
+  }
+
+  private async closeForRemovedMember(row: ApprovalRow, job: ApprovalJob, wiring: ThreadWiring) {
+    const decided = this.approvals.decide(row.id, "rejected", job.memberId, Date.now());
+    if (!decided) return this.answerStaleClick(row.id, job, wiring);
+    this.approvals.finish(row.id, "rejected");
+    await this.cleanUpApproval(row);
+    await this.updateCard(decided, wiring, { kind: "rejected", by: job.memberId });
+    await wiring.chat.postEphemeral(
+      cardRef(row),
+      job.memberId,
+      `Carl didn't run it: <@${row.requester}> can no longer use Carl.`,
+    );
   }
 
   private async settleInterruptedApproval(row: ApprovalRow, code = "interrupted") {

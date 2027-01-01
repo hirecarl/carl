@@ -698,3 +698,25 @@ it("adds the column to existing tables and stays safe for older code", async () 
     expect(connectionIdSchema.parse(store.list()[0]?.id)).toBe(id);
   });
 });
+
+it("reads but never writes a read-only REST API for another member", async () => {
+  const api = await connect("T_REST_LEVEL");
+  await api.run({ kind: "members", id: api.id, level: "read" });
+
+  await expect(api.call("get_request", { path: "/orders" })).resolves.toMatchObject({ ok: true });
+  await expect(
+    api.call(
+      "send_request",
+      { method: "POST", path: "/orders" },
+      { approved: true, request: `POST ${new URL(base).host}/v1/orders` },
+    ),
+  ).resolves.toMatchObject({ code: "read_only" });
+});
+
+it("keeps existing connections read and write after the upgrade", async () => {
+  const { stub, id } = await connect("T_REST_LEVEL_UPGRADE");
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    storage.sql.exec("ALTER TABLE mcp_connections DROP COLUMN read_only");
+    expect(new McpStore(storage).get(id)).toMatchObject({ id, read_only: false });
+  });
+});

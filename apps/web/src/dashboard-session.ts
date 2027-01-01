@@ -43,7 +43,8 @@ export async function dashboardCaller(request: Request, services: Services, team
 }
 
 export const dashboardUnavailable = "This page isn't available right now. Use Carl in Slack.";
-export const fullMemberRequired = "Sign in with a full member account for this Slack workspace.";
+export const fullMemberRequired =
+  "Sign in with a full member account for this Slack workspace. An admin may also have limited who can use Carl.";
 
 export function dashboardPost(request: Request, services: Services) {
   return (

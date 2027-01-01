@@ -93,8 +93,10 @@ ingress.post("/slack/events", recordSetupEvent, async (context) => {
     });
   }
   if (event.kind === "session_stopped") {
-    const { ref } = event;
+    const { ref, userId } = event;
     return later("slack.stop.failed", ref.workspaceId, async () => {
+      const workspace = await getAgentByName(context.env.WORKSPACE_AGENT, ref.workspaceId);
+      if (!(await workspace.mayUseCarl(ref.workspaceId, userId))) return;
       const thread = await getAgentByName(context.env.THREAD_AGENT, threadAgentName(ref));
       const stopped = await thread.stop(ref);
       logger.info("slack.event.stopped", { workspaceId: ref.workspaceId, stopped });

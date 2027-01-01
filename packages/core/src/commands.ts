@@ -17,6 +17,7 @@ export const commandUsage = {
   connections: "connections",
   manageConnection: `${connectionActions} <id>`,
   toolAccess: `connection <id> ${toolAccess.options.join("|")} <tool>`,
+  memberLevel: "connection <id> members read|write",
   reminder: "remind me tomorrow at 9am to send the invoice",
   recurring: "every Monday at 9 post a summary",
   recurringWithEnd: "every weekday at 9am until Jan 31, post a summary",

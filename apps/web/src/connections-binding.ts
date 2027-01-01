@@ -42,6 +42,8 @@ export interface Connection {
   readonly host: string;
   readonly status: Status;
   readonly private: boolean;
+  /** Members other than the owner and admins can only read with it. */
+  readonly readOnly?: boolean;
 }
 export type Action =
   | { readonly kind: "connect"; readonly target: string; readonly private: boolean }
@@ -58,7 +60,8 @@ export type Action =
       readonly app: McpOwnApp;
     }
   | { readonly kind: "reconnect" | "disconnect" | "enable" | "disable"; readonly id: string }
-  | { readonly kind: "allow" | "deny" | "ask"; readonly id: string; readonly tool: string };
+  | { readonly kind: "allow" | "deny" | "ask"; readonly id: string; readonly tool: string }
+  | { readonly kind: "members"; readonly id: string; readonly level: "read" | "write" };
 
 type SettingsChange =
   | { readonly kind: "instructions"; readonly text: string }
@@ -69,6 +72,11 @@ type SettingsChange =
   | { readonly kind: "delete-fact"; readonly channelId: string; readonly id: number }
   | { readonly kind: "learning"; readonly channels: readonly string[] }
   | { readonly kind: "always-allow"; readonly shown: boolean }
+  | {
+      readonly kind: "member-access";
+      readonly mode: "everyone" | "chosen";
+      readonly members: readonly MemberId[];
+    }
   | { readonly kind: "default-limit"; readonly amount: string }
   | { readonly kind: "member-limit"; readonly member: MemberId; readonly amount: string };
 
@@ -80,6 +88,8 @@ interface DashboardSettings {
     | (Pick<NonNullable<HomeState["aiMode"]>, "mode"> & { readonly sandboxDailyCap?: number })
     | undefined;
   readonly alwaysAllowShown?: boolean | undefined;
+  /** Admins only. Null means everyone can use Carl. */
+  readonly chosenMembers?: readonly MemberId[] | null | undefined;
   readonly instructions: HomeState["instructions"];
   readonly spend: Pick<HomeState["spend"], "member"> &
     Partial<Pick<HomeState["spend"], "workspace">>;
@@ -182,6 +192,8 @@ export interface ConnectionsBinding {
     readonly role: MemberRole;
     readonly connection?: Connection & {
       readonly ownAppSaved?: boolean;
+      /** This member may change what others may do with it. */
+      readonly setsLevel?: boolean;
       readonly tools: readonly {
         readonly name: string;
         readonly policy: ToolPolicy;

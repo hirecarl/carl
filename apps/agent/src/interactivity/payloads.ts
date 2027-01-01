@@ -17,6 +17,7 @@ const stateValue = z.object({
   type: z.string(),
   value: z.string().nullish(),
   selected_user: z.string().nullish(),
+  selected_users: z.array(z.string()).max(100).nullish(),
   selected_option: z.object({ value: z.string().max(150) }).nullish(),
 });
 

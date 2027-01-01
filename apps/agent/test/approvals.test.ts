@@ -1,4 +1,4 @@
-import { inboundMessage, memberId, workspaceId } from "@carl/core";
+import { inboundMessage, memberId, taskId, workspaceId } from "@carl/core";
 import type { WorkspaceId } from "@carl/core";
 import { FakeLanguageModel, signSlackRequest } from "@carl/testing";
 import { setupNetwork } from "@msw/cloudflare";
@@ -1740,3 +1740,150 @@ it("keeps unrelated tools and excludes the clashing account after an approval", 
   expect(toolCalls.map(({ name }) => name)).toEqual(["list_reports", "get_report"]);
   expect(await onlyApproval(thread)).toMatchObject({ status: "approved" });
 });
+
+async function setLevel(
+  stub: Awaited<ReturnType<typeof connectMetrics>>["stub"],
+  id: string,
+  level: "read" | "write",
+  actor = admin,
+) {
+  return stub.mcpCommand({
+    actor: { memberId: actor },
+    channelId: channel,
+    threadTs,
+    action: { kind: "members", id, level },
+  });
+}
+
+function memberCall(
+  stub: Awaited<ReturnType<typeof connectMetrics>>["stub"],
+  connectionId: string,
+  tool: string,
+  extra: { actor?: typeof requester; approved?: boolean; readUntrusted?: boolean } = {},
+) {
+  const { actor = requester, ...options } = extra;
+  return stub.callMcpTool({
+    taskId: taskId.parse("level-task"),
+    actor: { memberId: actor },
+    connectionId,
+    tool,
+    args: {},
+    ...options,
+  });
+}
+
+it("lets other members only read a read-only connection, whatever is approved or granted", async () => {
+  const team = workspaceId.parse("T_READ_ONLY");
+  const { stub, connectionId, thread, row } = await askForGrant(team);
+
+  // Only the owner or an admin changes the level.
+  expect((await setLevel(stub, connectionId, "read", requester)).text).toContain(
+    "Only the connection's owner",
+  );
+  // The level changes while the member's write is waiting for an approval.
+  expect((await setLevel(stub, connectionId, "read")).text).toContain("only read");
+  await thread.decideApproval(click(team, row, "approve", admin));
+  expect(toolCalls).toEqual([]);
+
+  // A known read still runs, and so does the owner's and an admin's write.
+  await expect(memberCall(stub, connectionId, "list_issues")).resolves.toMatchObject({ ok: true });
+  for (const tool of ["create_issue", "update_issue", "send_email"]) {
+    await expect(memberCall(stub, connectionId, tool, { approved: true })).resolves.toMatchObject({
+      code: "read_only",
+    });
+  }
+  // A tool an admin allowed isn't a known read.
+  await expect(memberCall(stub, connectionId, "get_report")).resolves.toMatchObject({
+    code: "read_only",
+  });
+  await expect(
+    memberCall(stub, connectionId, "create_issue", { actor: admin, approved: true }),
+  ).resolves.toMatchObject({ ok: true });
+
+  // An Always allow grant doesn't turn a write into a read, or a read into a write.
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    const store = new McpStore(storage);
+    store.setToolAccess(connectionId, "create_issue", admin, "always");
+    store.setToolAccess(connectionId, "list_issues", admin, "always");
+  });
+  await expect(
+    memberCall(stub, connectionId, "create_issue", { readUntrusted: false }),
+  ).resolves.toMatchObject({ code: "read_only" });
+  await expect(
+    memberCall(stub, connectionId, "list_issues", { approved: true }),
+  ).resolves.toMatchObject({ ok: true });
+
+  const listed = await stub.mcpCommand({
+    actor: { memberId: requester },
+    channelId: channel,
+    threadTs,
+    action: { kind: "connections" },
+  });
+  expect(listed.text).toContain("read only for members");
+  const audit = await stub.dashboardAudit({
+    workspaceId: team,
+    memberId: admin,
+    filter: "settings",
+  });
+  expect(audit?.map(({ detail }) => detail)).toContainEqual(
+    expect.objectContaining({ kind: "connection", action: "read_only" }),
+  );
+
+  await setLevel(stub, connectionId, "write");
+  await expect(
+    memberCall(stub, connectionId, "send_email", { approved: true }),
+  ).resolves.toMatchObject({ ok: true });
+}, 30_000);
+
+it("checks every call of a grouped email approval against the level", async () => {
+  const team = workspaceId.parse("T_READ_ONLY_GROUP");
+  const { stub, thread, row } = await askToSend(team, [
+    ["send-1", mail("a@example.com")],
+    ["send-2", mail("b@example.com")],
+  ]);
+  const id = await runInDurableObject(
+    stub,
+    (_agent, { storage }) => new McpStore(storage).list()[0]?.id ?? "",
+  );
+  await setLevel(stub, id, "read");
+
+  await thread.decideApproval(click(team, row, "approve", requester));
+
+  expect(toolCalls).toEqual([]);
+}, 20_000);
+
+it("runs nothing for a requester an admin has since removed", async () => {
+  const team = workspaceId.parse("T_REMOVED_APPROVAL");
+  const { stub, thread, row } = await askForGrant(team);
+  expect(await stub.setChosenMembers({ workspaceId: team, setBy: requester, members: null })).toBe(
+    false,
+  );
+  expect(await stub.setChosenMembers({ workspaceId: team, setBy: admin, members: [] })).toBe(true);
+
+  await thread.decideApproval(click(team, row, "approve", admin));
+
+  expect(toolCalls).toEqual([]);
+  expect(await onlyApproval(thread)).toMatchObject({ status: "rejected", state: null });
+  expect(sent("chat.postEphemeral").at(-1)?.fields.text).toContain("can no longer use Carl");
+}, 20_000);
+
+it("gives a member who wasn't chosen one private note and runs nothing", async () => {
+  const team = workspaceId.parse("T_NOT_CHOSEN");
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  await stub.setChosenMembers({ workspaceId: team, setBy: admin, members: [other] });
+  const model = scriptedModel([textStep("Hello."), textStep("Hello again.")]);
+  const notes = () =>
+    sent("chat.postMessage").filter(({ fields }) => fields.text?.includes("not on the list"));
+
+  await ask(team, requester, "<@U_CARL> hello", model);
+  await ask(team, requester, "<@U_CARL> hello?", model, undefined, "300.003");
+
+  expect(model.doStreamCalls).toHaveLength(0);
+  expect(notes()).toHaveLength(1);
+  expect(notes()[0]?.fields.channel).toBe("D_APPROVER");
+
+  // A chosen member and an unlisted admin both get an answer.
+  await ask(team, other, "<@U_CARL> hello", model, undefined, "300.004");
+  await ask(team, admin, "<@U_CARL> hello", model, undefined, "300.005");
+  expect(model.doStreamCalls).toHaveLength(2);
+}, 20_000);

@@ -24,6 +24,11 @@ const setting = z.discriminatedUnion("kind", [
     shown: z.enum(["yes", "no"]).transform((value) => value === "yes"),
   }),
   z.object({
+    kind: z.literal("member-access"),
+    mode: z.enum(["everyone", "chosen"]),
+    members: z.array(memberId).max(100),
+  }),
+  z.object({
     kind: z.literal("instructions"),
     text: z.string().trim().max(WORKSPACE_INSTRUCTIONS_LIMIT),
   }),
@@ -144,8 +149,9 @@ async function dashboardAction(
   const fields = await agentData(async () => {
     const form = await request.formData();
     const all: Record<string, unknown> = Object.fromEntries(form);
-    // The one field with many values.
+    // The fields with many values.
     all.channels = form.getAll("channels");
+    all.members = form.getAll("members");
     return all;
   });
   const team = workspaceId.safeParse(fields?.team);

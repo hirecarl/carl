@@ -265,7 +265,9 @@ interface ScheduleServices {
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
   deactivated(member: MemberId): Promise<boolean>;
-  notifyAdmins(schedule: ScheduleRecord): Promise<void>;
+  /** Whether an admin's choice lets this member use Carl (ADR 0058). */
+  mayUse(member: MemberId): Promise<boolean>;
+  notifyAdmins(schedule: ScheduleRecord, why: string): Promise<void>;
   canManage(member: MemberId): Promise<boolean>;
   validateRecipient(schedule: ScheduleRecord, member: MemberId): Promise<string | undefined>;
   sendOffer(
@@ -1165,7 +1167,8 @@ export class WorkspaceSchedules {
         sentAt < (install.installedAt ?? 0) ||
         install.botUserId === user ||
         event.text.includes(`<@${install.botUserId}>`) ||
-        event.text.includes(`<@${install.botUserId}|`)
+        event.text.includes(`<@${install.botUserId}|`) ||
+        !(await this.services.mayUse(user))
       )
         return;
       const permalink =
@@ -1472,8 +1475,9 @@ export class WorkspaceSchedules {
 
   async start(run: ScheduleOccurrence): Promise<StartResult> {
     const started = this.claim(run);
-    if (started.kind === "skip" || !(await this.services.deactivated(started.schedule.creator)))
-      return started;
+    if (started.kind === "skip") return started;
+    const why = await this.ownerBlock(started.schedule.creator);
+    if (!why) return started;
     const { scheduleId, occurrence } = run;
     const { attempt, trigger } = started;
     const notice = await this.serialize(async () => {
@@ -1481,7 +1485,7 @@ export class WorkspaceSchedules {
       const changed = this.storage.transactionSync(() => {
         const [failed] = this
           .sql`UPDATE schedule_runs SET state = 'failed', updated_at = ${Date.now()},
-          payload = NULL, failure_reason = 'The schedule owner is deactivated in Slack.'
+          payload = NULL, failure_reason = ${`The schedule owner ${why}.`}
           WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
             AND state = 'running' AND attempts = ${attempt} RETURNING schedule_id`;
         if (!failed) return;
@@ -1506,9 +1510,15 @@ export class WorkspaceSchedules {
       }
       return changed;
     });
-    this.services.logger.info("schedule.owner_deactivated", { scheduleId, occurrence, attempt });
-    if (notice) await this.services.notifyAdmins(notice);
+    this.services.logger.info("schedule.owner_blocked", { scheduleId, occurrence, attempt });
+    if (notice) await this.services.notifyAdmins(notice, why);
     return { kind: "skip" };
+  }
+
+  /** Why this member's schedules can't run now, if they can't. */
+  private async ownerBlock(member: MemberId) {
+    if (await this.services.deactivated(member)) return "is deactivated in Slack";
+    if (!(await this.services.mayUse(member))) return "may no longer use Carl";
   }
 
   private claim({ scheduleId, occurrence }: ScheduleOccurrence): StartResult {
