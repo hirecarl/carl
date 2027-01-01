@@ -19,7 +19,7 @@ import { runToolLoop } from "./tool-loop.js";
 import { toolsEstimate } from "./tool-estimate.js";
 
 /** What one task may spend on helpers (ADR 0056). */
-export const helperLimits = {
+const helperLimits = {
   atOnce: 3,
   perTask: 6,
   steps: 5,
