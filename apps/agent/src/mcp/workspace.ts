@@ -391,7 +391,7 @@ function resetNotice(tools: readonly PolicyRow[], reset: readonly string[]) {
   if (!asking.length) return "";
   const names = asking.slice(0, 20).map(({ name }) => slackToolName(name));
   const more = asking.length > names.length ? ", …" : "";
-  return `\nAfter this new sign-in, these tools ask again: ${names.join(", ")}${more}`;
+  return `\nAfter a new sign-in, these tools ask again: ${names.join(", ")}${more}`;
 }
 
 /** A tool whose annotations don't parse is treated as destructive: it can ask, never run alone. */
@@ -1548,18 +1548,17 @@ export class WorkspaceMcp {
       if (claims.expires <= Date.now() || !this.store.checkLink(row.id, claims.nonce, true))
         return connectLinkExpired();
       let reason = "authorization";
-      let reset: readonly string[] = [];
       try {
         await this.services.client.close(row);
         if (secret) {
           const sealed = await cipher.seal(workspace, row.id, "bearer", secret);
           // The new key may belong to another account at the vendor.
-          reset = this.store.clearGrants(row.id);
+          const reset = this.store.clearGrants(row.id);
           this.store.saveCredential(row.id, "bearer", sealed);
           this.auditReconnect(row, claims.requestedBy, reset);
         }
         const result = await this.services.client.connect(row);
-        if (result.state === "ready") return await this.connected(row, { reset });
+        if (result.state === "ready") return await this.connected(row);
         if (result.state === "failed")
           reason = phaseReason(result, this.services.client.httpFailure(row));
         if (result.state === "authenticating" && result.authUrl && row.auth !== "bearer") {
@@ -1642,7 +1641,7 @@ export class WorkspaceMcp {
       const tools = document?.tools ?? genericRestTools(row.url);
       await store.replaceTools(row.id, new Map(tools.map((tool) => [tool.name, tool])));
     }
-    return this.connected(saved, { reset, skipped: document?.skipped });
+    return this.connected(saved, { skipped: document?.skipped });
   }
 
   callback(request: Request) {
@@ -1685,7 +1684,7 @@ export class WorkspaceMcp {
         }
         if (!signIn.authorized) reason = `authorization:${signIn.code ?? "unknown"}`;
         const ready = signIn.authorized ? await this.services.client.ready(row) : undefined;
-        if (ready?.state === "ready") return await this.connected(row, { authorized: true, reset });
+        if (ready?.state === "ready") return await this.connected(row, { authorized: true });
         if (ready && "phase" in ready)
           reason = phaseReason(ready, this.services.client.httpFailure(row));
       } catch (error) {
@@ -1738,16 +1737,13 @@ export class WorkspaceMcp {
 
   private async connected(
     row: McpConnection,
-    {
-      authorized = false,
-      reset,
-      skipped,
-    }: { authorized?: boolean; reset: readonly string[]; skipped?: number | undefined },
+    { authorized = false, skipped }: { authorized?: boolean; skipped?: number | undefined } = {},
   ) {
     if (!authorized && !row.preset && !row.api && !(await this.services.client.hasOAuthGrant(row)))
       this.store.setAuth(row, "none");
     this.store.state(row, "active");
     const tools = this.toolsFor(row);
+    const reset = this.store.pendingToolResets(row.id);
     const summary =
       (row.api ? apiSummary(row, tools, skipped) : connectedSummary(row, tools)) +
       resetNotice(tools, reset);
@@ -1765,6 +1761,7 @@ export class WorkspaceMcp {
           "I sent the connection details in a direct message.",
         );
       else await this.services.chat.postMessage(ref, summary);
+      this.store.clearToolResets(row.id);
     } catch {
       this.services.logger.warn("mcp.discovery.reply_failed", { connectionId: row.id });
     }
