@@ -10,6 +10,7 @@ import type { InboundMessage, ThreadRef } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { channelObservation, slackScheduleMessage } from "@carl/slack";
 import { z } from "zod";
+import { apiJob } from "./public-api/contracts.js";
 import { handoverDecision, scheduleRunKey } from "./schedule-records.js";
 
 export const threadRef = z.object({
@@ -54,6 +55,7 @@ export const queueJob = z.union([
   approvalJob,
   slackScheduleMessage.extend({ kind: z.literal("slack_schedule") }),
   handoverJob,
+  apiJob,
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
 

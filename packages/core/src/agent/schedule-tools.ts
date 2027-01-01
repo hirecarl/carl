@@ -1,7 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import type { SuspendedTask } from "./approval.js";
-import type { ScheduledRun } from "./task.js";
+import type { ScheduledRun, TaskInput } from "./task.js";
 import { toolsEstimate } from "./tool-estimate.js";
 
 /** The most a schedule keeps between runs, in characters. */
@@ -22,11 +22,12 @@ const inputs = {
  * comes first. A webhook schedule's test run says what a real run, which has a payload, would do.
  */
 export function startedOutside(
-  run: ScheduledRun | undefined,
+  { schedule: run, outside }: Pick<TaskInput, "schedule" | "outside">,
   saved?: Pick<SuspendedTask, "outsideTrigger">,
 ) {
   return (
-    saved?.outsideTrigger ?? (run?.payload !== undefined || Boolean(run?.testRun && run.noPayload))
+    saved?.outsideTrigger ??
+    (outside === true || run?.payload !== undefined || Boolean(run?.testRun && run.noPayload))
   );
 }
 

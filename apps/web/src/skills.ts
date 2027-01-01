@@ -1,11 +1,4 @@
-import {
-  parseSkillFile,
-  skillFile,
-  skillLimits,
-  skillName,
-  skillScope,
-  workspaceId,
-} from "@carl/core";
+import { parseSkillFile, skillFile, skillLimits, skillName, skillScope } from "@carl/core";
 import type { MemberId } from "@carl/core";
 import { z } from "zod";
 import type {
@@ -15,18 +8,12 @@ import type {
   SkillTarget,
 } from "./connections-binding.js";
 import { plainText } from "./connections.js";
-import {
-  agentData,
-  dashboardCaller,
-  dashboardPost,
-  dashboardUnavailable,
-  fullMemberRequired,
-} from "./dashboard-session.js";
+import { agentData, dashboardForm, dashboardUnavailable } from "./dashboard-session.js";
 import type { Services } from "./dashboard-session.js";
 import { loadWorkspaceData } from "./dashboard-settings.js";
 
 /** The names of the members on a page. Only admins may list them, and the page works without. */
-async function memberName(binding: ConnectionsBinding, caller: Caller, admin: boolean) {
+export async function memberName(binding: ConnectionsBinding, caller: Caller, admin: boolean) {
   const directory = admin
     ? await agentData(() => binding.directory({ ...caller, kind: "members" }))
     : undefined;
@@ -171,20 +158,10 @@ async function requestedChange(
 }
 
 export async function skillsAction(request: Request, services: Services) {
-  if (!dashboardPost(request, services))
-    return new Response("Invalid request origin", { status: 403 });
-  const input = await agentData(() => request.formData());
-  const team = workspaceId.safeParse(input?.get("team"));
-  if (!input || !team.success) return { notice: "Choose a Slack workspace." };
-  const fields = form.safeParse(Object.fromEntries(input));
-  if (!fields.success) return { notice: "Check the skill and try again." };
-  const scope = await dashboardCaller(request, services, team.data);
-  if (scope instanceof Response) return scope;
-  const { caller } = scope;
-  const binding = services.connections;
-  if (!binding) return { notice: dashboardUnavailable };
-  if (!caller) return { notice: fullMemberRequired };
-  const change = await requestedChange(fields.data, input.getAll("files"));
+  const posted = await dashboardForm(request, services, form, "Check the skill and try again.");
+  if (posted instanceof Response || !posted.binding) return posted;
+  const { binding, caller, fields, input } = posted;
+  const change = await requestedChange(fields, input.getAll("files"));
   if ("error" in change) return { notice: change.error };
   const result = await agentData(() => binding.changeSkill({ ...caller, change }));
   return { notice: result ? plainText(result.notice) : dashboardUnavailable };

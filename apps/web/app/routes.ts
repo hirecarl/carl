@@ -33,6 +33,7 @@ export default [
     route("app/memory", "routes/memory.tsx"),
     route("app/instructions", "routes/instructions.tsx"),
     route("app/model", "routes/model.tsx"),
+    route("app/api", "routes/api.tsx"),
     route("app/limits", "routes/limits.tsx"),
     route("app/billing", "routes/billing.tsx"),
   ]),

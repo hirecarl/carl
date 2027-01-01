@@ -6,6 +6,7 @@ import {
 } from "./dropped-job-notices.js";
 import { queueJob, scheduleThreadName, threadAgentName } from "./job.js";
 import type { ApprovalJob, ScheduleJob } from "./job.js";
+import type { ApiJob } from "./public-api/contracts.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 
 const maxRunAttempts = 3;
@@ -50,6 +51,19 @@ async function runSchedule(job: ScheduleJob, delivery: Message, env: Env) {
   }
 }
 
+/** The workspace hands a request out once, so a second delivery can't run it twice. */
+async function runApiTask(job: ApiJob, delivery: Message, env: Env) {
+  try {
+    const thread = await getAgentByName(env.THREAD_AGENT, job.thread);
+    await thread.runApiTask(job);
+    delivery.ack();
+  } catch (error) {
+    const { workspaceId, taskId } = job;
+    agentLogger().error("queue.api.failed", { workspaceId, taskId, code: errorCode(error) });
+    delivery.retry();
+  }
+}
+
 async function processJob(delivery: Message, env: Env): Promise<void> {
   const logger = agentLogger();
   const job = queueJob.safeParse(delivery.body);
@@ -59,6 +73,7 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
     return;
   }
   if (job.data.kind === "schedule") return runSchedule(job.data, delivery, env);
+  if (job.data.kind === "api") return runApiTask(job.data, delivery, env);
   if (job.data.kind === "approval") return decideApproval(job.data, delivery, env);
 
   if (job.data.kind === "handover") {

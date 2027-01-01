@@ -29,6 +29,7 @@ import type {
   ScheduledRun,
   SuspendedTask,
   TaskDependencies,
+  TaskId,
   TaskInput,
   TaskOutcome,
   ThreadRef,
@@ -67,6 +68,8 @@ import { memoryCommand } from "./memory-commands.js";
 import { sameModel } from "./model-choices.js";
 import { carlPaused, pausedMessage } from "./pause.js";
 import { chooseReplyModel, parseReplyModel } from "./reply-model.js";
+import { apiJob, isApiTask } from "./public-api/contracts.js";
+import type { ApiJob } from "./public-api/contracts.js";
 import { scheduleCommand } from "./schedule-commands.js";
 import { scheduleOccurrence, scheduleRunKey } from "./schedule-records.js";
 import type {
@@ -88,6 +91,7 @@ import { slackPlatform } from "./wiring/slack.js";
 import { wireThread } from "./wiring/thread.js";
 
 const recentMessageLimit = 1_024;
+const apiThreadKey = "api-thread";
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
 const notChosen =
@@ -312,6 +316,8 @@ export class ThreadAgent extends Agent<Env> {
           trigger: message,
           text: message.text,
           commands: carlCommands(message, wiring),
+          // Carl quoted an API request here, and its text may come from outside.
+          outside: (await this.ctx.storage.get(apiThreadKey)) === true,
         };
         const command = request ? undefined : parseMcpCommand(message);
         const usage =
@@ -422,6 +428,50 @@ export class ThreadAgent extends Agent<Env> {
       }
     });
     return outcome;
+  }
+
+  /** Runs a request from the public API in the thread it opened in the member's DM (ADR 0055). */
+  runApiTask(rawJob: ApiJob): Promise<void> {
+    const job = apiJob.parse(rawJob);
+    if (job.thread !== this.name) throw new ValidationError("API task does not match this agent");
+    // Setup counts as running, so a stop sent during it isn't lost.
+    const run = async (signal: AbortSignal) => {
+      const { workspaceId, taskId: id } = job;
+      const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
+      await this.ctx.storage.put(apiThreadKey, true);
+      const request = await workspace.claimApiTask(job);
+      if (!request) return;
+      const { ref, memberId, prompt: text } = request;
+      // No trigger kind: a coding task needs a member's own message in Slack.
+      const trigger = { ...ref, messageTs: ref.threadTs, userId: memberId, eventId: id, text };
+      try {
+        const wiring = await this.wireTask(this.env, workspaceId, undefined, trigger);
+        const { model, maxOutputTokens } = wiring;
+        const commands = carlCommands(trigger, wiring);
+        const task = { id, ref, memberId, model, maxOutputTokens, trigger, text, commands };
+        const capture = { capturePublicReply: true, capturePrivateReply: true };
+        await this.executeTask({ ...task, ...capture, outside: true, signal }, wiring);
+      } catch (error) {
+        agentLogger().error("api.task.failed", { workspaceId, taskId: id, code: errorCode(error) });
+        // Does nothing when the run already reported its own end.
+        this.activity.record(
+          { id, ref, memberId },
+          { workspace: () => Promise.resolve(workspace) },
+          undefined,
+          { event: "finish", status: "failed", link: null },
+        );
+      }
+    };
+    return this.executor.run(() => this.whileRunning(run));
+  }
+
+  /** Stops one API task. True when it was waiting for an approval. */
+  async stopApiTask(ref: ThreadRef, rawId: TaskId) {
+    const id = taskId.parse(rawId);
+    const waiting = this.approvals.pendingFor(id);
+    for (const approval of waiting) await this.expire(approval, "Stopped. Carl ran nothing more.");
+    if (!waiting.length) this.stop(ref);
+    return waiting.length > 0;
   }
 
   runSchedule(rawJob: ScheduleJob, finalDelivery = false): Promise<void> {
@@ -1115,12 +1165,12 @@ export class ThreadAgent extends Agent<Env> {
     const { tool } = describePendingCall(row.call);
     const wait = approvalWait(row.call).text;
     const text =
-      row.call.kind !== "browser"
+      reason ??
+      (row.call.kind !== "browser"
         ? `The request to run ${slackToolName(tool)} expired after ${wait}, so Carl didn't run it.`
-        : (reason ??
-          (row.call.tool === "take_over_browser"
-            ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
-            : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`));
+        : row.call.tool === "take_over_browser"
+          ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
+          : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`);
     await wiring.chat.postMessage(cardRef(row), text);
     if (row.call.kind === "browser")
       await this.sendReceipt(rowTask(row), { outcome: "done" }, wiring);
@@ -1396,7 +1446,8 @@ export class ThreadAgent extends Agent<Env> {
       model: modelOverride ?? wiring.model,
       maxOutputTokens: wiring.maxOutputTokens,
       resume: { state, result, copyResults },
-      capturePublicReply: scheduleId !== null,
+      capturePublicReply: scheduleId !== null || isApiTask(row.task_id),
+      capturePrivateReply: isApiTask(row.task_id),
       ...(trigger ? { trigger, commands: carlCommands(trigger, wiring) } : {}),
       ...(schedule && { schedule }),
     };
@@ -1443,7 +1494,7 @@ export class ThreadAgent extends Agent<Env> {
       media: { ...wiring.media, store: this.media },
       // Only a member's own message opens a browser: a scheduled or outside run has nobody to
       // approve an action or take over (ADR 0054).
-      ...(approvals && task.trigger && !task.schedule
+      ...(approvals && task.trigger && !task.schedule && !isApiTask(task.id)
         ? this.browserBinding()
           ? { browser: this.browser.forTask(this.browserContext(task, wiring)) }
           : { browserUnavailable }
@@ -1651,7 +1702,13 @@ export class ThreadAgent extends Agent<Env> {
       wiring,
       {
         event: "start",
-        kind: task.schedule?.testRun ? "test" : scheduleId ? "schedule" : "message",
+        kind: task.schedule?.testRun
+          ? "test"
+          : scheduleId
+            ? "schedule"
+            : isApiTask(task.id)
+              ? "api"
+              : "message",
         scheduleId: scheduleId ?? null,
         channelId: task.ref.channelId,
       },

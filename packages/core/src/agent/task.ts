@@ -29,6 +29,10 @@ export interface TaskInput {
   readonly schedule?: ScheduledRun;
   /** Returns the text of a successful public reply for schedule delivery. */
   readonly capturePublicReply?: boolean;
+  /** Returns the text of a private reply too, because only its member receives it (ADR 0055). */
+  readonly capturePrivateReply?: boolean;
+  /** The request or its thread may hold text from outside, so every tool that may write asks. */
+  readonly outside?: boolean;
 }
 
 /** One run of a saved schedule. The schedule comes from the task, never from the model. */

@@ -8,6 +8,7 @@ import { mascotUrl, publishHome } from "./home-tab.js";
 import { routeInteraction } from "./interactivity/router.js";
 import { isCodingMessage, queueJob, threadAgentName, withinAckBudget } from "./job.js";
 import { mcpRoutes } from "./mcp/routes.js";
+import { publicApi } from "./public-api/routes.js";
 import { scheduleWebhooks } from "./schedule-webhooks.js";
 import { welcomeSelfHost } from "./self-host-welcome.js";
 import { recordSetupEvent, setupEventWorkspace } from "./setup-events.js";
@@ -25,6 +26,7 @@ ingress.route("/", setup);
 ingress.route("/", mcpRoutes);
 ingress.route("/", scheduleWebhooks);
 ingress.route("/", githubWebhooks);
+ingress.route("/v1", publicApi);
 
 async function readSignedBody(request: Request, secret: string) {
   const body = new TextDecoder().decode(await request.arrayBuffer());
