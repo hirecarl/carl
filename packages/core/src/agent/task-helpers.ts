@@ -2,11 +2,13 @@ import { APICallError } from "ai";
 import type { ModelMessage } from "ai";
 import {
   InsufficientFundsError,
+  JobLimitError,
   PlanInactiveError,
   SandboxLimitError,
   SpendLimitError,
   ToolLimitError,
 } from "../errors.js";
+import { formatUsd } from "../money.js";
 
 const memberLimitMessage =
   "You've reached your monthly spend limit. Ask a workspace admin to raise it.";
@@ -40,6 +42,8 @@ export function limitMessage(error: unknown, topUpUrl?: string): string | undefi
     return topUpUrl ? `${message} Add credits at ${topUpUrl}` : message;
   }
   if (error instanceof PlanInactiveError) return planMessage(topUpUrl);
+  if (error instanceof JobLimitError)
+    return `This job's next step could go over its spending cap of ${formatUsd(error.cap)}.`;
   if (error instanceof SandboxLimitError) {
     return `This workspace has used its ${String(error.limit)} coding server jobs for today. They reset at midnight UTC.`;
   }

@@ -9,13 +9,18 @@ import {
   scheduleEditAction,
   toolAccess,
 } from "../commands.js";
-import type { CarlToolName } from "../commands.js";
+import type { CarlToolName, JobToolName } from "../commands.js";
 import { memberId } from "../ids.js";
 import { connectionId } from "../mcp/contracts.js";
 import { skillDescription, skillLimits, skillName, skillScope } from "../skills/skill.js";
 import { decideCarlToolPolicy } from "../tool-policy.js";
 import type { PendingCall, ToolGate } from "./approval.js";
+import { runJobTool } from "./job-tools.js";
+import type { JobCommands } from "./job-tools.js";
 import { toolsEstimate } from "./tool-estimate.js";
+
+/** The tools every task with commands gets. Jobs are a group of their own. */
+type CommandToolName = Exclude<CarlToolName, JobToolName>;
 
 /**
  * Runs Carl's own commands for one task's member, org and conversation. Each method returns the
@@ -46,6 +51,8 @@ export interface CarlCommands {
   deleteMemory(input: { id: number }): Promise<string>;
   /** Runs only after the member approved the exact text. */
   changeSkill(input: z.output<typeof approvedSkillChange>): Promise<string>;
+  /** Absent where jobs don't apply, such as API requests. */
+  readonly jobs?: JobCommands;
 }
 
 const scheduleId = z.string().regex(/^[a-z2-7]{6}$/);
@@ -111,9 +118,9 @@ const inputs = {
   list_memory: none,
   change_memory: z.object({ id: factId, action: memoryAction, fact: fact.optional() }),
   change_skill: skillChange,
-} satisfies Record<CarlToolName, z.ZodType>;
+} satisfies Record<CommandToolName, z.ZodType>;
 
-const descriptions: Record<CarlToolName, string> = {
+const descriptions: Record<CommandToolName, string> = {
   connect:
     "Send a setup link. Use name to label a custom server or API and private to limit access to the member.",
   list_connections: `List connections and IDs. ${same(commandUsage.connections)}`,
@@ -133,7 +140,7 @@ const descriptions: Record<CarlToolName, string> = {
 };
 
 /** Runs one Carl tool call. The input is parsed again with the tool's own schema. */
-function runCarlTool(commands: CarlCommands, name: CarlToolName, input: unknown) {
+function runCarlTool(commands: CarlCommands, name: CommandToolName, input: unknown) {
   switch (name) {
     case "connect": {
       const { target, name: alias, private: isPrivate } = inputs.connect.parse(input);
@@ -173,9 +180,12 @@ function runCarlTool(commands: CarlCommands, name: CarlToolName, input: unknown)
 /** Runs a call a member approved, exactly as stored. */
 export function runApprovedCarlCall(
   commands: CarlCommands,
-  call: Extract<PendingCall, { kind: "carl" }>,
+  { tool: name, args }: Extract<PendingCall, { kind: "carl" }>,
 ) {
-  return runCarlTool(commands, call.tool, call.args);
+  if (name !== "create_job" && name !== "manage_job") return runCarlTool(commands, name, args);
+  return commands.jobs
+    ? runJobTool(commands.jobs, name, args)
+    : Promise.resolve("Jobs aren't available here.");
 }
 
 function toolArguments(input: object) {
@@ -189,7 +199,7 @@ function toolArguments(input: object) {
  * `decideCarlToolPolicy`; an Ask call is held for a member's approval instead of running.
  */
 export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideContent?: () => void) {
-  const gated = <Input extends object>(name: CarlToolName, inputSchema: z.ZodType<Input>) =>
+  const gated = <Input extends object>(name: CommandToolName, inputSchema: z.ZodType<Input>) =>
     tool({
       description: descriptions[name],
       inputSchema,
@@ -222,7 +232,7 @@ export function carlTools(commands: CarlCommands, gate: ToolGate, onOutsideConte
     list_memory: gated("list_memory", inputs.list_memory),
     change_memory: gated("change_memory", inputs.change_memory),
     change_skill: gated("change_skill", inputs.change_skill),
-  } satisfies Record<CarlToolName, ToolSet[string]>;
+  } satisfies Record<CommandToolName, ToolSet[string]>;
 }
 
 /** The tool definitions as the provider receives them, for reservation estimates and size checks. */

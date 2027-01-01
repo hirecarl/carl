@@ -9,6 +9,7 @@ import type { SkillSource } from "../skills/skill-source.js";
 import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
 import type { CarlCommands } from "./carl-tools.js";
+import type { JobRun } from "./job-tools.js";
 import type { StoppedBilling } from "./stopped-spend.js";
 
 export interface TaskInput {
@@ -51,6 +52,8 @@ export interface ScheduledRun {
   readonly noPayload?: boolean | undefined;
   /** The run after `confirm`: tools that change other systems are refused and notes aren't saved. */
   readonly testRun: boolean;
+  /** Set for a job's check-in (ADR 0056), which saves its state instead of notes. */
+  readonly job?: JobRun | undefined;
   /** Replaces the schedule's notes. */
   saveNotes(notes: string): Promise<void>;
 }

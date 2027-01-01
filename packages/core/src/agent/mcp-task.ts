@@ -20,7 +20,6 @@ import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
-import { carlTools } from "./carl-tools.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
@@ -153,7 +152,9 @@ export async function runMcpTask(
   const outside = startedOutside(task, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
   let grantUntrusted =
-    (saved !== undefined && saved.grantUntrusted !== false) || Boolean(task.schedule?.notes);
+    (saved !== undefined && saved.grantUntrusted !== false) ||
+    Boolean(task.schedule?.notes) ||
+    task.schedule?.job !== undefined;
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
@@ -306,11 +307,12 @@ export async function runMcpTask(
 
   const skills = await taskSkills(task, deps);
   const shared = sharedTools({
-    commands:
-      task.commands &&
-      carlTools(task.commands, gate, () => {
-        grantUntrusted = true;
-      }),
+    commands: task.commands,
+    gate,
+    isPrivate: () => privateReply,
+    onOutsideContent: () => {
+      grantUntrusted = true;
+    },
     schedule: task.schedule,
     outside,
     attachments,

@@ -8,6 +8,17 @@ export const connectionAction = z.enum(["reconnect", "enable", "disable", "disco
 export const toolAccess = z.enum(["allow", "deny", "ask"]);
 export const scheduleAction = z.enum(["run", "pause", "resume", "delete"]);
 export const scheduleEditAction = z.enum(["set_task", "set_time", "set_model"]);
+export const jobAction = z.enum([
+  "list",
+  "view",
+  "pause",
+  "resume",
+  "end",
+  "set_cap",
+  "set_end_date",
+  "set_goal",
+  "set_rhythm",
+]);
 export const memoryAction = z.enum(["edit", "delete"]);
 
 const connectionActions = connectionAction.options.join("|");
@@ -35,6 +46,13 @@ export const commandUsage = {
   clearScheduleEnd: "schedule <id> no end date",
   scheduleRuns: "schedule runs <id>",
   scheduleWebhook: "schedule webhook [delete] <id>",
+  jobs: "jobs",
+  viewJob: "job <id>",
+  manageJob: "job pause|resume|end <id>",
+  setJobCap: "job <id> cap $20",
+  setJobEnd: "job <id> until <date>",
+  setJobGoal: "job <id> goal: <new goal>",
+  setJobRhythm: "job <id> rhythm: <new rhythm>",
   remember: "remember that <fact>",
   memory: "memory",
   editMemory: "memory edit <ID> <fact>",
@@ -61,8 +79,12 @@ export const carlToolName = z.enum([
   "list_memory",
   "change_memory",
   "change_skill",
+  "create_job",
+  "manage_job",
 ]);
 export type CarlToolName = z.output<typeof carlToolName>;
+/** Offered as their own group, only to tasks that may start jobs (ADR 0056). */
+export type JobToolName = "create_job" | "manage_job";
 
 export const commandInstruction =
-  "Carl has no slash commands. Use your tools for connections, schedules, memory and skills, and never give third-party setup steps for them.";
+  "Carl has no slash commands. Use your tools for connections, schedules, jobs, memory and skills, and never give third-party setup steps for them.";

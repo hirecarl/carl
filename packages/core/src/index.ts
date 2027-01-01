@@ -69,6 +69,8 @@ export type { RestCredential, RestRequest, RestTarget, RestToolRow } from "./res
 export * from "./sealed-envelope.js";
 export * from "./agent/mcp-task.js";
 export { readPage, resultHandle, taskResultLimit } from "./agent/task-results.js";
+export { jobDoneWhen, jobLimits, jobStep, jobUpdate } from "./agent/job-tools.js";
+export type { JobCommands, JobRun, JobStep, JobUpdate } from "./agent/job-tools.js";
 export { scheduleNotesLimit, scheduleWebhookBodyLimit } from "./agent/schedule-tools.js";
 export type { ResultReadOptions, ResultStore } from "./agent/task-results.js";
 export type { CarlCommands } from "./agent/carl-tools.js";

@@ -32,6 +32,8 @@ export type ScheduleCommandsStore = Pick<
   | "listScheduleRuns"
   | "changeScheduleWebhook"
   | "offerScheduleHandover"
+  | "jobStatus"
+  | "changeJob"
 >;
 export interface ScheduleCommands {
   readonly store: () => Promise<ScheduleCommandsStore>;

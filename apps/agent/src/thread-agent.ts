@@ -6,7 +6,9 @@ import {
   auditPermalink,
   approvedCalls,
   auditToolName,
+  chatCommand,
   describePendingCall,
+  jobLimits,
   memberId,
   modelOptionValue,
   planMessage,
@@ -21,6 +23,7 @@ import {
 import type {
   ApprovalRequester,
   InboundMessage,
+  JobRun,
   McpActor,
   MemberId,
   ModelSpec,
@@ -92,6 +95,7 @@ import { wipeCommand } from "./wipe-commands.js";
 import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
 import { slackPlatform } from "./wiring/slack.js";
 import { wireThread } from "./wiring/thread.js";
+import type { WorkspaceAgent } from "./workspace-agent.js";
 
 const recentMessageLimit = 1_024;
 const apiThreadKey = "api-thread";
@@ -172,6 +176,29 @@ const rowTask = (row: ApprovalRow) => ({
   memberId: row.requester,
   ...(row.trigger && { trigger: row.trigger }),
 });
+
+/** Set in a thread where a job checks in, so its owner's reply can answer a question. */
+const jobThreadKey = "job-thread";
+
+type JobStatus = NonNullable<Awaited<ReturnType<WorkspaceAgent["jobStatus"]>>>;
+
+/** A job's check-in for the task. Like notes, changes go to its own job only. */
+function jobRun(
+  wiring: ThreadWiring,
+  { workspaceId, scheduleId }: ScheduleLookup,
+  { doneWhen, plan, question, answer }: JobStatus["job"],
+  { budget, last }: Pick<JobRun, "budget" | "last">,
+): JobRun {
+  return {
+    doneWhen,
+    plan,
+    budget,
+    last,
+    ...(question !== null && answer !== null && { answer: { question, text: answer } }),
+    update: async (change) =>
+      (await wiring.workspace()).saveJob({ workspaceId, scheduleId, change }),
+  };
+}
 
 const browserLinkRequest = z.object({ member: memberId, control: z.boolean() });
 
@@ -431,7 +458,8 @@ export class ThreadAgent extends Agent<Env> {
               })) ??
               (await scheduleCommand(message, schedules)) ??
               (await memoryCommand(message, memory(message))) ??
-              (await knowledgeCommand(message, knowledge(message))));
+              (await knowledgeCommand(message, knowledge(message))) ??
+              (await this.answerJob(message, wiring)));
           if (reply) {
             await chat.postMessage(ref, reply);
             needsNotice = false;
@@ -486,6 +514,16 @@ export class ThreadAgent extends Agent<Env> {
       }
     });
     return outcome;
+  }
+
+  /** Takes the message as the answer a job in this thread waits for from this member. */
+  private async answerJob(message: InboundMessage, { workspace, orgId }: ThreadWiring) {
+    const text = chatCommand(message.text).slice(0, 4_000);
+    if (!text || !(await this.ctx.storage.get(jobThreadKey))) return;
+    const { workspaceId, channelId, threadTs, userId: memberId } = message;
+    const scope = { workspaceId, orgId, memberId, channelId, threadTs };
+    const id = await (await workspace()).answerJob({ ...scope, text });
+    return id && `Thanks. Carl goes on with job \`${id}\` now.`;
   }
 
   /** Runs a request from the public API in the thread it opened in the member's DM (ADR 0055). */
@@ -559,7 +597,17 @@ export class ThreadAgent extends Agent<Env> {
       if (run.kind === "skip") return;
 
       const attempt = { workspaceId, scheduleId, occurrence, attempt: run.attempt };
-      const { creator, channelId, prompt, orgId, connectionIds, notes, rule } = run.schedule;
+      const {
+        creator,
+        channelId,
+        prompt,
+        orgId,
+        connectionIds,
+        notes,
+        rule,
+        job: jobState,
+      } = run.schedule;
+      if (jobState) await this.ctx.storage.put(jobThreadKey, true);
       const modelOverride = run.schedule.model ?? undefined;
       const id = taskId.parse(`schedule:${scheduleId}:${String(occurrence)}`);
       let started = run.anchorTs !== null;
@@ -639,7 +687,12 @@ export class ThreadAgent extends Agent<Env> {
         }
         const ref = { workspaceId, channelId, threadTs };
         let messageTs: string | undefined;
-        if (destination.threadTs !== null && run.trigger === "timer" && rule.kind === "weekly")
+        if (
+          destination.threadTs !== null &&
+          run.trigger === "timer" &&
+          rule.kind === "weekly" &&
+          !jobState
+        )
           chat.observePosts(ref, (ts) => {
             messageTs ??= ts;
           });
@@ -649,6 +702,8 @@ export class ThreadAgent extends Agent<Env> {
           {
             notes,
             testRun: false,
+            ...(jobState &&
+              run.job && { job: jobRun(thread, { workspaceId, scheduleId }, jobState, run.job) }),
             ...(run.payload === null
               ? { noPayload: rule.kind === "webhook" }
               : {
@@ -687,27 +742,32 @@ export class ThreadAgent extends Agent<Env> {
           permalink: await permalink(),
         };
         if (result.outcome === "limit") {
-          const { paused } = await workspace.finishScheduleRun({
+          const { paused, notice } = await workspace.finishScheduleRun({
             ...report,
             outcome: "limited",
             limitMessage: result.message,
           });
           await chat.postMessage(
             ref,
-            paused
-              ? `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`
-              : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
+            jobState && !paused
+              ? (notice ?? `Carl stopped a check-in of job \`${scheduleId}\`. ${result.message}`)
+              : jobState
+                ? `Paused job \`${scheduleId}\`. ${result.message}\nRaise its cap with \`@carl job ${scheduleId} cap $<amount>\` or wait for the limit to end, then use \`@carl job resume ${scheduleId}\`.`
+                : paused
+                  ? `Paused schedule ${scheduleId}: ${result.message}\nResume it with \`@carl schedule resume ${scheduleId}\` after adding credits.`
+                  : `Carl stopped a run of schedule ${scheduleId}. ${result.message}`,
           );
         } else {
           // Release the run claim while the approval waits to resume in Slack.
           const waiting = result.outcome === "waiting" ? { waiting: true as const } : {};
           const outcome = result.outcome === "failed" ? "failed" : "done";
-          const { state } = await workspace.finishScheduleRun({
+          const { state, notice } = await workspace.finishScheduleRun({
             ...report,
             outcome,
             ...waiting,
             ...(messageTs && { messageTs }),
           });
+          if (notice) await chat.postMessage(ref, notice);
           if (state === "done" && result.outcome === "done") {
             const summary =
               destination.threadTs === null && rule.kind !== "once" && !result.publicReplyFormat
@@ -1025,6 +1085,11 @@ export class ThreadAgent extends Agent<Env> {
     const workspace = await wiring.workspace();
     if (!(await workspace.mayUseCarl(job.workspaceId, row.requester)))
       return this.closeForRemovedMember(row, job, wiring);
+    if (row.schedule_id !== null) {
+      const lookup = { workspaceId: job.workspaceId, scheduleId: row.schedule_id };
+      if ((await workspace.jobStatus(lookup))?.status === "deleted")
+        return this.expire(row.id, "This job has ended, so Carl didn't run the request.");
+    }
     const now = Date.now();
     const always = job.decision === "always";
     const grant = always ? await this.grantAlwaysAllow(row, job, wiring) : undefined;
@@ -1143,7 +1208,29 @@ export class ThreadAgent extends Agent<Env> {
     await this.cleanUpApproval(row);
   }
 
+  /** Tells the job behind a run that its approval is settled, and posts what follows from that. */
+  private async endJobWait(row: ApprovalRow, end: { done: boolean; limit?: string }) {
+    // A run can ask again after its first approval, and then the job still waits.
+    if (row.schedule_id === null || this.approvals.pendingFor(row.task_id).length) return;
+    const { workspaceId } = row.thread;
+    try {
+      const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
+      const occurrence = Number(row.task_id.split(":")[2]);
+      const key = { workspaceId, scheduleId: row.schedule_id, occurrence };
+      const notice = await workspace.endJobWait({ ...key, ...end });
+      if (!notice) return;
+      const chat = slackPlatform(this.env, agentConfig(this.env), agentLogger(), {
+        orgId: row.org_id,
+      });
+      await chat.postMessage(row.thread, notice);
+    } catch (error) {
+      // The wait also ends by itself after the request's time is up.
+      agentLogger().warn("job.wait.end_failed", { approvalId: row.id, code: errorCode(error) });
+    }
+  }
+
   private async cleanUpApproval(row: ApprovalRow) {
+    await this.endJobWait(row, { done: false });
     try {
       await this.endBrowser(row.task_id);
       await this.clearResults(row.task_id);
@@ -1241,6 +1328,7 @@ export class ThreadAgent extends Agent<Env> {
           ? `Nobody handed the browser back within ${wait}, so Carl closed it and stopped. Ask again to start over.`
           : `Nobody answered within ${wait}, so Carl closed the browser and stopped. Ask again to start over.`);
     await wiring.chat.postMessage(cardRef(row), text);
+    await this.endJobWait(row, { done: false });
     if (row.call.kind === "browser")
       await this.sendReceipt(rowTask(row), { outcome: "done" }, wiring);
   }
@@ -1395,6 +1483,10 @@ export class ThreadAgent extends Agent<Env> {
       },
     );
     if (running) await this.sendReceipt(task, outcome, wiring);
+    await this.endJobWait(row, {
+      done: outcome.outcome === "done",
+      ...(outcome.outcome === "limit" && { limit: outcome.message }),
+    });
     if (row.schedule_id !== null) {
       const { workspaceId, channelId } = row.thread;
       const prefix = `schedule:${row.schedule_id}:`;
@@ -1489,7 +1581,7 @@ export class ThreadAgent extends Agent<Env> {
     return true;
   }
 
-  private continueTask(
+  private async continueTask(
     row: ApprovalRow,
     state: SuspendedTask,
     { result, copyResults }: Decision,
@@ -1499,14 +1591,13 @@ export class ThreadAgent extends Agent<Env> {
   ): Promise<TaskOutcome> {
     const { trigger, schedule_id: scheduleId } = row;
     // The stored messages already hold the schedule's notes; the tool to save new ones returns.
-    const schedule =
-      scheduleId === null
-        ? undefined
-        : scheduledRun(
-            wiring,
-            { workspaceId: row.thread.workspaceId, scheduleId },
-            { notes: "", testRun: false },
-          );
+    let schedule: ScheduledRun | undefined;
+    if (scheduleId !== null) {
+      const lookup = { workspaceId: row.thread.workspaceId, scheduleId };
+      const status = await (await wiring.workspace()).jobStatus(lookup);
+      const job = status && jobRun(wiring, lookup, status.job, { ...status, last: false });
+      schedule = scheduledRun(wiring, lookup, { notes: "", testRun: false, ...(job && { job }) });
+    }
     const modelOverride = state.modelOverride ?? state.scheduleModel;
     const task: TaskInput = {
       id: row.task_id,
@@ -1594,9 +1685,12 @@ export class ThreadAgent extends Agent<Env> {
   private async requestApproval(
     { task, orgId, scheduleId, modelOverride }: ApprovalContext,
     wiring: ThreadWiring,
-    { call, state }: { readonly call: PendingCall; readonly state: SuspendedTask },
+    { call: asked, state }: { readonly call: PendingCall; readonly state: SuspendedTask },
   ) {
     const { chat } = wiring;
+    const job = task.schedule?.job !== undefined;
+    const call =
+      job && asked.kind === "mcp" ? { ...asked, waitDays: jobLimits.approvalDays } : asked;
     const { id, expiresAt } = this.approvals.create({
       taskId: task.id,
       requester: task.memberId,
@@ -1609,6 +1703,15 @@ export class ThreadAgent extends Agent<Env> {
       now: Date.now(),
     });
     await this.schedule(new Date(expiresAt), "expireApproval", { id });
+    if (job && scheduleId !== undefined)
+      await (
+        await wiring.workspace()
+      ).waitForJobApproval({
+        workspaceId: task.ref.workspaceId,
+        scheduleId,
+        occurrence: Number(task.id.split(":")[2]),
+        until: expiresAt,
+      });
     // A private reply or a scheduled run (no member present) asks the member by DM.
     const direct =
       scheduleId !== undefined || state.mcp?.privateReply === true || changesPersonalSkill(call);
@@ -1809,6 +1912,7 @@ export class ThreadAgent extends Agent<Env> {
       !task.schedule?.githubPayload &&
       !task.schedule?.slackPayload &&
       !task.schedule?.watchPayload &&
+      !task.schedule?.job &&
       startsCodingTask(task)
         ? parseGitHubReference(task.text)
         : undefined;

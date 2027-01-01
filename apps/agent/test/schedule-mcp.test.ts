@@ -387,6 +387,7 @@ async function observeModel(job: ScheduleJob) {
         "attach_csv",
         "call_tool",
         "read_result",
+        "run_helpers",
         "run_python",
         "search_tools",
         "update_schedule_notes",
