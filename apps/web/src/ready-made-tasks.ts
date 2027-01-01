@@ -11,13 +11,16 @@ export interface ReadyMadeTask {
   readonly repeat: Repeat;
   readonly time: string;
   readonly prompt: string;
+  /** The task is better with each of its tools, so the form picks every one the member has. */
+  readonly together?: true;
   /** Pointless outside a channel, so the form starts there. */
   readonly team?: true;
 }
 
 /**
- * A scheduled run can use one connection and can't read Slack history, so every task here works
- * from a single tool. Each prompt only reads, and says what to post when there is nothing.
+ * A scheduled run can't read Slack history, and a member may have only one of the tools, so every
+ * task here works from any single one. Each prompt only reads, and says what to post when there is
+ * nothing.
  */
 export const readyMadeTasks: readonly ReadyMadeTask[] = [
   {
@@ -41,6 +44,17 @@ export const readyMadeTasks: readonly ReadyMadeTask[] = [
     time: "15:00",
     prompt:
       "Write a short, upbeat end-of-week message. Ask everyone to reply in this thread with one win from this week and one person they’d like to thank. Keep it under 40 words and vary the wording each week.",
+  },
+  {
+    id: "weekly-pulse",
+    title: "Weekly pulse",
+    about: "GitHub work and Stripe money in one short summary with a chart, from what you connect.",
+    tools: ["github", "stripe"],
+    together: true,
+    repeat: "5",
+    time: "16:00",
+    prompt:
+      "Write our weekly pulse for the last 7 days, compared with the 7 days before. From GitHub: pull requests merged, issues opened and closed, and anything stuck. From Stripe: successful payments, new and cancelled subscriptions, and unpaid invoices. Use only the connections this task has. If GitHub or Stripe is not connected, or a number can’t be read in full, say so plainly and never guess. Keep it under 150 words, with one chart of the most useful numbers. If you can’t make a chart, say so. Only read, don’t change anything.",
   },
   {
     id: "project-update",

@@ -15,7 +15,7 @@ Founders and operators of 1 to 15 person teams who live in Slack. Today they pay
 Each of these must work end to end in a fresh workspace, with a written demo prompt in the README.
 
 1. **"Fix this bug."** Tag Carl on a GitHub issue link. He clones the repo in his sandbox, makes the change on a branch, runs the tests and opens a PR. This is the launch video.
-2. **"What happened this week?"** Weekly pulse from Linear as a text summary. Stripe and GitHub have MCP presets and separate ready-made tasks. The analysis sandbox can make charts. A ready-made pulse that combines Linear, Stripe and GitHub in one report with a chart is still planned.
+2. **"What happened this week?"** Weekly pulse from Linear as a text summary. A ready-made task combines GitHub and Stripe in one short report with a chart, and says what is missing. Adding Linear to it is still planned.
 3. **"Every Monday at 9, post …"** A scheduled report, created from chat.
 4. **"Turn these notes into action items."** No integrations needed. This is the 30-second first-run task.
 5. **"Research X and give me a table."** Web search and fetch through Tavily, with sources cited and a CSV attached.

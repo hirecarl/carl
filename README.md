@@ -104,6 +104,14 @@ Carl makes the change on a new branch, opens a pull request, and posts the link 
 
 Carl reads your Linear workspace and replies with a text summary in the thread.
 
+For a weekly pulse with a chart, connect GitHub, Stripe or both, then send this. The chart needs the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid).
+
+```text
+@Carl every Friday at 16:00 use github and stripe: write our weekly pulse with one chart, and say what is missing
+```
+
+If you have only one of them, name only that one. Hosted Carl also has a ready-made **Weekly pulse** task on the dashboard.
+
 **3. Scheduled post.**
 
 ```text
