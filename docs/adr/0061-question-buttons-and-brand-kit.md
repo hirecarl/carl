@@ -15,6 +15,8 @@ When Carl needs one choice, the member has to type it. Files Carl makes don't lo
 
 Only the member who was asked can press a button, once, within 24 hours. Typing a message closes the buttons. A press is the member's reply, but it is not typed by them: Carl does not read it as a command, and the run counts as outside text. Every write it leads to still needs approval, including tools an admin set to `allow`.
 
+If a run from a press is stopped or fails before Carl can reply, he says so and asks the member to ask again. He does not run it twice, so a write is not asked for twice.
+
 A question built from a private connection's data is not posted with buttons in a channel.
 
 **Brand kit.** Admins save a logo, up to 4 colours, a font name and a short tone note: on the dashboard, or in App Home on self-hosted Carl (self-hosted installs can't add a logo yet, as an upload in Slack would need the `files:read` scope). The logo must be PNG or JPEG by content, up to 256 KB and 4,000 pixels a side. SVG is refused, because it can carry scripts and links. The kit is one row in the WorkspaceAgent, so a workspace wipe deletes it. The sandbox helpers apply it; the tone is told to the model only when a task is about to make a file, and a member can ask for a file without branding. PDFs and charts keep Carl's own font, since the sandbox cannot have every brand font.

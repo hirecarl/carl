@@ -277,3 +277,43 @@ it("still asks for approval before a write that a button answer leads to", async
   const cards = requests.map(({ body }) => body.get("blocks") ?? "");
   expect(cards.some((blocks) => blocks.includes("approval:approve"))).toBe(true);
 });
+
+const stopped = () =>
+  requests.filter(({ body }) => body.get("text")?.startsWith("I stopped before"));
+
+it("tells the member once when the run of their press was killed", async () => {
+  const { team, stub, model, value } = await asked();
+  const { id } = JSON.parse(value) as { id: string };
+  // What a killed run leaves behind: the press is claimed and its run never ended.
+  await runInDurableObject(stub, (_agent, { storage }) => {
+    storage.sql.exec("UPDATE questions SET open = 0, running = 1 WHERE id = ?", id);
+  });
+  await press(team, "U_asker", value, 1);
+  expect(stopped()).toHaveLength(1);
+  await press(team, "U_asker", value, 1);
+  expect(stopped()).toHaveLength(1);
+  expect(model.doStreamCalls).toHaveLength(1);
+});
+
+it("does nothing when a finished press is delivered again", async () => {
+  const { team, model, value } = await asked();
+  await press(team, "U_asker", value, 1);
+  const before = requests.filter(({ method }) => method.startsWith("chat.")).length;
+  await press(team, "U_asker", value, 1);
+  expect(model.doStreamCalls).toHaveLength(2);
+  expect(stopped()).toHaveLength(0);
+  expect(requests.filter(({ method }) => method.startsWith("chat."))).toHaveLength(before);
+});
+
+it("tells the member when the run of their press throws", async () => {
+  const { team, stub, value } = await asked();
+  const run = vi.fn(() => Promise.reject(new Error("boom")));
+  await runInDurableObject(stub, (agent) => {
+    Object.defineProperty(agent, "executeTask", { value: run });
+  });
+  await press(team, "U_asker", value, 1);
+  expect(stopped()).toHaveLength(1);
+  await press(team, "U_asker", value, 1);
+  expect(stopped()).toHaveLength(1);
+  expect(run).toHaveBeenCalledOnce();
+});

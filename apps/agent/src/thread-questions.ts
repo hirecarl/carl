@@ -14,6 +14,8 @@ const row = z.object({
   message_ts: z.string().nullable(),
   asked: z.string().transform((text) => question.parse(JSON.parse(text))),
   open: z.number(),
+  /** 1 from the press until its run ends. */
+  running: z.number(),
   expires_at: z.int(),
 });
 export type QuestionRow = z.output<typeof row>;
@@ -25,7 +27,8 @@ export class ThreadQuestions {
   constructor(private readonly sql: Agent<Env>["sql"]) {
     sql`CREATE TABLE IF NOT EXISTS questions (
       id TEXT PRIMARY KEY NOT NULL, requester TEXT NOT NULL, message_ts TEXT,
-      asked TEXT NOT NULL, open INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      asked TEXT NOT NULL, open INTEGER NOT NULL, running INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL
     )`;
   }
 
@@ -52,9 +55,14 @@ export class ThreadQuestions {
   /** True once, for the member who was asked, while the question is open. */
   claim(id: string, member: MemberId) {
     return (
-      this.sql`UPDATE questions SET open = 0 WHERE id = ${id} AND requester = ${member}
+      this.sql`UPDATE questions SET open = 0, running = 1 WHERE id = ${id} AND requester = ${member}
         AND open = 1 AND expires_at > ${Date.now()} RETURNING id`.length === 1
     );
+  }
+
+  /** The press was dealt with: its run ended, or the member was told that it did not. */
+  finish(id: string) {
+    this.sql`UPDATE questions SET running = 0 WHERE id = ${id}`;
   }
 
   /** Removes the buttons once the member moved on, by typing or after the time limit. */

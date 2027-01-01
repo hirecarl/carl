@@ -99,6 +99,7 @@ import { wireThread } from "./wiring/thread.js";
 const recentMessageLimit = 1_024;
 const apiThreadKey = "api-thread";
 const notYourQuestion = "Only the person I asked can answer this.";
+const answerStopped = "I stopped before I could answer your choice. Please ask again.";
 const notEligible =
   "Carl only works for full members of this Slack workspace, so it can't take requests from guests or from other workspaces.";
 const notChosen =
@@ -523,6 +524,14 @@ export class ThreadAgent extends Agent<Env> {
         !(await (await workspace()).mayUseCarl(workspaceId, memberId))
       )
         return;
+      // A press still marked as running was cut off, as the platform can stop a run. It is not
+      // run again, because it may already have asked for a write.
+      if (found.running) {
+        await showClosed(chat, ref, found, chosen);
+        await chat.postMessage(ref, answerStopped);
+        this.questions.finish(questionId);
+        return;
+      }
       if (!this.questions.claim(questionId, memberId)) {
         if (found.open) await this.questions.close(chat, ref, found);
         return;
@@ -533,26 +542,36 @@ export class ThreadAgent extends Agent<Env> {
       // The time of the press, so the thread read includes the question.
       const messageTs = (Date.now() / 1_000).toFixed(6);
       const trigger = { ...ref, messageTs, userId: memberId, eventId: id, text };
+      // The runner sets this from a callback, so it is a property and not a variable.
+      const notice = { needed: true };
       try {
-        if (!(await this.admitted(wiring, ref, memberId))) return;
-        const inbound = { ...trigger, trigger: "follow-up" as const };
-        const commands = carlCommands(inbound, wiring);
-        const task = {
-          id,
-          ref,
-          memberId,
-          model,
-          maxOutputTokens,
-          trigger: inbound,
-          text,
-          commands,
-        };
-        await this.whileRunning((signal) =>
-          this.executeTask({ ...task, outside: true, signal }, wiring),
-        );
+        if (await this.admitted(wiring, ref, memberId)) {
+          const inbound = { ...trigger, trigger: "follow-up" as const };
+          const commands = carlCommands(inbound, wiring);
+          const task = {
+            id,
+            ref,
+            memberId,
+            model,
+            maxOutputTokens,
+            trigger: inbound,
+            text,
+            commands,
+          };
+          await this.whileRunning((signal) =>
+            this.executeTask({ ...task, outside: true, signal }, wiring, {
+              onRunnerStart: () => {
+                // Runners report their own failures, including errors they rethrow.
+                notice.needed = false;
+              },
+            }),
+          );
+        }
       } catch (error) {
         agentLogger().error("answer.task.failed", { workspaceId, code: errorCode(error) });
+        if (notice.needed) await chat.postMessage(ref, answerStopped);
       }
+      this.questions.finish(questionId);
     });
   }
 
