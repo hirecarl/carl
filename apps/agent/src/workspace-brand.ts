@@ -4,7 +4,7 @@ import type { Agent } from "agents";
 import { z } from "zod";
 
 /** The fields as typed. `brandText` validates them, so every caller gets the same answer. */
-export const brandFields = z.object({
+const brandFields = z.object({
   colors: z.string().max(100),
   font: z.string().max(200),
   tone: z.string().max(2_000),
