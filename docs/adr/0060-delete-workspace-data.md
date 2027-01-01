@@ -1,4 +1,4 @@
-# 0059: Let admins delete a workspace's data
+# 0060: Let admins delete a workspace's data
 
 - Status: Proposed
 - Date: 2027-01-01

@@ -161,7 +161,7 @@ hosted("decides what the wipe does with every D1 table", async () => {
         AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name <> 'd1_migrations'`,
     )
     .all<{ name: string }>();
-  // A new table needs a line in packages/billing/src/workspace-wipe.ts and in ADR 0059.
+  // A new table needs a line in packages/billing/src/workspace-wipe.ts and in ADR 0060.
   expect(results.map(({ name }) => name).sort()).toEqual(Object.keys(wipeTables).sort());
 });
 

@@ -256,7 +256,7 @@ export class ThreadAgent extends Agent<Env> {
     watch: (on) => this.watchBrowser(on),
   });
 
-  /** Stops what this thread is doing and deletes what it holds (ADR 0059). */
+  /** Stops what this thread is doing and deletes what it holds (ADR 0060). */
   async wipe(): Promise<void> {
     this.wiping = true;
     try {

@@ -58,4 +58,4 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0052](0052-short-intervals-and-watches.md) | Schedules every 5 minutes and watching pages and feeds | Proposed |
 | [0053](0053-images-speech-and-transcription.md) | Images and spoken audio | Proposed |
 | [0054](0054-cloud-browser.md) | A cloud browser that members can watch and take over | Proposed |
-| [0059](0059-delete-workspace-data.md) | Let admins delete a workspace's data | Proposed |
+| [0060](0060-delete-workspace-data.md) | Let admins delete a workspace's data | Proposed |

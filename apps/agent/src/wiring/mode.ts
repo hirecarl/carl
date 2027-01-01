@@ -52,7 +52,7 @@ interface ModeServices {
     fetcher?: typeof fetch,
   ): MediaServices;
   billing(services: WorkspaceServices): WorkspaceBilling;
-  /** Hosted only: what a workspace wipe does outside the agent's own storage (ADR 0059). */
+  /** Hosted only: what a workspace wipe does outside the agent's own storage (ADR 0060). */
   wipe?: {
     billing(workspace: WorkspaceId, org: OrgId): Promise<WipeBilling>;
     /** The organization Carl is installed for, or undefined after an uninstall. */

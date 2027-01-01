@@ -1,4 +1,4 @@
-/** What "delete workspace data" says in Slack and on the dashboard (ADR 0059). */
+/** What "delete workspace data" says in Slack and on the dashboard (ADR 0060). */
 
 /** How long a request waits before anything is deleted, so any admin can cancel it. */
 export const wipeWaitMs = 24 * 60 * 60 * 1_000;

@@ -72,7 +72,7 @@ interface WipeDependencies {
   readonly restart: () => Promise<void>;
 }
 
-/** Deletes everything Carl stores about a workspace, once, and survives a crash (ADR 0059). */
+/** Deletes everything Carl stores about a workspace, once, and survives a crash (ADR 0060). */
 export class WorkspaceWipe {
   private running?: Promise<void> | undefined;
 

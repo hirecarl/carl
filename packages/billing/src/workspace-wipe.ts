@@ -8,7 +8,7 @@ type Decision =
   /** Which rows go, and the values bound to the condition's question marks. */
   | { readonly delete: string; readonly bind: readonly ("team" | "org" | "startedAt")[] };
 
-const billing = "billing and accounting record of the organization (ADR 0059)";
+const billing = "billing and accounting record of the organization (ADR 0060)";
 const account = "sign-in account of a person or organization, not workspace data";
 const noWorkspaceLeft =
   "org_id = ? AND NOT EXISTS (SELECT 1 FROM slack_installations WHERE org_id = ?)";
