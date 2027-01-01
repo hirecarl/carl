@@ -400,3 +400,41 @@ it("exposes only eligible Slack messages as schedule candidates", () => {
     "scheduleMessage",
   );
 });
+
+it("routes attachment-only DMs and thread replies without learning or triggers", () => {
+  const files = [{ id: "F123", mimetype: "text/plain", name: "notes.txt", size: 12 }];
+  const event = { ...slackMention.event, type: "message", subtype: "file_share", text: "", files };
+  const parse = (changes: Partial<typeof event> & { thread_ts?: string }) =>
+    parseSlackEvent({ ...slackMention, event: { ...event, ...changes } });
+  expect(parse({ channel: "D_direct" })).toMatchObject({
+    kind: "message",
+    message: { trigger: "direct", text: "", files },
+  });
+  const reply = parse({ thread_ts: "1700000000.000000" });
+  expect(reply).toMatchObject({ kind: "message", message: { trigger: "follow-up", files } });
+  expect(reply).not.toHaveProperty("observation");
+  expect(parse({})).toEqual({ kind: "ignored" });
+  expect(parse({ type: "app_mention" })).toMatchObject({
+    kind: "message",
+    message: { trigger: "mention", files },
+  });
+  expect(
+    parseSlackEvent({
+      ...slackMention,
+      event: { ...event, text: "<@U_carl> read this", thread_ts: "1700000000.000000" },
+      authorizations: [{ user_id: "U_carl", is_bot: true }],
+    }),
+  ).toEqual({ kind: "ignored" });
+});
+
+it("keeps a message whose files have no name or can't be read", () => {
+  const files = [{ id: "F1", name: null, mimetype: null }, { id: 7 }, "junk"];
+  const event = { ...slackMention.event, files };
+  expect(parseSlackEvent({ ...slackMention, event })).toMatchObject({
+    kind: "message",
+    message: { files: [{ id: "F1" }] },
+  });
+  expect(
+    parseSlackEvent({ ...slackMention, event: { ...slackMention.event, files: "junk" } }),
+  ).toMatchObject({ kind: "message" });
+});

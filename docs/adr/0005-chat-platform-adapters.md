@@ -21,7 +21,7 @@
   - Events API over HTTP.
   - Interactivity for buttons, and the App Home tab.
   - Streaming replies via `chat.*Stream`. Long tasks fall back to `chat.update` after 10 minutes.
-  - Scopes: `app_mentions:read`, `chat:write`, `assistant:write`, `im:history`, `channels:history`, `groups:history`, `files:write`, `users:read`. We accept enhanced review because reading the thread is required.
+  - Scopes: `app_mentions:read`, `chat:write`, `assistant:write`, `im:history`, `channels:history`, `groups:history`, `files:read`, `files:write`, `users:read`. We accept enhanced review because reading the thread is required.
 - **Teams adapter v0.2**: we validate Bot Connector JWTs and fetch tokens with WebCrypto on Workers, with no SDK. **Before building**, we spike the single-tenant question.
 
 ## Consequences

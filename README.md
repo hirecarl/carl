@@ -76,6 +76,8 @@ You can also [schedule a reminder or recurring task](apps/agent/README.md#schedu
 
 Save how your team does a job as a [skill](apps/agent/README.md#skills), and Carl follows it whenever it fits. Try `@Carl skill add weekly-report`.
 
+Attach a text file, CSV, TSV, PDF, Excel workbook or image when you message Carl. PDF and Excel need the analysis sandbox. Image input depends on the workspace model.
+
 With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report, a Word document or a slide deck with tables and charts. Carl attaches the file in the thread.
 
 Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
@@ -84,7 +86,7 @@ With the [cloud browser](apps/agent/README.md#let-carl-use-websites) enabled, Ca
 
 ## Try it
 
-These are the five [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.
+Try these [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.
 
 **1. Fix a bug.** Needs the [coding add-on](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) (Workers Paid, GitHub App).
 
@@ -130,6 +132,12 @@ For a temporary schedule, put `until Jan 31` after the time and before the comma
 ```
 
 Needs a [Tavily connection](apps/agent/README.md#connect-services-with-mcp) with your own API key. Carl searches the web, answers with source links, and attaches the table as a CSV file.
+
+**6. Summarize an attachment.** Attach a file to your Slack message.
+
+```text
+@Carl summarize this spreadsheet and flag any missing values
+```
 
 ## Set up Carl
 

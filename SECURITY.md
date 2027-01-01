@@ -33,7 +33,8 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 | Member → cloud browser | Carl or another member sees a password or takes the session | Carl can't read the page or its requests during a take-over; the live link goes only to the requester, in a Slack modal, and expires in 60 seconds |
 | Tenant → tenant | Cross-workspace data access | One Durable Object per workspace; every D1 query scoped by org; tenant-isolation test in CI |
 | Usage → balance | Overspending, negative balance | Reserve the maximum cost before every paid call; hard caps on output tokens and sandbox time; a database `CHECK` keeps the balance at or above zero |
-| Logs | Leaking secrets or content | One logger with a redaction helper; message text, prompts, keys and tokens are never logged |
+| Slack attachments | Untrusted file content and credential leakage | Same-thread file IDs, workspace bot token, Slack file host allowlist, redirects rejected, bounded downloads and offline document parsing |
+| Logs | Leaking secrets or content | One logger with a redaction helper; message text, prompts, attachment names, URLs and contents, keys and tokens are never logged |
 
 ### Out of scope for now
 

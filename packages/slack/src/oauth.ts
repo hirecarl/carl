@@ -9,6 +9,7 @@ export const BOT_SCOPES = Object.freeze([
   "assistant:write",
   "chat:write",
   "channels:history",
+  "files:read",
   "files:write",
   "channels:read",
   "channels:join",

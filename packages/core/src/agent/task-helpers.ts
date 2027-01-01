@@ -1,3 +1,4 @@
+import { inboundFileLimits } from "../chat.js";
 import { APICallError } from "ai";
 import type { ModelMessage } from "ai";
 import {
@@ -75,10 +76,21 @@ const encoder = new TextEncoder();
 // Byte length bounds byte-level tokenization. Include provider message framing.
 export function estimateInput(instructions: string, messages: readonly ModelMessage[], tools = "") {
   return messages.reduce(
-    (total, { content }) =>
-      total +
-      encoder.encode(typeof content === "string" ? content : JSON.stringify(content)).byteLength +
-      12,
+    (total, { content }) => {
+      if (typeof content === "string") return total + encoder.encode(content).byteLength + 12;
+      const rest = content.filter(
+        (part) =>
+          part.type !== "image" && !(part.type === "file" && part.mediaType.startsWith("image/")),
+      );
+      const images = content.length - rest.length;
+      // Slack images are bounded in both dimensions. Reserve a conservative visual-token ceiling.
+      return (
+        total +
+        encoder.encode(JSON.stringify(rest)).byteLength +
+        images * inboundFileLimits.imageTokens +
+        12
+      );
+    },
     encoder.encode(instructions + tools).byteLength + 32,
   );
 }

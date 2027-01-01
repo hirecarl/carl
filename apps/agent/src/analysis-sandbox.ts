@@ -7,7 +7,8 @@ import type { CodeSandbox } from "./sandbox.js";
 const script = "/usr/local/lib/carl/analysis.py";
 /** Setup, input writes and output collection, on top of the script's own timeout. */
 const overheadSec = 15;
-const maxRequestBytes = 4 * 1024 * 1024;
+// A 5 MiB Slack file in base64, plus the code and text inputs.
+const maxRequestBytes = 8 * 1024 * 1024;
 // Up to 4 MiB of files in base64 plus two 16 KiB output tails.
 const maxOutputBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
