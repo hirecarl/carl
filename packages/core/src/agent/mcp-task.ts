@@ -1,6 +1,6 @@
 import { attachThreadImages } from "./thread-images.js";
 import type { ChatAttachment } from "../inbound.js";
-import { readFileEstimate, threadFileReader } from "./read-file.js";
+import { threadFileReader } from "./read-file.js";
 import { NoSuchToolError } from "ai";
 import type { ModelMessage } from "ai";
 import { withAbort } from "../abort.js";
@@ -21,14 +21,10 @@ import type {
 import { truncateUtf8 } from "../mcp/contracts.js";
 import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
-import { carlTools, carlToolsEstimate } from "./carl-tools.js";
-import {
-  Attachments,
-  csvInstruction,
-  deliverFiles,
-  fileToolEstimate,
-  fileTools,
-} from "./file-tools.js";
+import { taskBrowser } from "./browser-tools.js";
+import { taskMedia } from "./media-tools.js";
+import { carlTools } from "./carl-tools.js";
+import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
   connectionToolsEstimate,
@@ -36,10 +32,12 @@ import {
   searchResultText,
 } from "./connection-tools.js";
 import { startingMessages, stoppedMessage } from "./run-task.js";
-import { scheduleTools, scheduleToolsEstimate, startedOutside } from "./schedule-tools.js";
+import { startedOutside } from "./schedule-tools.js";
 import type { TaskDependencies, TaskInput, TaskOutcome } from "./run-task.js";
+import { sharedTools } from "./shared-tools.js";
 import { taskSkills } from "./skill-tools.js";
 import { limitMessage, upstreamFields } from "./task-helpers.js";
+import { clearTaskStatus, deliverTaskReply } from "./task-reply.js";
 import { inlineResultLimit, resultPreview, storedBody } from "./task-results.js";
 import type { ResultReadOptions, ResultStore } from "./task-results.js";
 import { summaryInstruction } from "./reply-summary.js";
@@ -136,9 +134,6 @@ export async function runMcpTask(
   const { ref, id, memberId, signal: stop, actor } = task;
   let privateReply = task.privateReply;
   const { chat, logger, clock, results } = deps;
-  const deadline = clock() + maxTime;
-  const timeout = AbortSignal.timeout(maxTime);
-  const signal = stop ? AbortSignal.any([timeout, stop]) : timeout;
   const route = task.connectionIds && [...task.connectionIds];
   const catalog = task.catalog.filter(({ connectionId }) => !route || route.includes(connectionId));
   const reconnect = new Set<string>();
@@ -146,6 +141,17 @@ export async function runMcpTask(
   const pending = attachments.files;
   const saved = task.resume?.state;
   const gate = new ToolGate(deps.approvals !== undefined, saved?.readUntrusted);
+  const browser = taskBrowser(deps, {
+    attachments,
+    gate,
+    task,
+    maxTime,
+    maxSteps,
+    onPage: () => {
+      grantUntrusted = true;
+    },
+  });
+  const { signal } = browser;
   const { schedule } = task;
   const outside = startedOutside(schedule, saved);
   const outsideTrigger = outside ? { outsideTrigger: true as const } : {};
@@ -154,7 +160,7 @@ export async function runMcpTask(
   const progress = { stepsUsed: saved?.stepsUsed ?? 0 };
   let calls = saved?.calls ?? 0;
   let atCallLimit = false;
-  const expired = () => signal.aborted || clock() >= deadline;
+  const expired = () => signal.aborted || clock() >= browser.limits.deadline;
 
   // Searches count toward the step limit, not the call limit.
   const search = async ({ query, connection }: { query: string; connection?: string }) => {
@@ -197,7 +203,7 @@ export async function runMcpTask(
         connectionId,
         tool,
         args,
-        deadline,
+        deadline: browser.limits.deadline,
         ...outsideTrigger,
         ...trust,
         grantUntrusted,
@@ -217,6 +223,7 @@ export async function runMcpTask(
           ...(entry.preset && { preset: entry.preset }),
           tool,
           args,
+          ...(result.request && { request: result.request }),
         });
       }
       return result.message;
@@ -266,36 +273,26 @@ export async function runMcpTask(
   const analysis = taskAnalysis(deps, {
     attachments,
     task,
-    deadline,
+    get deadline() {
+      return browser.limits.deadline;
+    },
     signal,
     readFile: reader.read,
     ...(results ? { readResult: fullResult } : {}),
   });
 
-  const skills = await taskSkills(task, deps);
-  const tools = {
-    ...connectionTools({ search, call, ...(results ? { read } : {}) }),
-    ...(task.commands
-      ? carlTools(task.commands, gate, () => {
-          grantUntrusted = true;
-        })
-      : {}),
-    ...skills.tools,
-    ...(task.schedule ? scheduleTools(task.schedule, outside) : {}),
-    ...fileTools(attachments),
-    ...analysis.tools,
-  };
-  const toolEstimate = [
-    connectionToolsEstimate(Boolean(results)),
-    task.commands ? carlToolsEstimate : "",
-    skills.estimate,
-    task.schedule ? scheduleToolsEstimate : "",
-    fileToolEstimate,
-    analysis.estimate,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const media = taskMedia(deps, {
+    task,
+    attachments,
+    get deadline() {
+      return browser.limits.deadline;
+    },
+    signal,
+    gate,
+    isPrivate: () => privateReply,
+  });
 
+  const skills = await taskSkills(task, deps);
   let answer: string | undefined;
   let finalText: string | undefined;
   let outcome: TaskOutcome = { outcome: "done" };
@@ -317,55 +314,78 @@ export async function runMcpTask(
     // Prior thread replies can quote outside content without provenance.
     if (!saved && messages.some(({ role }) => role === "assistant")) grantUntrusted = true;
     if (!messages.length) messages.push({ role: "user", content: task.text });
-    messages.push(...skills.messages);
+    messages.push(...skills.messages, ...(await withAbort(signal, () => media.messages())));
     // In the user turn, not the system prompt, so the prefix is the same for every task.
     if (task.hint?.length && !task.resume)
       messages.push({
         role: "user",
         content: `The member named these connections: ${task.hint.join(", ")}. Pass connection to search_tools.`,
       });
-    const readers = reader.tools(signal, analysis.parseFile, deps.analysisUnavailable);
+    const shared = sharedTools({
+      commands:
+        task.commands &&
+        carlTools(task.commands, gate, () => {
+          grantUntrusted = true;
+        }),
+      schedule: task.schedule,
+      outside,
+      attachments,
+      skills,
+      analysis,
+      media,
+      readers: reader.tools(signal, analysis.parseFile, deps.analysisUnavailable),
+    });
+    const tools = {
+      ...connectionTools({ search, call, ...(results ? { read } : {}) }),
+      ...shared.tools,
+    };
+    const toolEstimates = [connectionToolsEstimate(Boolean(results)), ...shared.estimates];
     answer =
-      (await runToolLoop(task, deps, messages, {
-        instructions: [
-          instructions,
-          summaryInstruction,
-          ...analysis.instructions,
-          ...(task.commands ? [commandInstruction] : []),
-          ...(skills.instructions ? [skills.instructions] : []),
-          connectionList(catalog),
-        ].join(" "),
-        tools: { ...tools, ...readers },
-        toolEstimate: readers.read_file ? `${toolEstimate}\n${readFileEstimate}` : toolEstimate,
-        maxSteps,
-        progress,
-        deadline,
-        signal,
-        providerRetries: 2,
-        releaseFailedSteps: true,
-        logPrefix: "mcp",
-        limitMessage: limit,
-        modelError: "The model stopped before finishing the MCP reply.",
-        repairToolCall: ({ error }) => {
-          if (NoSuchToolError.isInstance(error)) {
-            logger.warn("mcp.tool.refused", { taskId: id, code: "unknown_tool" });
-            throw new ValidationError(
-              "Carl refused a tool outside this task's approved tool list.",
-            );
-          }
-          return Promise.resolve(null);
-        },
-        complete: ({ toolCalls, text, finishReason }) => {
-          analysis.throwIfStopped();
-          // The step that asked is already settled; the task waits without a reservation.
-          if (gate.pending) return "";
-          if (atCallLimit) return limit;
-          if (!toolCalls.length) {
-            if (finishReason === "stop") finalText = text;
-            return text || "Carl couldn't find an answer with the connected tools.";
-          }
-        },
-      })) ?? limit;
+      (await runToolLoop(
+        task,
+        deps,
+        messages,
+        browser.loop(tools, toolEstimates, {
+          instructions: [
+            instructions,
+            summaryInstruction,
+            ...analysis.instructions,
+            ...media.instructions,
+            ...browser.instructions,
+            ...(task.commands ? [commandInstruction] : []),
+            ...(skills.instructions ? [skills.instructions] : []),
+            connectionList(catalog),
+          ].join(" "),
+          progress,
+          signal,
+          providerRetries: 2,
+          releaseFailedSteps: true,
+          logPrefix: "mcp",
+          limitMessage: limit,
+          modelError: "The model stopped before finishing the MCP reply.",
+          repairToolCall: ({ error }) => {
+            if (NoSuchToolError.isInstance(error)) {
+              logger.warn("mcp.tool.refused", { taskId: id, code: "unknown_tool" });
+              throw new ValidationError(
+                "Carl refused a tool outside this task's approved tool list.",
+              );
+            }
+            return Promise.resolve(null);
+          },
+          complete: ({ toolCalls, text, finishReason }) => {
+            analysis.throwIfStopped();
+            media.throwIfStopped();
+            browser.throwIfStopped();
+            // The step that asked is already settled; the task waits without a reservation.
+            if (gate.pending) return "";
+            if (atCallLimit) return limit;
+            if (!toolCalls.length) {
+              if (finishReason === "stop") finalText = text;
+              return text || "Carl couldn't find an answer with the connected tools.";
+            }
+          },
+        }),
+      )) ?? limit;
     if (gate.pending) {
       // Files already prepared go out now; the approval message stands in for the answer.
       await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
@@ -382,12 +402,16 @@ export async function runMcpTask(
         stepsUsed: progress.stepsUsed,
         calls,
         personalSkills: skills.personal,
-        ...(files.length && { fileReads: reader.reads }),
+        ...(files.length || saved?.fileReads !== undefined ? { fileReads: reader.reads } : {}),
+        ...browser.state,
         mcp,
         ...outsideTrigger,
         grantUntrusted,
       };
-      if (await requestApproval(deps.approvals, gate, state)) answer = undefined;
+      if (await requestApproval(deps.approvals, gate, state)) {
+        answer = undefined;
+        deps.onReplyPosted?.();
+      }
     }
   } catch (error) {
     const message = stop?.aborted ? undefined : limitMessage(error, deps.topUpUrl);
@@ -408,24 +432,27 @@ export async function runMcpTask(
       logger.info("approval.waiting", { taskId: id, tool: gate.pending?.tool });
       return { outcome: { outcome: "waiting" }, reconnect: [...reconnect] };
     }
-    answer = answer.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
-    if (privateReply) {
-      await replyPrivately(
-        chat,
-        ref,
-        memberId,
-        answer,
-        "I sent you the answer in a direct message.",
-        "markdown",
-      );
-    } else {
-      const reply = await chat.openReplyStream(ref, memberId);
-      await reply.finish(answer);
-    }
+    const finalAnswer = answer.replace(/<(https?:\/\/[^<>|\s]+)\|[^<>]*>/gi, "$1");
+    answer = finalAnswer;
+    await deliverTaskReply(task, deps, outcome.outcome === "done" && !atCallLimit, async () => {
+      if (privateReply) {
+        await replyPrivately(
+          chat,
+          ref,
+          memberId,
+          finalAnswer,
+          "I sent you the answer in a direct message.",
+          "markdown",
+        );
+      } else {
+        const reply = await chat.openReplyStream(ref, memberId);
+        await reply.finish(finalAnswer);
+      }
+    });
     if (!stop?.aborted) await deliverFiles(chat, ref, memberId, pending, privateReply, logger);
   } finally {
     await analysis.dispose();
-    if (!task.privateReply) await chat.setStatus(ref, "");
+    if (!task.privateReply) await clearTaskStatus(task, deps);
   }
   if (
     outcome.outcome === "done" &&

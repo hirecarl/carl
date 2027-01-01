@@ -666,13 +666,14 @@ it("checks bounded batches of receipt candidates and keeps all rows of selected 
     usageRow(account, "open", "reserve", "tool", 50, "task-new", 5),
   ];
   for (const row of local) await ledger.append(account, row);
-  // A newer settlement in another workspace shares the older local task's ID.
+  // Put the foreign settlement that shares the older local task's ID on the first page.
   const foreignAt = 6;
   for (let index = 0; index < 51; index++) {
     const task = index === 0 ? "task-old" : `task-foreign-${String(index)}`;
     const suffix = `foreign-${String(index)}`;
+    const settledAt = index === 0 ? foreignAt + 1 : foreignAt;
     await ledger.append(account, usageRow(account, suffix, "reserve", "model", 50, task, 5));
-    await ledger.append(account, usageRow(account, suffix, "settle", "model", 40, task, foreignAt));
+    await ledger.append(account, usageRow(account, suffix, "settle", "model", 40, task, settledAt));
   }
 
   const lookedUp: (readonly SpendRequest["taskId"][])[] = [];

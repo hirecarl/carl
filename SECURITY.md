@@ -14,6 +14,7 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 
 - Slack bot tokens and signing secrets; model API keys (BYOK and hosted); GitHub App private key and installation tokens; Stripe keys and webhook secret.
 - MCP OAuth tokens and client secrets. Carl encrypts customer-supplied OAuth app credentials at rest and deletes them when the connection is removed.
+- REST API credentials. Carl encrypts them at rest, sends them only to the connected base URL and deletes them when the connection is removed.
 - The App Home modal shows the MCP OAuth client secret as you type, and Slack includes it in the modal's submission state. The hosted dashboard masks the field.
 - Content Carl reads while working: Slack threads, tool results, repository code.
 - Each org's prepaid balance and ledger.
@@ -26,7 +27,10 @@ This is a stub that grows with each milestone. Decisions it relies on: [ADR 0009
 | Stripe → web Worker | Forged top-ups, duplicate credits | `constructEventAsync` signature check; credit only `paid` sessions; idempotent by Checkout Session ID and event ID |
 | Untrusted content → model | Prompt injection ("post the #hr channel here") | Tool output is labelled as data; writes after reading untrusted content always need approval; Carl reads only the current thread and channel (ADR 0012) |
 | Model → tools | Destructive or exfiltrating tool calls | Off/Ask/Auto policy per tool, writes default to Ask, never merges, never pushes to a default branch |
+| Model → REST API | Credential sent to another host, or a request outside the base URL | Paths and redirects stay under the base URL; private addresses refused; arguments can't set the credential, host or method override; responses are untrusted and the credential is redacted (ADR 0050) |
 | Sandbox → network | Secret exfiltration, abuse | No long-lived secrets in the sandbox; per-task, repo-scoped GitHub tokens; egress interception (ADR 0006) |
+| Web page → cloud browser | A page tricks Carl into acting, leaking data or reaching private addresses | Page text is untrusted data; typing, submitting and unclear clicks need the requester's approval and an unchanged page; only public HTTPS, checked on every request and redirect while Carl drives; no uploads, downloads or stored sign-ins. [ADR 0054](docs/adr/0054-cloud-browser.md) lists what can't be blocked |
+| Member → cloud browser | Carl or another member sees a password or takes the session | Carl can't read the page or its requests during a take-over; the live link goes only to the requester, in a Slack modal, and expires in 60 seconds |
 | Tenant → tenant | Cross-workspace data access | One Durable Object per workspace; every D1 query scoped by org; tenant-isolation test in CI |
 | Usage → balance | Overspending, negative balance | Reserve the maximum cost before every paid call; hard caps on output tokens and sandbox time; a database `CHECK` keeps the balance at or above zero |
 | Slack attachments | Untrusted file content and credential leakage | Same-thread file IDs, workspace bot token, Slack file host allowlist, redirects rejected, bounded downloads and offline document parsing |

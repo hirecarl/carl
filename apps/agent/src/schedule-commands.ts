@@ -83,7 +83,7 @@ export interface ScheduleCommands {
 }
 
 export const scheduleHelp =
-  `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
+  `Try \`${commandUsage.reminder}\`, \`${commandUsage.recurring}\`, \`${commandUsage.interval}\`, \`${commandUsage.watch}\`, \`${commandUsage.webhook}\` or \`${commandUsage.githubSchedule}\`. ` +
   "For a new issue's label filter, put a colon or comma after the label, or put the label in double quotes. " +
   "Choose a model with `with model=<id>` before the task text. " +
   `Use \`${commandUsage.schedules}\` to list schedules, \`${commandUsage.manageSchedule}\` to manage them, ` +
@@ -131,7 +131,8 @@ function listLine(schedule: ScheduleRecord & { followerCount: number }, viewer: 
   return [
     `\`${id}\``,
     status,
-    (rule.kind === "slack" ? slackScheduleDescription(rule) : describeSchedule(rule)) + trigger,
+    (rule.kind === "slack" ? slackScheduleDescription(rule) : escapeSlack(describeSchedule(rule))) +
+      trigger,
     model ? `\`${modelOptionValue(model)}\`` : "Workspace default model",
     ...connectionLine(channelId.startsWith("D") && creator !== viewer ? [] : connectionIds),
     next,
@@ -180,6 +181,10 @@ function changeReply(
       return `Saved the run for schedule ${id}. Carl will retry sending it to the queue.`;
     case "already queued":
       return `Schedule ${id} already has a run for this minute.`;
+    case "busy":
+      return `Schedule ${id} already has a run in progress.`;
+    case "unchecked":
+      return `Schedule ${id} hasn't read its address yet. Try again after its next check.`;
     case "slack only":
       return `Schedule ${id} runs when a Slack message matches its keyword.`;
     case "github only":
@@ -213,12 +218,18 @@ async function readProfile(
 async function savedReply(
   message: InboundMessage,
   deps: ScheduleCommands,
-  { schedule, secret }: SavedSchedule,
+  { schedule, secret, watchProblem }: SavedSchedule,
 ) {
   const { id, rule, nextFireAt, tz } = schedule;
   if (rule.kind === "slack") return `Saved schedule ${id}. It will run on matching Slack messages.`;
   if (rule.kind === "github")
     return `Saved schedule ${id}. It will run on matching GitHub events. Carl skips the test run because it needs an event.`;
+  if (rule.kind === "watch") {
+    const next = nextFireAt === null ? "" : ` Next check ${formatLocal(nextFireAt, tz)}.`;
+    return watchProblem === undefined
+      ? `Saved schedule ${id}. Carl saved what the address holds now and will post when it changes.${next}`
+      : `Saved schedule ${id}, but the first check failed. ${watchProblem} Carl will keep trying.${next}`;
+  }
   // A one-off's test would repeat its only run and charge twice.
   if (rule.kind !== "once") deps.testRun?.(schedule);
   if (nextFireAt !== null) return `Saved schedule ${id}. Next run ${formatLocal(nextFireAt, tz)}.`;
@@ -321,11 +332,17 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
   const scope = await visibleTo(message, deps);
   const history = await (await deps.store()).listScheduleRuns({ ...scope, scheduleId: id });
   if (!history) return missingSchedule(id);
-  const { endAt, tz, runs, connectionIds } = history;
-  const lines = runs.length
-    ? runs.map((run) => runLine(run, tz))
-    : [`Schedule ${id} has no runs yet.`];
-  return [...endLine(endAt, tz), ...connectionLine(connectionIds), ...lines].join("\n");
+  const { endAt, tz, runs, connectionIds, skips } = history;
+  const lines = [...endLine(endAt, tz), ...connectionLine(connectionIds)];
+  if (!runs.length) lines.push(`Schedule ${id} has no runs yet.`);
+  if (skips) {
+    const { trigger, count, lastAt } = skips;
+    const event = trigger === "github" ? "GitHub event" : "Slack message";
+    lines.push(
+      `Skipped ${String(count)} ${event}${count === 1 ? "" : "s"} in the last 30 days because of the limit of ${String(webhookRunsPerWindow)} runs an hour. Latest skip was ${formatLocal(lastAt, tz)}.`,
+    );
+  }
+  return [...lines, ...runs.map((run) => runLine(run, tz))].join("\n");
 }
 
 type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
@@ -417,6 +434,8 @@ export async function changeWebhook(
       return `Schedule ${id} runs only on its webhook. Use \`schedule webhook ${id}\` for a new URL, or \`schedule delete ${id}\` to delete the schedule.`;
     case "slack only":
       return `Schedule ${id} uses a Slack message trigger.`;
+    case "watch only":
+      return `Schedule ${id} runs when the address it watches changes.`;
     case "github only":
       return `Schedule ${id} uses the GitHub App webhook.`;
     case "deleted":
@@ -427,6 +446,23 @@ export async function changeWebhook(
         ? `Sent you a new webhook URL for schedule ${id} by direct message. The old URL no longer works.`
         : `Sent you the webhook URL for schedule ${id} by direct message.`;
   }
+}
+
+const minutesPerDay = 24 * 60;
+
+/** How often an interval or watch schedule runs, and what that can add up to. */
+function frequencyLines(rule: ScheduleRecord["rule"], daily: string | undefined) {
+  if (rule.kind === "interval") {
+    const runs = String(Math.ceil(minutesPerDay / rule.minutes));
+    return [
+      `That is up to ${runs} runs and posts a day${daily ? `, about ${daily} a day at most` : ""}. A run is skipped while the one before it is still going.`,
+    ];
+  }
+  if (rule.kind !== "watch") return [];
+  const most = Math.min(Math.ceil(minutesPerDay / rule.minutes), webhookRunsPerWindow * 24);
+  return [
+    `Checks are free. Only a change starts a run, so at most ${String(most)} a day and ${String(webhookRunsPerWindow)} an hour. Writes in those runs ask you first.`,
+  ];
 }
 
 /** Saves a draft from a scheduling request and previews it, or says why it can't. */
@@ -454,7 +490,9 @@ export async function draftSchedule(
   }
   const webhook = rule.kind === "webhook";
   const github = rule.kind === "github";
-  const event = github || rule.kind === "slack";
+  const watch = rule.kind === "watch";
+  // Runs that start on something outside, so there is no test run to confirm.
+  const event = github || rule.kind === "slack" || watch;
   if (webhook && !deps.agentUrl) return webhookSetup;
   if (github) {
     if (!deps.githubAccess) return "Ask an admin to set up the GitHub App and its webhook.";
@@ -476,9 +514,13 @@ export async function draftSchedule(
   }
 
   let cost: string | undefined;
+  let daily: string | undefined;
   try {
     const micros = deps.quote(prompt, webhook || event, model ?? deps.defaultModel);
-    cost = formatUsd(microUsd(Math.ceil(micros / 10_000) * 10_000));
+    const perRun = Math.ceil(micros / 10_000) * 10_000;
+    cost = formatUsd(microUsd(perRun));
+    if (rule.kind === "interval")
+      daily = formatUsd(microUsd(perRun * Math.ceil(minutesPerDay / rule.minutes)));
   } catch (error) {
     if (!(error instanceof ModelPriceUnavailableError)) throw error;
     if (!model) return error.message;
@@ -513,7 +555,9 @@ export async function draftSchedule(
         : rule.kind === "slack"
           ? `${slackScheduleDescription(rule)}.`
           : `${escapeSlack(describeSchedule(rule))}.`
-      : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
+      : watch
+        ? `${escapeSlack(describeSchedule(rule))}. The first check saves what it holds now without reporting.`
+        : `Next run ${formatLocal(next, tz)}. ${describeSchedule(rule)}.`,
     ...endLine(endAt, tz),
     model
       ? `Uses model \`${modelOptionValue(model)}\`.`
@@ -522,6 +566,7 @@ export async function draftSchedule(
     cost
       ? `Estimated cost up to ${cost} per run.`
       : "A cost estimate is unavailable for this model.",
+    ...frequencyLines(rule, daily),
     ...(event
       ? ["Carl charges each run to you."]
       : rule.kind === "once"
@@ -532,7 +577,7 @@ export async function draftSchedule(
               : "Confirming runs a test now.",
           ]),
     ...(!event && parseGitHubReference(prompt) ? ["Coding runs also reserve sandbox time."] : []),
-    "People in the destination channel and workspace admins and owners can see part of this prompt in `schedules`.",
+    `People in the destination channel and workspace admins and owners can see part of this prompt${watch ? " and the address" : ""} in \`schedules\`.`,
     "Reply `confirm` in this thread to save it, or `cancel`.",
   ].join("\n");
 }

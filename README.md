@@ -41,7 +41,7 @@ Viktor facts come from viktor.com as of December 2026. "Not public" means the si
 | Bring your own AI key | Yes | Not public |
 | Managed AI pricing | At cost plus 20% | Credit plans, listed on viktor.com/pricing |
 | Where it lives | Slack | Slack, Microsoft Teams, web app |
-| Integrations | MCP connections, such as Linear and Tavily | 9,800+ tools, per viktor.com |
+| Integrations | MCP connections, such as Linear and Tavily, and any REST API | 9,800+ tools, per viktor.com |
 | Writes code and opens pull requests | Yes, with the coding add-on | GitHub integration (per viktor.com) |
 | Scheduled and recurring tasks | Yes | Yes |
 
@@ -64,6 +64,8 @@ pnpm run deploy
 
 Or use the deploy button under [Set up Carl](#set-up-carl).
 
+After setup, open Carl in Slack as a workspace admin or owner to get a welcome DM. If you set `CARL_ADMIN_USER_ID`, Carl sends the DM to that member when they open it.
+
 ## What Carl does
 
 Mention `@Carl` in a Slack thread to ask a question or catch up on the conversation. Carl replies in the same thread.
@@ -78,9 +80,13 @@ Attach a text file, CSV, TSV, PDF, Excel workbook or image when you message Carl
 
 With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) enabled, ask Carl to turn a summary into a PDF report, a Word document or a slide deck with tables and charts. Carl attaches the file in the thread.
 
+Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
+
+With the [cloud browser](apps/agent/README.md#let-carl-use-websites) enabled, Carl can use a website that has no connection. He asks before he submits anything, and you can watch, take over to sign in, and hand it back.
+
 ## Try it
 
-These are the five [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.
+Try these [launch-day jobs](docs/SCOPE.md#launch-day-jobs). Replace the parts in `<angle brackets>`.
 
 **1. Fix a bug.** Needs the [coding add-on](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid) (Workers Paid, GitHub App).
 
@@ -106,6 +112,8 @@ Carl reads your Linear workspace and replies with a text summary in the thread.
 
 Reply `confirm` in the thread to create it. A scheduled task can use up to four connections. Try `@Carl every Monday 9am use linear and github: write a weekly pulse`.
 
+Carl can also watch a public page or feed and only run when it changes: `@Carl watch https://example.com/changelog and tell me what changed`.
+
 To choose a model for this schedule, use `@Carl every Monday at 9 with claude-opus-5-5 post a summary`. The model must be available in your workspace's model settings.
 
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
@@ -125,6 +133,12 @@ For a temporary schedule, put `until Jan 31` after the time and before the comma
 
 Needs a [Tavily connection](apps/agent/README.md#connect-services-with-mcp) with your own API key. Carl searches the web, answers with source links, and attaches the table as a CSV file.
 
+**6. Summarize an attachment.** Attach a file to your Slack message.
+
+```text
+@Carl summarize this spreadsheet and flag any missing values
+```
+
 ## Set up Carl
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/hirecarl/carl)
@@ -133,7 +147,7 @@ Needs a [Tavily connection](apps/agent/README.md#connect-services-with-mcp) with
 - **Upgrade a self-hosted install.** Follow the [upgrade steps](apps/agent/README.md#upgrade-carl).
 - **Develop the hosted version.** Run the [web control plane](apps/web/README.md) alongside the [Slack agent](apps/agent/README.md) to work on sign-in, prepaid credits, or usage history.
 
-Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain, Klaviyo, Datadog, Grafana Cloud, Customer.io and Meta Ads. Members can connect their own Gmail, Google Docs and Sheets, Granola, Apollo, Superhuman Docs, Hex, Make, Framer, Webflow and Mercury accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp).
+Slack workspace admins can connect services such as Linear, Notion, GitHub, Stripe, Atlassian, Sentry, PostHog, Intercom, Tavily, Cloudflare, GitLab, incident.io, Plain, Klaviyo, Datadog, Grafana Cloud, Customer.io and Meta Ads. Members can connect their own Gmail, Google Docs and Sheets, Granola, Apollo, Superhuman Docs, Hex, Make, Framer, Webflow and Mercury accounts. [Set up MCP connections](apps/agent/README.md#connect-services-with-mcp), or [connect any REST API](apps/agent/README.md#connect-a-rest-api).
 
 ## Contribute
 

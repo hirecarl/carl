@@ -10,6 +10,7 @@ import {
   ToolLimitError,
   ValidationError,
   auditRetentionMs,
+  browserLimits,
   auditRowLimit,
   describeSchedule,
   githubScheduleRepo,
@@ -42,6 +43,7 @@ import type {
   McpToolRequest,
   MemberId,
   MicroUsd,
+  ModelProvider,
   OrgId,
   Reservation,
   ReservationId,
@@ -84,6 +86,7 @@ import {
   ownAppPurpose,
   preRegisteredSignIn,
 } from "./mcp/oauth.js";
+import { RestClient } from "./mcp/rest.js";
 import { McpStore } from "./mcp/store.js";
 import { WorkspaceMcp, mcpSetupRequired } from "./mcp/workspace.js";
 import type {
@@ -101,6 +104,7 @@ import {
   handoverDecision,
   handoverRequest,
   scheduleAnchor,
+  scheduleApprovalCompletion,
   scheduleApprovalFailure,
   scheduleChange,
   scheduleEndDateChange,
@@ -175,6 +179,8 @@ import {
 import { WorkspaceMemory, memoryScope } from "./workspace-memory.js";
 import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory.js";
 import { handoverDetails } from "./schedule-handover-card.js";
+import { updateWelcome } from "./self-host-welcome-state.js";
+import type { WelcomeOperation } from "./self-host-welcome-state.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
 import { WorkspaceSettings } from "./workspace-settings.js";
 import {
@@ -187,6 +193,9 @@ import {
 import type { SkillActor, SkillChange } from "./workspace-skills.js";
 
 const claimTtlMs = 24 * 60 * 60 * 1_000;
+// Cloudflare can retain a queue delivery for up to 14 days.
+const dropNoticeTtlMs = 14 * claimTtlMs;
+const dropNoticePrefix = "drop-notice:";
 const spendRequest = z.object({
   workspaceId,
   memberId,
@@ -234,6 +243,15 @@ const receiptRequest = z.object({ workspaceId, taskId });
 const tokenCount = z
   .object({ input: z.int().nonnegative(), output: z.int().nonnegative() })
   .optional();
+const setupSlackEventKey = "setup:slack-event-received";
+
+const browserClaimsKey = "open-browsers";
+const browserClaims = z.array(z.object({ id: reservationId, expiresAt: z.int() })).default([]);
+
+async function openBrowsers(storage: DurableObjectTransaction) {
+  const claims = browserClaims.parse(await storage.get(browserClaimsKey));
+  return claims.filter(({ expiresAt }) => expiresAt > Date.now());
+}
 
 export class WorkspaceAgent extends Agent<Env> {
   private services?: {
@@ -301,9 +319,40 @@ export class WorkspaceAgent extends Agent<Env> {
       audit: this.audit.setting,
       logger,
     });
+    let unreadIdentity:
+      { token: string; value: Awaited<ReturnType<SlackChannels["identity"]>> } | undefined;
     this.schedules = new WorkspaceSchedules(this.sql.bind(this), this.ctx.storage, account, {
       logger,
       audit: this.audit.setting,
+      unread: {
+        read: async (schedule, ref, oldest, inclusive) => {
+          const { token, orgId } = await mode.credentials(account);
+          if ((orgId ?? null) !== schedule.orgId) throw new NotInstalledError();
+          if (unreadIdentity?.token !== token) {
+            const value = await new SlackChannels(token).identity();
+            if (value.team_id !== account) throw new NotInstalledError();
+            unreadIdentity = { token, value };
+          }
+          const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
+          const page = await slack.readThreadSignals(ref, oldest, inclusive);
+          return {
+            botUserId: unreadIdentity.value.user_id,
+            botId: unreadIdentity.value.bot_id,
+            page,
+          };
+        },
+        send: async (schedule, text, claim) => {
+          const { token, orgId } = await mode.credentials(account);
+          if ((orgId ?? null) !== schedule.orgId) throw new NotInstalledError();
+          const slack = new SlackChatPlatform({ botToken: () => Promise.resolve(token) }, logger);
+          await slack.postScheduleCheckIn(account, schedule.creator, text, async () => {
+            const current = await mode.credentials(account);
+            if ((current.orgId ?? null) !== schedule.orgId || current.token !== token)
+              throw new NotInstalledError();
+            return claim();
+          });
+        },
+      },
       followers: {
         connectionError: ({ channelId, connectionIds, orgId: org }) => {
           const orgId = org ?? undefined;
@@ -463,6 +512,9 @@ export class WorkspaceAgent extends Agent<Env> {
         );
       },
       sendDm: (member, text) => chat.postDirectMessage(account, member, text),
+      background: (work) => {
+        this.ctx.waitUntil(work);
+      },
       modelPolicy: async (member) => {
         const role = await chat.memberRole(account, member);
         if (role === "lookup_failed") return { role };
@@ -470,13 +522,16 @@ export class WorkspaceAgent extends Agent<Env> {
         const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
         return { role, choices, defaultModel };
       },
-      arm: async (payload) =>
+      arm: async (payload, repeating) =>
         (
-          await this.schedule(new Date(payload.occurrence), "fireSchedule", payload, {
-            idempotent: true,
-            retry: { maxAttempts: 3 },
-          })
+          await this.schedule(
+            new Date(payload.occurrence),
+            repeating ? "fireCadence" : "fireSchedule",
+            payload,
+            { idempotent: true, retry: { maxAttempts: 3 } },
+          )
         ).id,
+      paused: () => carlPaused(this.env),
       cancel: (id) => this.cancelSchedule(id),
       enqueue: async (job) => {
         await this.retry(() => this.env.CARL_JOBS.send(job), { maxAttempts: 3 });
@@ -587,6 +642,7 @@ export class WorkspaceAgent extends Agent<Env> {
         chat,
         currentOrg,
         audit: this.audit.setting,
+        rest: new RestClient(store, cipher, allowPrivate),
         webUrl: config.CARL_MODE === "hosted" ? config.CARL_WEB_URL : undefined,
         client: new WorkspaceMcpClient(
           this.mcp,
@@ -869,14 +925,26 @@ export class WorkspaceAgent extends Agent<Env> {
   }
 
   claimEvent(eventId: string, workspace: WorkspaceId): boolean {
+    return this.claim(eventIdentifier.parse(eventId), workspace, claimTtlMs);
+  }
+
+  claimDropNotice(key: string, workspace: WorkspaceId): boolean {
+    return this.claim(
+      `${dropNoticePrefix}${eventIdentifier.parse(key)}`,
+      workspace,
+      dropNoticeTtlMs,
+    );
+  }
+
+  private claim(key: string, workspace: WorkspaceId, ttlMs: number): boolean {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
     const now = Date.now();
     const rows = this.sql`INSERT INTO event_claims (event_id, claimed_at)
-      VALUES (${eventIdentifier.parse(eventId)}, ${now}) ON CONFLICT (event_id)
+      VALUES (${key}, ${now}) ON CONFLICT (event_id)
       DO UPDATE SET claimed_at = excluded.claimed_at
-      WHERE event_claims.claimed_at <= ${now - claimTtlMs} RETURNING event_id`;
+      WHERE event_claims.claimed_at <= ${now - ttlMs} RETURNING event_id`;
     return rows.length === 1;
   }
 
@@ -888,14 +956,17 @@ export class WorkspaceAgent extends Agent<Env> {
     this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}`;
   }
 
-  cleanupClaims() {
+  async cleanupClaims() {
     const now = Date.now();
-    this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - claimTtlMs}`;
+    this.sql`DELETE FROM event_claims WHERE claimed_at <= ${now - dropNoticeTtlMs}
+      OR (claimed_at <= ${now - claimTtlMs} AND event_id NOT LIKE ${`${dropNoticePrefix}%`})`;
     this.viewed?.cleanup();
     this.activity?.cleanup();
     this.audit.cleanup();
     this.skills?.cleanup();
-    return this.schedulesFor().cleanup(now);
+    const schedules = this.schedulesFor();
+    await schedules.cleanup(now);
+    await schedules.unread.cleanup(now);
   }
 
   saveScheduleDraft(owner: DraftOwner, draft: z.input<typeof draftSchedule>) {
@@ -1093,6 +1164,11 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.schedulesFor().fire(scheduleOccurrence.parse(payload), id);
   }
 
+  /** Timers of interval and watch schedules. See `ScheduleServices.arm`. */
+  fireCadence(payload: ScheduleOccurrence, timer?: { id: string }) {
+    return this.fireSchedule(payload, timer);
+  }
+
   offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
     const request = handoverRequest.parse(raw);
     return this.schedulesFor(request.workspaceId).offerHandover(request);
@@ -1121,6 +1197,15 @@ export class WorkspaceAgent extends Agent<Env> {
   failScheduleApproval(request: ScheduleApprovalFailure) {
     const parsed = scheduleApprovalFailure.parse(request);
     return this.schedulesFor(parsed.workspaceId).finish(parsed);
+  }
+
+  completeScheduleApproval(request: z.input<typeof scheduleApprovalCompletion>) {
+    const { workspaceId, scheduleId, occurrence, memberId, orgId, messageTs } =
+      scheduleApprovalCompletion.parse(request);
+    const schedules = this.schedulesFor(workspaceId);
+    this.ctx.storage.transactionSync(() => {
+      schedules.unread.completeApproval(scheduleId, occurrence, memberId, orgId ?? null, messageTs);
+    });
   }
 
   /** Adds a test run to its schedule's history. A test run changes no schedule state. */
@@ -1307,6 +1392,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.activity?.clear(removedOrg, reinstall);
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
+    this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
   }
 
@@ -1511,6 +1597,28 @@ export class WorkspaceAgent extends Agent<Env> {
     });
   }
 
+  /** Counts open browsers per workspace. A claim that nobody released ends by itself. */
+  async claimBrowser(id: ReservationId, expiresAt: number): Promise<boolean> {
+    const claim = { id: reservationId.parse(id), expiresAt: z.int().parse(expiresAt) };
+    return this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      if (open.length >= browserLimits.perWorkspace) return false;
+      await storage.put(browserClaimsKey, [...open, claim]);
+      return true;
+    });
+  }
+
+  async releaseBrowser(id: ReservationId): Promise<void> {
+    const claim = reservationId.parse(id);
+    await this.ctx.storage.transaction(async (storage) => {
+      const open = await openBrowsers(storage);
+      await storage.put(
+        browserClaimsKey,
+        open.filter((other) => other.id !== claim),
+      );
+    });
+  }
+
   async release(id: ReservationId, backgroundOrg?: OrgId): Promise<void> {
     const { billing, logger } = this.ready();
     const reservation = reservationId.parse(id);
@@ -1633,9 +1741,27 @@ export class WorkspaceAgent extends Agent<Env> {
     return this.settingsFor(workspace).admins.isAdmin(memberId.parse(member));
   }
 
+  selfHostWelcome(workspace: WorkspaceId, operation: WelcomeOperation) {
+    if (this.config.CARL_MODE !== "selfhost") return false;
+    this.settingsFor(workspace);
+    return updateWelcome(this.ctx.storage, operation);
+  }
+
   /** Thread wiring only. The only path that returns stored model keys. */
   threadModel(workspace: WorkspaceId) {
     return this.settingsFor(workspace).home.threadModel();
+  }
+
+  checkSetupModelKey(workspace: WorkspaceId, configured: ModelProvider) {
+    return this.settingsFor(workspace).home.checkStoredModelKey(configured);
+  }
+
+  async recordSetupSlackEvent() {
+    if (this.config.CARL_MODE === "selfhost") await this.ctx.storage.put(setupSlackEventKey, true);
+  }
+
+  async hasSetupSlackEvent() {
+    return (await this.ctx.storage.get(setupSlackEventKey)) === true;
   }
 
   setDefaultModel(change: z.input<typeof modelChange>) {

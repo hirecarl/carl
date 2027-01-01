@@ -150,9 +150,17 @@ export const scheduleFinish = scheduleAttempt.extend({
   limitMessage: z.string().optional(),
   /** A done run that waits for its creator's approval. */
   waiting: z.literal(true).optional(),
+  /** First post made into an existing thread during this run. */
+  messageTs: timestamp.optional(),
   ...runReport,
 });
 export type ScheduleFinish = z.infer<typeof scheduleFinish>;
+
+export const scheduleApprovalCompletion = scheduleRunKey.extend({
+  memberId,
+  orgId: scheduleScope.shape.orgId,
+  messageTs: timestamp.optional(),
+});
 
 export const scheduleApprovalFailure = scheduleRunKey.extend({
   memberId,

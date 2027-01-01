@@ -1,3 +1,4 @@
+import { ConfigError } from "@carl/core";
 import { convertManifestCode, githubAppRegistration, githubInstallUrl } from "@carl/github";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import hostedManifest from "../slack-manifest.json";
 import slackManifest from "../slack-manifest.selfhost.json";
 import { setupCookies } from "./setup-cookies.js";
+import { configStatusCard, statusCard } from "./setup-status-card.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 import { selfHostSetup } from "./wiring/setup.js";
 
@@ -50,6 +52,9 @@ setup.use("/github/created", prepare);
 setup.use("/github/secrets.json", prepare);
 setup.onError((error, context) => {
   agentLogger().error("setup.request.failed", { code: errorCode(error) });
+  if (context.req.path === "/setup" && error instanceof ConfigError && error.keys.length) {
+    return context.html(page("Setup unavailable", configStatusCard(error.keys)), 503);
+  }
   return context.html(
     page(
       "Setup unavailable",
@@ -113,13 +118,16 @@ function githubRecoveryPage(settingsUrl = "https://github.com/settings/apps") {
   );
 }
 
-setup.get("/setup", (context) => {
-  const { githubConfigured, origin, sandboxAvailable } = context.var.setup;
+setup.get("/setup", async (context) => {
+  if (context.req.raw.method === "HEAD") return context.body(null, 200);
+  const { githubConfigured, origin, sandboxAvailable, status } = context.var.setup;
+  const checks = await status();
   const suggestedName = `carl-${crypto.randomUUID().slice(0, 4)}`;
   return context.html(
     page(
       "Set up Carl",
       html`
+        ${statusCard(checks)}
         <section class="card">
           <h2>Slack</h2>
           <p>Paste these request URLs into your Slack app settings.</p>

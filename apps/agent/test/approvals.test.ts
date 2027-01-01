@@ -838,6 +838,66 @@ it("asks before a custom read-only-hinted tool, then runs it once after the requ
   });
 }, 20_000);
 
+it("shows the request a REST API call sends, then sends it once after approval", async () => {
+  const team = workspaceId.parse("T_APPROVE_REST");
+  const stub = await getAgentByName(env.WORKSPACE_AGENT, team);
+  const start = await stub.mcpCommand({
+    actor: { memberId: admin },
+    channelId: channel,
+    threadTs,
+    action: {
+      kind: "connect-api",
+      target: "https://api.shop.example.test/v2",
+      name: "shop",
+      private: false,
+    },
+  });
+  const url = z.url().parse(/<(https?:[^|>]+)\|/.exec(start.text)?.[1]);
+  const token = new URL(url).pathname.split("/").at(-1) ?? "";
+  const claims = await new McpCrypto(env.MCP_TOKEN_ENCRYPTION_KEY).verify(token);
+  const body = new FormData();
+  const fields = { token, type: "bearer", secret: "fixture-api-key", reads: "run" };
+  for (const [key, value] of Object.entries({
+    ...fields,
+    name: "",
+    username: "",
+    openapi_url: "",
+  }))
+    body.set(key, value);
+  const connected = await worker.fetch(
+    new Request(url, { method: "POST", body }),
+    env,
+    createExecutionContext(),
+  );
+  expect(connected.status).toBe(200);
+  const received: unknown[] = [];
+  network.use(
+    http.post("https://api.shop.example.test/v2/customers", async ({ request }) => {
+      received.push(await request.json());
+      return HttpResponse.json({ id: "cus_9" }, { status: 201 });
+    }),
+  );
+  const model = scriptedModel([
+    callTool(`${claims?.connectionId ?? ""}/send_request`, {
+      method: "POST",
+      path: "/customers",
+      body: { name: "Example" },
+    }),
+    textStep("Created."),
+  ]);
+  const thread = await ask(team, requester, "<@U_CARL> use shop to add a customer", model);
+  const row = await onlyApproval(thread);
+  const blocks = cardPosts()[0]?.fields.blocks ?? "";
+  expect(blocks).toContain("Sends POST api.shop.example.test/v2/customers");
+  expect(blocks).toContain('\\"name\\": \\"Example\\"');
+  expect(received).toEqual([]);
+
+  await thread.decideApproval(click(team, row, "approve", requester));
+  expect(received).toEqual([{ name: "Example" }]);
+  expect(JSON.stringify(model.doStreamCalls.at(-1)?.prompt)).toContain("cus_9");
+  expect(JSON.stringify([slack, model.doStreamCalls])).not.toContain("fixture-api-key");
+}, 20_000);
+
 it("runs nothing on reject, gives the model the rejection and deletes stored results", async () => {
   const team = workspaceId.parse("T_APPROVE_REJECT");
   const { model, thread, row } = await askForReports(team, "Okay, I didn't run it.");
@@ -853,6 +913,73 @@ it("runs nothing on reject, gives the model the rejection and deletes stored res
   expect(await storedResults(thread)).toBe(0);
   await expectActivity(team, { status: "done", link: permalink(channel, threadTs) });
 }, 20_000);
+
+it("posts one notice in the member's thread when the final answer fails", async () => {
+  const team = workspaceId.parse("T_MEMBER_REPLY_FAILED");
+  const { connectionId } = await connectMetrics(team);
+  const model = scriptedModel([
+    callTool(`${connectionId}/get_report`, { query: "q3" }),
+    textStep("The Q3 report is ready."),
+  ]);
+  slack.length = 0;
+  const stopStream = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+  network.use(http.post("https://slack.com/api/chat.stopStream", stopStream));
+
+  await ask(team, requester, "<@U_CARL> use metrics to get the report", model);
+
+  expect(stopStream).toHaveBeenCalledOnce();
+  expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+  const posts = sent("chat.postMessage");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.fields).toMatchObject({ channel, thread_ts: threadTs });
+  expect(posts[0]?.fields.text).toContain("couldn't confirm that the answer was delivered");
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+  await expectActivity(team, { status: "failed" });
+});
+
+it.each(["approve", "reject"] as const)(
+  "posts one notice when the final answer fails after %s",
+  async (action) => {
+    const team = workspaceId.parse(`T_RESUMED_REPLY_FAILED_${action.toUpperCase()}`);
+    const { thread, row } = await askForReports(team);
+    slack.length = 0;
+    const stopStream = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+    network.use(http.post("https://slack.com/api/chat.stopStream", stopStream));
+
+    await thread.decideApproval(click(team, row, action, requester));
+
+    expect(stopStream).toHaveBeenCalledOnce();
+    const posts = sent("chat.postMessage");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.fields).toMatchObject({ channel, thread_ts: threadTs });
+    expect(posts[0]?.fields.text).toContain("couldn't confirm that the answer was delivered");
+    expect(sent("chat.postEphemeral")).toHaveLength(0);
+    expect(await onlyApproval(thread)).toMatchObject({
+      status: action === "approve" ? "approved" : "rejected",
+      state: null,
+    });
+    await expectActivity(team, { status: "failed" });
+  },
+);
+
+it("ends the approval when the answer and notice both fail", async () => {
+  const team = workspaceId.parse("T_RESUMED_NOTICE_FAILED");
+  const { thread, row } = await askForReports(team);
+  slack.length = 0;
+  const notice = vi.fn(() => HttpResponse.json({ ok: false, error: "channel_not_found" }));
+  network.use(
+    http.post("https://slack.com/api/chat.stopStream", () =>
+      HttpResponse.json({ ok: false, error: "channel_not_found" }),
+    ),
+    http.post("https://slack.com/api/chat.postMessage", notice),
+  );
+
+  await thread.decideApproval(click(team, row, "approve", requester));
+
+  expect(notice).toHaveBeenCalledOnce();
+  expect(sent("chat.postEphemeral")).toHaveLength(0);
+  expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
+});
 
 it("runs the call once for a double click and a duplicate queue delivery", async () => {
   const team = workspaceId.parse("T_APPROVE_TWICE");
@@ -889,6 +1016,185 @@ it("runs the call once for a double click and a duplicate queue delivery", async
     ]);
   });
 }, 20_000);
+
+async function deliverApproval(job: ApprovalJob, attempts = 1) {
+  const batch = createMessageBatch("carl-jobs", [
+    { id: "approval-click", timestamp: new Date(), attempts, body: job },
+  ]);
+  const context = createExecutionContext();
+  await worker.queue(batch, env, context);
+  return getQueueResult(batch, context);
+}
+
+it.each(["pending", "approved", "unavailable"])(
+  "tells only the member who pressed when an approval delivery fails and state is %s",
+  async (state) => {
+    const team = workspaceId.parse(`T_APPROVAL_DROP_${state}`);
+    const { thread, row } = await askForReports(team);
+    const job = click(team, row, "approve", requester);
+    if (state === "approved") await thread.decideApproval(job);
+    const dropped = approvalJob.parse({
+      ...job,
+      ...(state === "approved" && { cardChannel: "D_APPROVER" }),
+      ...(state === "unavailable" && { thread: `${team}:${channel}:%broken` }),
+    });
+    const target =
+      dropped.thread === job.thread
+        ? thread
+        : await getAgentByName(env.THREAD_AGENT, dropped.thread);
+    const calls = toolCalls.length;
+    await runInDurableObject(target, (agent, { storage }) => {
+      if (state === "unavailable") {
+        storage.sql.exec("DROP TABLE approvals");
+      } else {
+        storage.sql.exec(
+          "UPDATE approvals SET card_channel = ? WHERE id = ?",
+          dropped.cardChannel,
+          row.id,
+        );
+        Object.defineProperty(agent, "wireTask", {
+          value: () => Promise.reject(new Error("Fixture approval setup failed")),
+        });
+      }
+    });
+    slack.length = 0;
+    for (const attempt of [1, 2]) {
+      expect((await deliverApproval(dropped, attempt)).retryMessages).toHaveLength(1);
+      expect(sent("chat.postEphemeral")).toEqual([]);
+    }
+    for (const attempt of [3, 4]) {
+      const result = await deliverApproval(dropped, attempt);
+      expect(result.explicitAcks).toEqual(["approval-click"]);
+      expect(result.retryMessages).toEqual([]);
+    }
+    expect(sent("chat.postEphemeral")).toHaveLength(1);
+    const notice = sent("chat.postEphemeral")[0]?.fields;
+    expect(notice).toMatchObject({
+      channel: dropped.cardChannel,
+      user: job.memberId,
+    });
+    expect(notice?.thread_ts).toBe(state === "pending" ? threadTs : undefined);
+    expect(notice?.text).toContain(state === "pending" ? "press" : "check");
+    expect(sent("chat.postMessage")).toEqual([]);
+    expect(toolCalls).toHaveLength(calls);
+  },
+);
+
+it.each(["approve", "reject"] as const)(
+  "privately reports an unexpected resume failure after %s and never resumes again",
+  async (decision) => {
+    const team = workspaceId.parse(`T_RESUME_THROWS_${decision}`);
+    const { thread, row } = await askForReports(team);
+    const resume = vi.fn(() => Promise.reject(new Error("Fixture resume failed before replying")));
+    await runInDurableObject(thread, (agent) => {
+      Object.defineProperty(agent, "continueTask", { value: resume });
+    });
+    const job = click(team, row, decision, requester);
+    slack.length = 0;
+    for (const attempt of [1, 2]) {
+      const result = await deliverApproval(job, attempt);
+      expect(result.explicitAcks).toEqual(["approval-click"]);
+      expect(result.retryMessages).toEqual([]);
+    }
+    expect(resume).toHaveBeenCalledOnce();
+    expect(sent("chat.postEphemeral").map(({ fields }) => fields)).toEqual([
+      {
+        channel,
+        thread_ts: threadTs,
+        user: requester,
+        text:
+          decision === "approve"
+            ? "I couldn't confirm whether the action went through. Please check before trying again."
+            : "I recorded your rejection. I couldn't finish the reply.",
+      },
+    ]);
+    expect(await onlyApproval(thread)).toMatchObject({
+      status: decision === "approve" ? "approved" : "rejected",
+      state: null,
+    });
+    expect(await storedResults(thread)).toBe(0);
+    expect(toolCalls.map(({ name }) => name)).toEqual(
+      decision === "approve" ? ["get_report", "list_reports"] : ["get_report"],
+    );
+  },
+);
+
+it.each([
+  ["running", "redelivery"],
+  ["running", "second click"],
+  ["running", "expiry"],
+  ["rejected", "expiry"],
+] as const)("settles an interrupted %s decision on %s", async (status, wake) => {
+  const team = workspaceId.parse(`T_APPROVAL_INTERRUPTED_${status}_${wake.replaceAll(" ", "_")}`);
+  const { thread, row } = await askForReports(team);
+  // The persisted state a fresh ThreadAgent sees after the previous invocation was cut off.
+  await runInDurableObject(thread, (_agent, { storage }) => {
+    storage.sql.exec(
+      "UPDATE approvals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+      status,
+      requester,
+      Date.now(),
+      row.id,
+    );
+  });
+  const job = click(team, row, status === "running" ? "approve" : "reject", requester);
+  slack.length = 0;
+  if (wake === "expiry")
+    await runInDurableObject(thread, (agent) => agent.expireApproval({ id: row.id }));
+  else if (wake === "second click") await thread.decideApproval({ ...job, memberId: admin });
+  else await deliverApproval(job, 2);
+  await deliverApproval(job, 3);
+  expect(sent("chat.postEphemeral").map(({ fields }) => fields)).toEqual([
+    {
+      channel,
+      thread_ts: threadTs,
+      user: requester,
+      text:
+        status === "running"
+          ? "I couldn't confirm whether the action went through. Please check before trying again."
+          : "I recorded your rejection. I couldn't finish the reply.",
+    },
+  ]);
+  expect(await onlyApproval(thread)).toMatchObject({
+    status: status === "running" ? "approved" : "rejected",
+    state: null,
+  });
+  expect(await storedResults(thread)).toBe(0);
+  expect(toolCalls.map(({ name }) => name)).toEqual(["get_report"]);
+});
+
+it.each([true, false])(
+  "posts a thread notice only if Slack did not confirm the runner's failure reply (%s)",
+  async (posted) => {
+    const team = workspaceId.parse(`T_RESUME_REPLY_${String(posted)}`);
+    const { model, thread, row } = await askForReports(team);
+    vi.spyOn(model, "doStream").mockRejectedValue(new Error("Fixture model failed"));
+    await runInDurableObject(thread, (_agent, { storage }) => {
+      storage.sql.exec(`CREATE TRIGGER fail_result_cleanup BEFORE DELETE ON task_results
+      BEGIN SELECT RAISE(FAIL, 'fixture'); END`);
+    });
+    if (!posted) {
+      network.use(
+        http.post("https://slack.com/api/chat.stopStream", () =>
+          HttpResponse.json({ ok: false, error: "channel_not_found" }),
+        ),
+      );
+    }
+    slack.length = 0;
+    const result = await deliverApproval(click(team, row, "approve", requester));
+    expect(result.explicitAcks).toEqual(["approval-click"]);
+    expect(result.retryMessages).toEqual([]);
+    if (posted)
+      expect(sent("chat.stopStream")[0]?.fields.markdown_text).toContain(
+        "couldn't finish this MCP reply",
+      );
+    expect(sent("chat.postMessage").map(({ fields }) => fields.text)).toEqual(
+      posted ? [] : [expect.stringContaining("I couldn't finish this request.")],
+    );
+    expect(sent("chat.postEphemeral")).toHaveLength(0);
+    expect(await onlyApproval(thread)).toMatchObject({ status: "approved", state: null });
+  },
+);
 
 it("refuses a click from someone else, then accepts an admin's", async () => {
   const team = workspaceId.parse("T_APPROVE_ADMIN");

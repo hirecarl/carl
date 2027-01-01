@@ -13,6 +13,7 @@ import type {
   WorkspaceId,
 } from "@carl/core";
 import type {
+  AnyMessageBlock,
   AssistantThreadsSetStatusRequest,
   ModalView,
   SlackAPIClient,
@@ -20,6 +21,7 @@ import type {
 import { isSlackAdmin, listSlackAdmins } from "./admins.js";
 import { approvalMessage, decidedMessage } from "./approval-blocks.js";
 import type { ApprovalCard, ApprovalDecision } from "./approval-blocks.js";
+import { browserOpenedMessage } from "./browser-blocks.js";
 import { createSlackClient, openDm, slackCall, slackErrorCode } from "./client.js";
 import type { SlackClientOptions, TokenProvider } from "./client.js";
 import type { HomeLearning } from "./home/intro.js";
@@ -31,6 +33,7 @@ import { readMessageLinks } from "./message-links.js";
 import {
   fetchChannelBefore,
   fetchThread,
+  fetchThreadSignals,
   fetchViewedChannel,
   messageTimestamp,
   onlyTrigger,
@@ -71,6 +74,7 @@ const authIdentity = z.object({
 export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
   private readonly client;
   private readonly identities = new Map<WorkspaceId, Promise<OwnIdentity>>();
+  private observedPost?: { ref: ThreadRef; onPost: (ts: string) => void };
 
   constructor(
     private readonly tokens: TokenProvider,
@@ -270,6 +274,21 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     await post(client, { channelId: await openDm(client, userId) }, text);
   }
 
+  async postScheduleCheckIn(
+    workspace: WorkspaceId,
+    member: MemberId,
+    text: string,
+    beforePost: () => Promise<boolean>,
+  ) {
+    const client = await this.client(workspace);
+    const channelId = await openDm(client, member);
+    if (await beforePost()) await postMessage(client, { channelId }, text);
+  }
+
+  async readThreadSignals(ref: ThreadRef, oldest: string | undefined, inclusive: boolean) {
+    return fetchThreadSignals(await this.client(ref.workspaceId), ref, oldest, inclusive);
+  }
+
   /** Builds the member's App Home from plain state and publishes it. Failures are logged. */
   async publishHome(
     workspaceId: WorkspaceId,
@@ -404,6 +423,20 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     }
   }
 
+  observePosts(ref: ThreadRef, onPost: (ts: string) => void) {
+    this.observedPost = { ref, onPost };
+  }
+
+  private postObserver({ workspaceId, channelId, threadTs }: ThreadRef) {
+    const observed = this.observedPost;
+    if (
+      observed?.ref.workspaceId === workspaceId &&
+      observed.ref.channelId === channelId &&
+      observed.ref.threadTs === threadTs
+    )
+      return observed.onPost;
+  }
+
   async openReplyStream(ref: ThreadRef, recipient: MemberId) {
     return openReplyStream(
       await this.client(ref.workspaceId),
@@ -411,6 +444,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       recipient,
       this.logger,
       this.clock,
+      this.postObserver(ref),
     );
   }
 
@@ -461,7 +495,12 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     const client = await this.client(ref.workspaceId);
     const post = format === "markdown" ? postMarkdown : postMessage;
     if (ref.channelId.startsWith("D")) {
-      await post(client, ref, text);
+      const onPost = this.postObserver(ref);
+      if (format === "markdown") await postMarkdown(client, ref, text, onPost);
+      else {
+        const { ts } = await postMessage(client, ref, text);
+        onPost?.(ts);
+      }
       return;
     }
     let channelId: string;
@@ -485,7 +524,17 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
       return;
     }
     await post(client, { channelId }, text);
-    if (acknowledgment) await postMessage(client, ref, acknowledgment);
+    if (acknowledgment) {
+      try {
+        const { ts } = await postMessage(client, ref, acknowledgment);
+        this.postObserver(ref)?.(ts);
+      } catch (error) {
+        this.logger.warn("slack.dm.ack_failed", {
+          workspaceId: ref.workspaceId,
+          slack_code: slackErrorCode(error),
+        });
+      }
+    }
   }
 
   async downloadFile(ref: ThreadRef, id: string, signal: AbortSignal) {
@@ -514,6 +563,7 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
 
   async postMessage(ref: ThreadRef, markdown: string): Promise<string> {
     const { ts } = await postMessage(await this.client(ref.workspaceId), ref, markdown);
+    this.postObserver(ref)?.(ts);
     return ts;
   }
 
@@ -574,17 +624,30 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     );
   }
 
+  /** Tells only the member who asked that a browser is open, with its Watch and Take control buttons. */
+  async postBrowserOpened(ref: ThreadRef, member: MemberId, value: string): Promise<void> {
+    await this.ephemeral(ref, member, browserOpenedMessage(value));
+  }
+
   /**
    * Shows a message only to one member in a conversation.
    * source: https://docs.slack.dev/reference/methods/chat.postEphemeral
    */
   async postEphemeral(ref: ThreadRef, member: MemberId, text: string): Promise<void> {
+    await this.ephemeral(ref, member, { text });
+  }
+
+  private async ephemeral(
+    ref: ThreadRef,
+    member: MemberId,
+    message: { readonly text: string; readonly blocks?: AnyMessageBlock[] },
+  ): Promise<void> {
     const client = await this.client(ref.workspaceId);
     await slackCall("chat.postEphemeral", () =>
       client.chat.postEphemeral({
         channel: ref.channelId,
         user: member,
-        text,
+        ...message,
         ...(ref.threadTs ? { thread_ts: ref.threadTs } : {}),
       }),
     );

@@ -661,6 +661,68 @@ it("says it couldn't finish when the approval's connection check errors", async 
   expect(posted()).toEqual([expect.stringContaining("Carl couldn't finish what was approved.")]);
 });
 
+it("delivers the approved result to followers when unread tracking fails", async () => {
+  const f = await fixture("approval-unread-error");
+  const { call, job, name, click } = await pendingApproval(f);
+  const follower = memberId.parse("U_FOLLOWER");
+  network.use(
+    http.post("https://slack.com/api/users.info", async ({ request }) =>
+      HttpResponse.json({
+        ok: true,
+        user: {
+          id: (await request.formData()).get("user"),
+          team_id: f.team,
+          deleted: false,
+          is_bot: false,
+        },
+      }),
+    ),
+    http.post("https://slack.com/api/conversations.info", () =>
+      HttpResponse.json({
+        ok: true,
+        channel: {
+          id: channel,
+          context_team_id: f.team,
+          is_channel: true,
+          is_private: false,
+          is_shared: false,
+        },
+      }),
+    ),
+  );
+  await expect(
+    f.workspace.changeScheduleFollow({
+      workspaceId: f.team,
+      orgId: f.org,
+      scheduleId: job.scheduleId,
+      memberId: follower,
+      action: "follow",
+    }),
+  ).resolves.toContain(`Following schedule ${job.scheduleId}`);
+  await runInDurableObject(
+    f.workspace,
+    (agent) =>
+      agent.sql`CREATE TRIGGER reject_unread_record BEFORE INSERT ON schedule_unread_runs
+        BEGIN SELECT RAISE(ABORT, 'fixture unread write failure'); END`,
+  );
+  await wireModel(name, textModel("Issue saved."));
+  const log = vi.spyOn(console, "log");
+  try {
+    await expect(click()).resolves.toBeUndefined();
+    expect(call).toHaveBeenCalledExactlyOnceWith(writeTool);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"schedule.unread.approval_failed"'),
+    );
+    expect(
+      slackCalls
+        .filter(({ method, body }) => method === "chat.postMessage" && body.get("channel") === dm)
+        .map(({ body }) => body.get("markdown_text") ?? body.get("text")),
+    ).toContainEqual(expect.stringMatching(/Result from schedule [\s\S]+Issue saved\./));
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("checks both connections again at confirmation", async () => {
   const f = await fixture("revoked-before-confirmation");
   await addGitHub(f);

@@ -38,6 +38,8 @@ export const mcpToolRequest = z.object({
   deadline: z.int().positive().optional(),
   /** A member approved this exact call, so an Ask tool may run. */
   approved: z.boolean().optional(),
+  /** The method and address the member approved, for a REST API's tool. */
+  request: z.string().max(8_192).optional(),
   /** Outside text started this scheduled run, so an admin's `allow` doesn't cover writes. */
   outsideTrigger: z.literal(true).optional(),
   /** Missing trust state is treated as untrusted by the workspace. */
@@ -48,7 +50,9 @@ export const mcpToolRequest = z.object({
 });
 export type McpToolRequest = z.input<typeof mcpToolRequest>;
 export type McpToolResult =
-  { ok: true; text: string } | { ok: false; code: string; message: string };
+  | { ok: true; text: string }
+  /** `request` is set on `approval_required` for a REST API's tool. */
+  | { ok: false; code: string; message: string; request?: string };
 
 export const mcpSearchRequest = z.object({
   taskId,

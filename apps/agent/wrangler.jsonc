@@ -116,7 +116,8 @@
           },
         ],
       },
-      "observability": { "enabled": true },
+      // MCP sign-in callback URLs contain a temporary code.
+      "observability": { "enabled": true, "redact_query_string": true },
     },
     "sandbox": {
       "triggers": { "crons": ["*/15 * * * *"] },

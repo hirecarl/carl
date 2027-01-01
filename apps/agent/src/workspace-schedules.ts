@@ -4,21 +4,30 @@ import {
   formatScheduleEnd,
   memberId,
   nextFire,
+  compareWatch,
+  fetchWatched,
+  isRepeating,
+  watchSnapshot,
+  WatchError,
   decodeSlackMessage,
   matchesSlackKeyword,
   parseScheduleEndDate,
   scheduleWebhookBodyLimit,
 } from "@carl/core";
-import type { Logger, MemberId, ModelSpec, OrgId, WorkspaceId } from "@carl/core";
+import type { Logger, MemberId, ModelSpec, OrgId, WatchValidators, WorkspaceId } from "@carl/core";
 import type { SlackScheduleMessage } from "@carl/slack";
 import type { Agent } from "agents";
 import { z } from "zod";
 import type { ScheduleJob } from "./job.js";
 import { githubRunPayload } from "./github-events.js";
+import { ScheduleWatches, watchDelay, watchLimit } from "./schedule-watches.js";
 import { ScheduleFollowers } from "./schedule-followers.js";
 import type { FollowerServices } from "./schedule-followers.js";
+import { ScheduleUnread } from "./schedule-unread.js";
+import type { UnreadServices } from "./schedule-unread.js";
 import { scheduleModelError } from "./model-policy.js";
 import type { ScheduleModelPolicy } from "./model-policy.js";
+import { scheduleCapNotice } from "./schedule-report.js";
 import type { RecordSetting } from "./workspace-audit.js";
 import {
   scheduleHistoryRow,
@@ -86,6 +95,11 @@ const offerRow = z.object({
 });
 const offerTtl = 7 * 24 * 60 * 60_000;
 const countRow = z.object({ runs: z.int(), oldest: z.int().nullable() });
+const skipRow = z.object({
+  trigger: z.enum(["github", "slack"]),
+  count: z.int().positive(),
+  lastAt: z.int(),
+});
 const scheduleRow = z.object({
   id: z.string(),
   creator: z.string(),
@@ -97,6 +111,7 @@ const scheduleRow = z.object({
   prompt: z.string(),
   tz: z.string(),
   rule: z.string(),
+  cadence: z.string().nullable(),
   model: z.string().nullable(),
   status: z.string(),
   next_fire_at: z.number().nullable(),
@@ -117,12 +132,13 @@ function decode(row: Record<string, string | number | boolean | null>) {
     end_at,
     timer_id,
     rule,
+    cadence,
     model,
     notes,
     webhook_hash,
     ...values
   } = scheduleRow.parse(row);
-  const decodedRule: unknown = JSON.parse(rule);
+  const decodedRule: unknown = JSON.parse(cadence ?? rule);
   const decodedModel: unknown = model === null ? null : JSON.parse(model);
   const ids: unknown =
     connection_ids === null
@@ -162,6 +178,8 @@ type ChangeResult =
   | "github only"
   | "slack only"
   | "queued"
+  | "busy"
+  | "unchecked"
   | "pending"
   | "already queued"
   | "deleted"
@@ -196,7 +214,13 @@ type ConfirmResult =
   | { kind: "elapsed" }
   | ModelRefusal
   | ConnectionRefusal
-  | { kind: "saved"; schedule: ScheduleRecord; secret: string | undefined };
+  | {
+      kind: "saved";
+      schedule: ScheduleRecord;
+      secret: string | undefined;
+      /** Why a new watch's first check failed. */
+      watchProblem?: string | undefined;
+    };
 type CreateResult =
   | { kind: "elapsed" }
   | ModelRefusal
@@ -212,6 +236,7 @@ type WebhookChangeResult =
         | "webhook only"
         | "github only"
         | "slack only"
+        | "watch only"
         | "deleted";
     }
   | { kind: "created"; secret: string; rotated: boolean };
@@ -220,6 +245,7 @@ export type WebhookAcceptance =
 
 interface ScheduleServices {
   followers: FollowerServices;
+  unread: UnreadServices;
   logger: Logger;
   audit: RecordSetting;
   slackChannelError?(owner: DraftOwner, channelId: string): Promise<string | undefined>;
@@ -229,7 +255,13 @@ interface ScheduleServices {
     ids: string[],
   ): Promise<string | undefined>;
   modelPolicy(member: MemberId): Promise<ScheduleModelPolicy>;
-  arm(payload: ScheduleOccurrence): Promise<string>;
+  /**
+   * Interval and watch timers use their own callback, so a rolled-back deployment drops them
+   * instead of running them as something else.
+   */
+  arm(payload: ScheduleOccurrence, repeating: boolean): Promise<string>;
+  /** Carl is paused for the whole deployment. */
+  paused(): boolean;
   cancel(timerId: string): Promise<boolean>;
   enqueue(job: ScheduleJob): Promise<void>;
   deactivated(member: MemberId): Promise<boolean>;
@@ -243,12 +275,19 @@ interface ScheduleServices {
     beforePost: () => Promise<string | undefined>,
   ): Promise<string | undefined>;
   sendDm(member: MemberId, text: string): Promise<void>;
+  /** Lets work finish after the current call has returned. */
+  background(work: Promise<void>): void;
   notify(
     report: ScheduleFinish | ScheduleApprovalFailure,
     schedule: ScheduleRecord,
     paused: boolean,
     anchorTs: string | null,
   ): Promise<void>;
+}
+
+interface CapNotice {
+  scheduleId: string;
+  claimedAt: number;
 }
 
 function draftKey({ channelId, threadTs, memberId }: DraftOwner) {
@@ -268,6 +307,13 @@ async function newWebhook() {
   return { secret, hash: await webhookHash(secret) };
 }
 
+/** Interval and watch rules, which older deployments don't know. */
+function isCadence(
+  rule: ScheduleRecord["rule"],
+): rule is Extract<ScheduleRecord["rule"], { minutes: number }> {
+  return rule.kind === "interval" || rule.kind === "watch";
+}
+
 /** Incoming event runs avoid timer keys (whole seconds) and manual keys (a minute plus 1 ms). */
 function eventOccurrence(after: number) {
   let occurrence = after;
@@ -277,6 +323,8 @@ function eventOccurrence(after: number) {
 
 export class WorkspaceSchedules {
   readonly followers: ScheduleFollowers;
+  private readonly watches: ScheduleWatches;
+  readonly unread: ScheduleUnread;
   private pending = Promise.resolve();
   private readonly pendingDrafts = new Map<string, Promise<void>>();
   private readonly pendingFailureNotices = new Map<string, number>();
@@ -307,6 +355,7 @@ export class WorkspaceSchedules {
       updated_at INTEGER NOT NULL,
       notes TEXT,
       webhook_hash TEXT,
+      cap_notified_at INTEGER,
       failure_notified INTEGER NOT NULL DEFAULT 0
     )`;
     sql`CREATE INDEX IF NOT EXISTS schedules_by_slack_channel
@@ -317,8 +366,12 @@ export class WorkspaceSchedules {
     if (!columns.has("connection_ids")) sql`ALTER TABLE schedules ADD COLUMN connection_ids TEXT`;
     if (!columns.has("notes")) sql`ALTER TABLE schedules ADD COLUMN notes TEXT`;
     if (!columns.has("webhook_hash")) sql`ALTER TABLE schedules ADD COLUMN webhook_hash TEXT`;
+    if (!columns.has("cap_notified_at"))
+      sql`ALTER TABLE schedules ADD COLUMN cap_notified_at INTEGER`;
     if (!columns.has("end_at")) sql`ALTER TABLE schedules ADD COLUMN end_at INTEGER`;
     if (!columns.has("model")) sql`ALTER TABLE schedules ADD COLUMN model TEXT`;
+    // An interval or watch rule. `rule` holds a timerless webhook rule an older deployment can read.
+    if (!columns.has("cadence")) sql`ALTER TABLE schedules ADD COLUMN cadence TEXT`;
     if (!columns.has("revision"))
       sql`ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`;
     if (!columns.has("slack_active_since")) {
@@ -392,6 +445,14 @@ export class WorkspaceSchedules {
       schedule_id TEXT NOT NULL, delivery_id TEXT NOT NULL, refused_at INTEGER NOT NULL,
       PRIMARY KEY (schedule_id, delivery_id)
     )`;
+    sql`CREATE TABLE IF NOT EXISTS schedule_skips (
+      schedule_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      trigger TEXT NOT NULL CHECK (trigger IN ('github', 'slack')),
+      count INTEGER NOT NULL,
+      last_at INTEGER NOT NULL,
+      PRIMARY KEY (schedule_id, day, trigger)
+    )`;
     // What members see in `schedule runs`; schedule_runs stays the delivery state machine.
     storage.transactionSync(() => {
       const legacy =
@@ -415,10 +476,20 @@ export class WorkspaceSchedules {
       sql`CREATE INDEX IF NOT EXISTS schedule_history_by_schedule
         ON schedule_history (schedule_id, finished_at)`;
     });
+    this.watches = new ScheduleWatches(sql);
     this.followers = new ScheduleFollowers(
       sql,
       (id) => this.get(id),
       services.followers,
+      services.logger,
+    );
+    this.unread = new ScheduleUnread(
+      sql,
+      storage,
+      workspaceId,
+      (id) => this.get(id),
+      (schedule) => this.followers.count(schedule) > 0,
+      services.unread,
       services.logger,
     );
   }
@@ -450,6 +521,7 @@ export class WorkspaceSchedules {
       const checkModel = await this.prepareModelCheck(owner.memberId, draft.model);
       return this.serialize(async () => {
         const refusal =
+          this.watchRefusal(draft) ??
           channelRefusal ??
           checkModel?.() ??
           (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
@@ -462,6 +534,17 @@ export class WorkspaceSchedules {
         ON CONFLICT (key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at`;
       });
     });
+  }
+
+  private watchRefusal({ rule }: Pick<DraftSchedule, "rule">) {
+    if (rule.kind !== "watch") return;
+    const { watching } = z.object({ watching: z.int() }).parse(
+      this.sql`SELECT COUNT(*) AS watching FROM schedules
+        WHERE status IN ('active', 'paused') AND json_extract(cadence, '$.kind') = 'watch'`[0],
+    );
+    if (watching < watchLimit) return;
+    const error = `This workspace already watches ${String(watchLimit)} addresses. Delete one to add another.`;
+    return { kind: "model_refused", error } satisfies ModelRefusal;
   }
 
   private async slackChannelRefusal(owner: DraftOwner, draft: DraftSchedule) {
@@ -513,7 +596,14 @@ export class WorkspaceSchedules {
    * Saves the draft and arms its first timer. A webhook-only schedule has no timer: it is active
    * at once and gets its webhook secret, which only the caller sees.
    */
-  confirmDraft(owner: DraftOwner): Promise<ConfirmResult> {
+  async confirmDraft(owner: DraftOwner): Promise<ConfirmResult> {
+    const result = await this.confirm(owner);
+    if (result.kind !== "saved" || result.schedule.rule.kind !== "watch") return result;
+    // The first check saves what the address holds now, so later changes compare with it.
+    return { ...result, watchProblem: await this.checkWatch(result.schedule.id) };
+  }
+
+  private confirm(owner: DraftOwner): Promise<ConfirmResult> {
     return this.inDraftOrder<ConfirmResult>(owner, async () => {
       const current = this.readDraft(owner);
       if (!current) return { kind: "missing" };
@@ -524,7 +614,9 @@ export class WorkspaceSchedules {
         const draft = this.readDraft(owner);
         if (!draft) return { kind: "missing" };
         const refusal =
-          checkModel?.() ?? (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
+          this.watchRefusal(draft) ??
+          checkModel?.() ??
+          (await this.connectionRefusal(owner, owner.orgId, draft.connectionIds));
         if (refusal) return refusal;
         const now = Date.now();
         const webhook = draft.rule.kind === "webhook" ? await newWebhook() : undefined;
@@ -580,18 +672,23 @@ export class WorkspaceSchedules {
     const now = Date.now();
     let id = shortId();
     while (this.get(id)) id = shortId();
+    const cadence = isCadence(draft.rule) ? JSON.stringify(draft.rule) : null;
+    const rule = cadence === null ? JSON.stringify(draft.rule) : '{"kind":"webhook"}';
     const timer =
-      next === null ? null : await this.services.arm({ scheduleId: id, occurrence: next });
+      next === null
+        ? null
+        : await this.services.arm({ scheduleId: id, occurrence: next }, cadence !== null);
     // The old single column too, so a rolled-back deployment keeps a lone connection.
     const [first = null, second] = draft.connectionIds;
     const legacyId = second === undefined ? first : null;
     this.sql`INSERT INTO schedules (
         id, creator, org_id, channel_id, thread_ts, connection_id, connection_ids, prompt, tz, rule, status,
-        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model
+        next_fire_at, timer_id, created_at, updated_at, webhook_hash, end_at, model, cadence
       ) VALUES (
         ${id}, ${owner.memberId}, ${draft.orgId}, ${owner.channelId}, ${draft.threadTs}, ${legacyId}, ${JSON.stringify(draft.connectionIds)},
-        ${draft.prompt}, ${draft.tz}, ${JSON.stringify(draft.rule)}, 'active', ${next}, ${timer}, ${now}, ${now},
-        ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)}
+        ${draft.prompt}, ${draft.tz}, ${rule}, 'active', ${next}, ${timer}, ${now}, ${now},
+        ${webhookHash ?? null}, ${draft.endAt}, ${draft.model === null ? null : JSON.stringify(draft.model)},
+        ${cadence}
       )`;
     const schedule = this.get(id);
     if (!schedule) throw new UpstreamError("The saved schedule could not be read");
@@ -620,6 +717,7 @@ export class WorkspaceSchedules {
       if (status === "deleted") {
         this.sql`UPDATE schedule_runs SET payload = NULL WHERE schedule_id = ${schedule.id}`;
         this.followers.removeSchedule(schedule);
+        this.watches.remove(schedule.id);
       }
     });
     if (actor && schedule.status !== status)
@@ -642,7 +740,10 @@ export class WorkspaceSchedules {
       timer_id = ${timer}, end_at = ${schedule.endAt}, updated_at = ${Date.now()},
       failure_notified = CASE WHEN ${Number(resumed)} = 1 THEN 0 ELSE failure_notified END
       WHERE id = ${schedule.id}`;
-    if (resumed) this.pendingFailureNotices.delete(schedule.id);
+    if (resumed) {
+      this.pendingFailureNotices.delete(schedule.id);
+      this.watches.recover(schedule.id);
+    }
   }
 
   private async armAfter(schedule: ScheduleRecord, after: number) {
@@ -659,7 +760,10 @@ export class WorkspaceSchedules {
       this.updateTimer(schedule, "done", null, null);
       return "done";
     }
-    const timer = await this.services.arm({ scheduleId: schedule.id, occurrence });
+    const timer = await this.services.arm(
+      { scheduleId: schedule.id, occurrence },
+      isCadence(schedule.rule),
+    );
     this.updateTimer(schedule, "active", occurrence, timer);
     return "active";
   }
@@ -807,6 +911,7 @@ export class WorkspaceSchedules {
           this.sql`UPDATE schedules SET creator = ${target}, webhook_hash = NULL,
             failure_notified = 0,
             updated_at = ${Date.now()} WHERE id = ${id}`;
+          this.watches.recover(id);
         }
         this.dropOffer(id);
       });
@@ -863,7 +968,14 @@ export class WorkspaceSchedules {
           if (schedule.rule.kind === "slack") return "slack only";
           // Computed fire times are whole seconds. Offset manual keys by one millisecond.
           const occurrence = Math.floor(Date.now() / 60_000) * 60_000 + 1;
-          if (!this.insertRun(schedule.id, occurrence, "manual")) return "already queued";
+          let payload: string | undefined;
+          if (schedule.rule.kind === "watch") {
+            const { baseline } = this.watches.read(schedule.id);
+            if (!baseline) return "unchecked";
+            payload = watchSnapshot(schedule.rule.url, baseline);
+          }
+          if (isCadence(schedule.rule) && this.busy(schedule.id, occurrence)) return "busy";
+          if (!this.insertRun(schedule.id, occurrence, "manual", payload)) return "already queued";
           return (await this.enqueue({ scheduleId: schedule.id, occurrence }))
             ? "queued"
             : "pending";
@@ -894,7 +1006,7 @@ export class WorkspaceSchedules {
     return this.serialize(async () => {
       const schedule = this.changeable(change);
       if (typeof schedule === "string") return { kind: schedule };
-      if (schedule.rule.kind !== "weekly")
+      if (!isRepeating(schedule.rule))
         return { kind: "invalid", message: "Only recurring schedules can have an end date." };
       const now = Date.now();
       const armedOccurrence =
@@ -925,6 +1037,7 @@ export class WorkspaceSchedules {
       if (typeof schedule === "string") return { kind: schedule };
       if (schedule.rule.kind === "github") return { kind: "github only" };
       if (schedule.rule.kind === "slack") return { kind: "slack only" };
+      if (schedule.rule.kind === "watch") return { kind: "watch only" };
       if (change.action === "delete") {
         if (!schedule.webhook) return { kind: "none" };
         // Without its webhook, a webhook-only schedule could never run.
@@ -985,7 +1098,8 @@ export class WorkspaceSchedules {
   }
 
   acceptGitHub({ orgId, event, deliveryId }: ScheduleGitHubCall) {
-    return this.serialize(async () => {
+    const notices: CapNotice[] = [];
+    const dispatch = this.serialize(async () => {
       const repo = event.repo.toLowerCase();
       const labels = new Set(
         (event.addedLabel === undefined ? event.labels : [event.addedLabel]).map((label) =>
@@ -1001,12 +1115,18 @@ export class WorkspaceSchedules {
         if (rule.kind !== "github" || (rule.label && !labels.has(rule.label.toLowerCase())))
           continue;
         const result = await this.enqueueEvent(id, "github", payload, deliveryId);
-        if (result.kind === "limited")
+        if (result.kind === "limited") {
           this.services.logger.info("schedule.github.limited", {
             workspaceId: this.workspaceId,
             scheduleId: id,
           });
+          this.claimCapNotice(id, notices);
+        }
       }
+    });
+    // GitHub drops webhook requests after ten seconds, so a slow DM must not delay the response.
+    return dispatch.finally(() => {
+      this.services.background(this.sendCapNotices("github", notices));
     });
   }
 
@@ -1024,7 +1144,8 @@ export class WorkspaceSchedules {
       { orgId?: OrgId; installedAt?: number; botUserId: MemberId; url?: string } | undefined
     >,
   ) {
-    return this.serialize(async () => {
+    const notices: CapNotice[] = [];
+    const dispatch = this.serialize(async () => {
       const { channelId, ts, user, eventId } = event;
       // Slack timestamps have six fractional digits. The stored cutoff is in whole milliseconds.
       const sentAt = Number(ts.replace(".", "").slice(0, -3));
@@ -1064,12 +1185,14 @@ export class WorkspaceSchedules {
             WHERE schedule_id = ${id} AND delivery_id = ${deliveryId}`;
           if (refused.length) continue;
           const result = await this.enqueueEvent(id, "slack", payload, deliveryId);
-          if (result.kind === "limited")
+          if (result.kind === "limited") {
             this.services.logger.info("schedule.slack.limited", {
               workspaceId: this.workspaceId,
               scheduleId: id,
               eventId,
             });
+            this.claimCapNotice(id, notices);
+          }
         } catch (error) {
           failed = true;
           this.services.logger.warn("schedule.slack.dispatch_failed", {
@@ -1082,6 +1205,45 @@ export class WorkspaceSchedules {
       }
       if (failed) return "retry";
     });
+    return dispatch.finally(() => this.sendCapNotices("slack", notices));
+  }
+
+  private claimCapNotice(scheduleId: string, notices: CapNotice[]) {
+    const claimedAt = Date.now();
+    const [claimed] = this.sql`UPDATE schedules SET cap_notified_at = ${claimedAt}
+      WHERE id = ${scheduleId}
+        AND (cap_notified_at IS NULL OR cap_notified_at <= ${claimedAt - webhookWindowMs})
+      RETURNING id`;
+    if (claimed) notices.push({ scheduleId, claimedAt });
+  }
+
+  private async sendCapNotices(trigger: "github" | "slack", notices: CapNotice[]) {
+    await Promise.all(
+      notices.map(async ({ scheduleId, claimedAt }) => {
+        const fields = { workspaceId: this.workspaceId, scheduleId };
+        try {
+          const schedule = this.get(scheduleId);
+          if (schedule) {
+            const text = scheduleCapNotice(scheduleId, trigger, webhookRunsPerWindow);
+            await this.services.sendDm(schedule.creator, text);
+          }
+        } catch (error) {
+          this.services.logger.warn("schedule.cap_notice.failed", {
+            ...fields,
+            code: errorCode(error),
+          });
+          try {
+            this.sql`UPDATE schedules SET cap_notified_at = NULL
+              WHERE id = ${scheduleId} AND cap_notified_at = ${claimedAt}`;
+          } catch (error) {
+            this.services.logger.warn("schedule.cap_notice.release_failed", {
+              ...fields,
+              code: errorCode(error),
+            });
+          }
+        }
+      }),
+    );
   }
 
   // The legacy column also holds namespaced Slack message IDs.
@@ -1101,15 +1263,12 @@ export class WorkspaceSchedules {
   ): Promise<WebhookAcceptance> {
     if (this.hasEventDelivery(scheduleId, deliveryId)) return { kind: "accepted" };
     const now = Date.now();
-    const { runs, oldest } = countRow.parse(
-      this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
-        WHERE schedule_id = ${scheduleId} AND trigger = ${trigger}
-          AND occurrence > ${now - webhookWindowMs}`[0],
-    );
+    const { runs, oldest } = this.runsInWindow(scheduleId, trigger, now);
     if (runs >= webhookRunsPerWindow) {
       if (trigger === "slack" && deliveryId !== undefined)
         this.sql`INSERT INTO schedule_slack_refusals (schedule_id, delivery_id, refused_at)
           VALUES (${scheduleId}, ${deliveryId}, ${now})`;
+      if (trigger !== "webhook") this.recordSkip(scheduleId, trigger, now);
       const retryAfterMs = (oldest ?? now) + webhookWindowMs - now;
       return { kind: "limited", retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1_000)) };
     }
@@ -1123,18 +1282,149 @@ export class WorkspaceSchedules {
     return { kind: "accepted" };
   }
 
-  fire(payload: ScheduleOccurrence, timerId?: string) {
-    return this.serialize(async () => {
+  private recordSkip(scheduleId: string, trigger: "github" | "slack", now: number) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    try {
+      this.sql`INSERT INTO schedule_skips (schedule_id, day, trigger, count, last_at)
+        VALUES (${scheduleId}, ${day}, ${trigger}, 1, ${now})
+        ON CONFLICT (schedule_id, day, trigger) DO UPDATE SET
+          count = count + 1, last_at = MAX(last_at, excluded.last_at)`;
+    } catch (error) {
+      this.services.logger.warn("schedule.skip_count.failed", {
+        workspaceId: this.workspaceId,
+        scheduleId,
+        trigger,
+        code: errorCode(error),
+      });
+    }
+  }
+
+  private runsInWindow(scheduleId: string, trigger: ScheduleTrigger, now: number) {
+    return countRow.parse(
+      this.sql`SELECT COUNT(*) AS runs, MIN(occurrence) AS oldest FROM schedule_runs
+        WHERE schedule_id = ${scheduleId} AND trigger = ${trigger}
+          AND occurrence > ${now - webhookWindowMs}`[0],
+    );
+  }
+
+  /** Another of this schedule's runs is waiting or running. One stuck for 15 minutes is ignored. */
+  private busy(scheduleId: string, occurrence: number) {
+    return (
+      this.sql`SELECT 1 FROM schedule_runs WHERE schedule_id = ${scheduleId}
+        AND occurrence <> ${occurrence} AND state IN ('queued', 'running')
+        AND updated_at > ${Date.now() - staleRunMs}`.length > 0
+    );
+  }
+
+  private due({ scheduleId, occurrence }: ScheduleOccurrence, timerId?: string) {
+    const schedule = this.get(scheduleId);
+    if (
+      schedule?.status !== "active" ||
+      schedule.nextFireAt !== occurrence ||
+      !schedule.timerId ||
+      (timerId !== undefined && schedule.timerId !== timerId)
+    )
+      return;
+    return schedule;
+  }
+
+  /**
+   * Reads a watched address and starts a run only if it changed, so a check without a change costs
+   * nothing and posts nothing. With a timer's occurrence it also arms the next check. Returns why
+   * the read failed.
+   */
+  private async checkWatch(scheduleId: string, occurrence?: number) {
+    const schedule = this.get(scheduleId);
+    if (schedule?.status !== "active" || schedule.rule.kind !== "watch") return;
+    const { url, minutes } = schedule.rule;
+    const paused = this.services.paused();
+    const { baseline, validators } = this.watches.read(scheduleId);
+    let read: (ReturnType<typeof compareWatch> & WatchValidators) | undefined;
+    let problem: string | undefined;
+    if (!paused) {
+      try {
+        const response = await fetchWatched(url, validators);
+        if (response.kind === "content")
+          read = { ...response, ...compareWatch(url, response, baseline) };
+      } catch (error) {
+        // Anything else, such as markup the parser chokes on, counts as a failed check too, so
+        // the next one is still armed.
+        if (!(error instanceof WatchError))
+          this.services.logger.warn("schedule.watch.check_failed", { code: errorCode(error) });
+        problem = error instanceof WatchError ? error.message : "Carl couldn't read what it sent.";
+      }
+    }
+    const notice = await this.serialize(async () => {
+      const current = this.get(scheduleId);
+      // Paused, deleted or re-armed while Carl was reading.
+      if (current?.status !== "active" || current.timerId !== schedule.timerId) return;
+      let failures = 0;
+      let notify = false;
+      if (problem !== undefined) ({ failures, notify } = this.watches.fail(scheduleId));
+      else if (read) await this.applyWatch(scheduleId, read, occurrence);
+      else if (!paused) this.watches.recover(scheduleId);
+      if (occurrence !== undefined) {
+        // `nextFire` returns the first boundary after its time, so take one interval back.
+        const wait = watchDelay(minutes, failures) - minutes * 60_000;
+        await this.armAfter(current, Math.max(Date.now(), occurrence) + wait);
+      }
+      return notify ? { member: current.creator, failures } : undefined;
+    });
+    if (notice) {
+      try {
+        await this.services.sendDm(
+          notice.member,
+          `Schedule ${scheduleId} couldn't read the address it watches ${String(notice.failures)} times in a row. ${problem ?? ""} Carl keeps checking, less often, and won't message you again until it works and then fails again. To stop it, run \`@carl schedule pause ${scheduleId}\`.`,
+        );
+      } catch (error) {
+        this.watches.setNotified(scheduleId, false);
+        this.services.logger.warn("schedule.watch.notice_failed", { code: errorCode(error) });
+      }
+    }
+    return problem;
+  }
+
+  private async applyWatch(
+    scheduleId: string,
+    read: ReturnType<typeof compareWatch> & WatchValidators,
+    occurrence: number | undefined,
+  ) {
+    const { baseline, change } = read;
+    if (change === undefined) {
+      this.watches.save(scheduleId, baseline, read);
+      return;
+    }
+    if (occurrence === undefined) return;
+    // Keeping the old baseline means the next check finds this change again.
+    if (this.busy(scheduleId, occurrence)) return;
+    if (this.runsInWindow(scheduleId, "timer", Date.now()).runs >= webhookRunsPerWindow) {
+      this.services.logger.info("schedule.watch.limited", {
+        workspaceId: this.workspaceId,
+        scheduleId,
+      });
+      return;
+    }
+    this.storage.transactionSync(() => {
+      this.insertRun(scheduleId, occurrence, "timer", change);
+      this.watches.save(scheduleId, baseline, read);
+    });
+    // A failed send leaves the run queued; the hourly cleanup sends it again.
+    await this.enqueue({ scheduleId, occurrence });
+  }
+
+  async fire(payload: ScheduleOccurrence, timerId?: string) {
+    if (this.due(payload, timerId)?.rule.kind === "watch") {
+      await this.checkWatch(payload.scheduleId, payload.occurrence);
+      return;
+    }
+    await this.serialize(async () => {
       const { scheduleId, occurrence } = payload;
-      const schedule = this.get(scheduleId);
-      if (
-        schedule?.status !== "active" ||
-        schedule.nextFireAt !== occurrence ||
-        !schedule.timerId ||
-        (timerId !== undefined && schedule.timerId !== timerId)
-      )
-        return;
-      this.insertRun(scheduleId, occurrence, "timer");
+      const schedule = this.due(payload, timerId);
+      if (!schedule) return;
+      const skip =
+        schedule.rule.kind === "interval" &&
+        (this.services.paused() || this.busy(scheduleId, occurrence));
+      if (!skip) this.insertRun(scheduleId, occurrence, "timer");
       try {
         const queued = this.sql`SELECT 1 FROM schedule_runs WHERE schedule_id = ${scheduleId}
           AND occurrence = ${occurrence} AND state = 'queued' AND attempts = 0`;
@@ -1142,7 +1432,10 @@ export class WorkspaceSchedules {
           throw new UpstreamError("Could not enqueue the scheduled occurrence");
         }
       } finally {
-        await this.armAfter(schedule, occurrence);
+        // A late interval timer resumes from now rather than replaying the ones it missed.
+        const after =
+          schedule.rule.kind === "interval" ? Math.max(Date.now(), occurrence) : occurrence;
+        await this.armAfter(schedule, after);
       }
     });
   }
@@ -1256,6 +1549,8 @@ export class WorkspaceSchedules {
     const { scheduleId, occurrence, outcome, pause } = request;
     const attempt = "attempt" in request ? request.attempt : null;
     const approvalOwner = "memberId" in request ? request.memberId : null;
+    const messageTs = "messageTs" in request ? (request.messageTs ?? null) : null;
+    const waiting = "waiting" in request && request.waiting;
     const state = outcome === "queued" && (attempt ?? 0) >= maxRunAttempts ? "failed" : outcome;
     const reason = request.unavailableConnectionId
       ? `Connection ${request.unavailableConnectionId} is unavailable. ${request.reason ?? ""}`.trimEnd()
@@ -1264,6 +1559,9 @@ export class WorkspaceSchedules {
       const finished = this.storage.transactionSync(() => {
         const [row] = this
           .sql`UPDATE schedule_runs SET state = ${state}, updated_at = ${Date.now()},
+            unread_ts = CASE WHEN ${Number(Boolean(waiting))} = 1 AND ${state} = 'done'
+              AND unread_epoch = (SELECT unread_epoch FROM schedules WHERE id = ${scheduleId}
+                AND status = 'active' AND unread_notice <= 0) THEN ${messageTs} ELSE NULL END,
             payload = CASE WHEN ${state} = 'queued' THEN payload ELSE NULL END,
             failure_reason = ${reason}
           WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
@@ -1273,13 +1571,14 @@ export class WorkspaceSchedules {
         if (!row || state === "queued") return;
         const { trigger, anchorTs, owner } = finishedRow.parse(row);
         const runOwner = owner ?? approvalOwner;
-        const result =
-          "waiting" in request && request.waiting && state === "done" ? "waiting" : state;
+        const result = waiting && state === "done" ? "waiting" : state;
         if (approvalOwner) {
           this.sql`UPDATE schedule_history SET outcome = 'failed'
             WHERE schedule_id = ${scheduleId} AND occurrence = ${occurrence}
               AND trigger = ${trigger} AND outcome = 'waiting'`;
         } else this.recordHistory({ ...request, outcome: result }, trigger);
+        if (result === "done" && trigger === "timer" && pause === undefined)
+          this.unread.record(scheduleId, occurrence, messageTs);
         const schedule = this.get(scheduleId);
         // After a handover, an old run's outcome belongs to its owner, not to the schedule.
         const current =
@@ -1367,11 +1666,16 @@ export class WorkspaceSchedules {
     const { tz, endAt, channelId, creator, connectionIds } = schedule;
     const privateDetails = channelId.startsWith("D") && creator !== scope.memberId;
     const runs = this.recentRuns(scheduleId);
+    const [skips] = this.sql`SELECT trigger, SUM(count) AS count, MAX(last_at) AS lastAt
+      FROM schedule_skips WHERE schedule_id = ${scheduleId} AND trigger = ${schedule.rule.kind}
+        AND last_at > ${Date.now() - keepRunsMs}
+      GROUP BY trigger`;
     return {
       tz,
       endAt,
       connectionIds: privateDetails ? [] : connectionIds,
       runs: privateDetails ? runs.map((run) => ({ ...run, reason: undefined })) : runs,
+      skips: skips ? skipRow.parse(skips) : null,
     };
   }
 
@@ -1398,6 +1702,7 @@ export class WorkspaceSchedules {
       this.sql`DELETE FROM schedule_drafts WHERE expires_at <= ${now}`;
       this.sql`DELETE FROM schedule_runs WHERE updated_at <= ${now - keepRunsMs}`;
       this.sql`DELETE FROM schedule_history WHERE finished_at <= ${now - keepRunsMs}`;
+      this.sql`DELETE FROM schedule_skips WHERE last_at <= ${now - keepRunsMs}`;
       this.sql`DELETE FROM schedule_slack_refusals WHERE refused_at <= ${now - keepRunsMs}`;
       // A one-off moves to done as soon as its timer fires, even if the queue send fails.
       const runs = this.sql`SELECT r.schedule_id AS scheduleId, r.occurrence FROM schedule_runs r
@@ -1406,6 +1711,10 @@ export class WorkspaceSchedules {
           AND r.updated_at BETWEEN ${now - recoverWithinMs} AND ${now - recoverAfterMs}
           AND s.status IN ('active', 'done')`;
       for (const run of runs) await this.enqueue(scheduleOccurrence.parse(run));
+      // A rolled-back deployment drops these timers; arm them again after rolling forward.
+      const stalled = this.sql`SELECT * FROM schedules WHERE status = 'active'
+        AND cadence IS NOT NULL AND (next_fire_at IS NULL OR next_fire_at < ${now - staleRunMs})`;
+      for (const schedule of stalled.map(decode)) await this.armAfter(schedule, now);
     });
   }
 }

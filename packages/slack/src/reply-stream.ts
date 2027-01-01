@@ -20,6 +20,7 @@ export async function openReplyStream(
   recipient: MemberId,
   logger: Logger,
   clock: () => number,
+  onPost?: (ts: string) => void,
 ): Promise<ReplyStream> {
   const { channelId: channel, threadTs, workspaceId } = ref;
   let stream: Stream | undefined;
@@ -49,6 +50,8 @@ export async function openReplyStream(
     const { ts } = await postMessage(client, ref, "Working on your reply…");
     posted = { ts, text: "" };
   }
+  const first = stream ?? posted;
+  if (first) onPost?.(first.ts);
 
   async function stop(ts: string, text: string) {
     const request: StopStreamRequest = {
@@ -105,6 +108,7 @@ export async function openReplyStream(
         posted.text = part;
       } else if (part) {
         const { ts } = await postMessage(client, ref, part);
+        onPost?.(ts);
         posted = { ts, text: part };
       }
       pending = rest;

@@ -25,6 +25,7 @@ import type {
   McpSearchResult,
   McpToolRequest,
   McpToolResult,
+  TaskBrowser,
 } from "../index.js";
 import { suspendedTask } from "./approval.js";
 import type { ApprovalRequester } from "./approval.js";
@@ -274,6 +275,101 @@ it("posts a private answer with bare source URLs", async () => {
     "markdown",
   );
   expect(deps.chat.openReplyStream).not.toHaveBeenCalled();
+});
+
+const deliveryNotice =
+  "I finished working on this. I couldn't confirm that the answer was delivered. If you asked me to change something, check what went through before you ask again.";
+const unfinishedNotice =
+  "I couldn't finish this request. If you asked me to change something, check what went through before you ask again.";
+
+it.each(["private delivery", "opening the stream", "finishing the stream"])(
+  "posts one neutral notice when %s fails",
+  async (stage) => {
+    const secret = "Private Linear answer from list_issues";
+    const { deps, reply } = fixture(() => textReply(secret));
+    const error = new UpstreamError("Slack delivery failed");
+    const privateReply = stage === "private delivery";
+    const delivery = privateReply
+      ? deps.chat.postPrivateMessage
+      : stage === "opening the stream"
+        ? deps.chat.openReplyStream
+        : reply.finish;
+    delivery.mockRejectedValue(error);
+    const onReplyPosted = vi.fn();
+
+    await expect(runMcpTask({ ...task, privateReply }, { ...deps, onReplyPosted })).rejects.toBe(
+      error,
+    );
+    expect(delivery).toHaveBeenCalledOnce();
+    expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(task.ref, deliveryNotice);
+    expect(onReplyPosted).toHaveBeenCalledOnce();
+    expect(deps.chat.postMessage).toHaveBeenCalledBefore(onReplyPosted);
+  },
+);
+
+it("preserves the delivery error when both the notice and status cleanup fail", async () => {
+  const { deps, reply, log } = fixture(() => textReply("Private answer"));
+  const error = new UpstreamError("Answer error");
+  reply.finish.mockRejectedValue(error);
+  deps.chat.postMessage.mockRejectedValue(new UpstreamError("Private notice error"));
+  deps.chat.setStatus.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("Status error"));
+  const onReplyPosted = vi.fn();
+
+  await expect(runMcpTask(task, { ...deps, onReplyPosted })).rejects.toBe(error);
+  expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(task.ref, deliveryNotice);
+  expect(onReplyPosted).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledWith(
+    '{"level":"warn","event":"task.reply_notice.failed","fields":{"workspaceId":"team","taskId":"mcp-task","code":"upstream"}}',
+  );
+  expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Private notice error"));
+});
+
+it.each([new InsufficientFundsError(), new UpstreamError("Tool failure")])(
+  "uses an unfinished notice when the task ends with %s",
+  async (failure) => {
+    const { deps, reply } = fixture(() => textReply("unused"));
+    deps.billing.reserve.mockRejectedValue(failure);
+    const error = new UpstreamError("Slack delivery failed");
+    reply.finish.mockRejectedValue(error);
+    await expect(runMcpTask(task, deps)).rejects.toBe(error);
+    expect(deps.chat.postMessage).toHaveBeenCalledExactlyOnceWith(task.ref, unfinishedNotice);
+  },
+);
+
+it.each([
+  { prompt: task.text },
+  { schedule: { notes: "", testRun: false, saveNotes: vi.fn() } },
+  { prompt: task.text, schedule: { notes: "", testRun: true, saveNotes: vi.fn() } },
+])("leaves schedule delivery errors to the caller (%o)", async (scheduled) => {
+  const { deps, reply } = fixture(() => textReply("Scheduled answer"));
+  const error = new UpstreamError("Slack delivery failed");
+  reply.finish.mockRejectedValue(error);
+  await expect(runMcpTask({ ...task, ...scheduled }, deps)).rejects.toBe(error);
+  expect(deps.chat.postMessage).not.toHaveBeenCalled();
+});
+
+it("skips the notice when Slack fails to post a stopped reply", async () => {
+  const controller = new AbortController();
+  const { deps, reply } = fixture(() => textReply("unused"));
+  const error = new UpstreamError("Slack delivery failed");
+  reply.finish.mockRejectedValue(error);
+  controller.abort();
+  const onReplyNoticeAttempted = vi.fn();
+  await expect(
+    runMcpTask({ ...task, signal: controller.signal }, { ...deps, onReplyNoticeAttempted }),
+  ).rejects.toBe(error);
+  // An approval still sends its own fallback, since no notice was attempted.
+  expect(onReplyNoticeAttempted).not.toHaveBeenCalled();
+  expect(reply.finish).toHaveBeenCalledExactlyOnceWith("Stopped.");
+  expect(deps.chat.postMessage).not.toHaveBeenCalled();
+});
+
+it("keeps the delivered answer when clearing status fails", async () => {
+  const { deps, reply } = fixture(() => textReply("Answer"));
+  deps.chat.setStatus.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("Status error"));
+  await expect(runMcpTask(task, deps)).resolves.toMatchObject({ outcome: { outcome: "done" } });
+  expect(reply.finish).toHaveBeenCalledExactlyOnceWith("Answer");
+  expect(deps.chat.postMessage).not.toHaveBeenCalled();
 });
 
 it("searches and calls tools from two connections in one task", async () => {
@@ -809,6 +905,82 @@ const approvalRequired = {
   code: "approval_required",
   message: "Carl needs a member's approval to run this tool.",
 } as const;
+
+it("resumes Slack file reads with the browser's extended deadline after approval", async () => {
+  const { deps, model } = fixture(
+    scripted([
+      () => toolCall("read_file", '{"id":"F1"}'),
+      () => toolCall("open_browser", '{"url":"https://example.com/"}'),
+      () => toolCall("use_browser", '{"action":"click","ref":1}'),
+      () => {
+        deps.clock.mockReturnValue(181_000);
+        return toolCall("read_file", '{"id":"F2"}');
+      },
+      () => callTool(`${linear}/create_issue`),
+    ]),
+  );
+  const trigger = {
+    ...task.ref,
+    userId: member,
+    messageTs: task.ref.threadTs,
+    eventId: "event-1",
+    text: task.text,
+  };
+  deps.chat.fetchThread.mockResolvedValue([
+    { role: "user", text: task.text, files: [{ id: "F1" }, { id: "F2" }] },
+  ]);
+  deps.callTool.mockResolvedValueOnce(approvalRequired);
+  const downloadFile = vi.fn<NonNullable<ChatPlatform["downloadFile"]>>();
+  const encoder = new TextEncoder();
+  downloadFile
+    .mockResolvedValueOnce({ mimetype: "text/plain", bytes: encoder.encode("Slack file data") })
+    .mockResolvedValueOnce({ mimetype: "application/pdf", bytes: encoder.encode("%PDF-test") });
+  let open = false;
+  const browse = vi.fn<TaskBrowser["run"]>(({ action }) => {
+    open = true;
+    return Promise.resolve(
+      action.action === "open"
+        ? { kind: "page", text: "Example page" }
+        : { kind: "ask", ask: { tool: "click_on_page", site: "example.com", args: { ref: 1 } } },
+    );
+  });
+  const parse = vi.fn<AnalysisSandbox["run"]>().mockResolvedValue({
+    exitCode: 0,
+    stdout: "PDF excerpt",
+    stderr: "",
+    truncated: false,
+    files: [],
+    skipped: [],
+  });
+  const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
+  const taskDeps = {
+    ...deps,
+    chat: { ...deps.chat, downloadFile },
+    browser: { isOpen: () => open, run: browse },
+    analysis: { sandbox: { run: parse, dispose: () => Promise.resolve() }, quote: deps.quote },
+    approvals: { request },
+  };
+
+  expect((await runMcpTask({ ...task, trigger }, taskDeps)).outcome).toEqual({
+    outcome: "waiting",
+  });
+  const state = suspendedTask.parse(request.mock.calls[0]?.[0].state);
+  expect(state).toMatchObject({ browser: true, fileReads: 1, readUntrusted: true });
+  expect(JSON.stringify(state.messages)).not.toContain("Slack file data");
+  expect(browse.mock.calls[0]?.[0].readUntrusted).toBe(true);
+  expect(downloadFile.mock.calls[0]?.[2]).toBe(browse.mock.calls[0]?.[1]);
+
+  const resumed = await runMcpTask(
+    { ...task, trigger, resume: { state, result: "Clicked." } },
+    taskDeps,
+  );
+  expect(resumed.outcome).toEqual({ outcome: "waiting" });
+  expect(parse.mock.calls[0]?.[0].inputs[0]).toEqual({ name: "document", base64: "JVBERi10ZXN0" });
+  expect(prompt(model, 4)).toContain("PDF excerpt");
+  const next = suspendedTask.parse(request.mock.calls[1]?.[0].state);
+  expect(next).toMatchObject({ browser: true, fileReads: 2, readUntrusted: true });
+  expect(JSON.stringify(next.messages)).not.toContain("PDF excerpt");
+});
 
 it("holds an Ask tool for approval, keeps stored results, and resumes with the decision", async () => {
   const { deps, model, reply, order } = fixture(

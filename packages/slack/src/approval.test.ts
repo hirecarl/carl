@@ -2,6 +2,7 @@ import { ValidationError, memberId } from "@carl/core";
 import type { PendingCall } from "@carl/core";
 import { describe, expect, it } from "vitest";
 import { approvalMessage, decidedMessage } from "./approval-blocks.js";
+import { browserOpenedMessage, liveBrowserModal } from "./browser-blocks.js";
 
 const requester = memberId.parse("U_REQUESTER");
 const value = JSON.stringify({ thread: "T1:C1:1.1", id: "a".repeat(32) });
@@ -436,5 +437,51 @@ describe("spreadsheet previews", () => {
     const json = sheet("update_values", { ...target, values: [["a"]], valueInputOption: "RAW" });
     expect(json).toContain("Exact details (update_values)");
     expect(json).not.toContain("New values");
+  });
+});
+
+describe("browser messages", () => {
+  const browserCall = {
+    kind: "browser",
+    toolCallId: "call-1",
+    tool: "fill_in_page",
+    site: "shop.example.com",
+    args: { type_in: "Email: a@example.com", press: "Send", sends_the_form_to: "https://x.test/" },
+  } as const;
+
+  it("shows the site, the action and what is sent, with ten minutes to decide", () => {
+    const { text, blocks } = approvalMessage({ call: browserCall, requester, value });
+    expect(text).toContain("*Fill in page* in *shop.example.com*");
+    const json = JSON.stringify(blocks);
+    for (const part of ["a@example.com", "Send", "https://x.test/", "expires in 10 minutes"])
+      expect(json).toContain(part);
+    expect(json).not.toContain("Always allow");
+  });
+
+  it("asks the requester to take over, and says how it ended", () => {
+    const call = {
+      ...browserCall,
+      tool: "take_over_browser",
+      args: { reason: "Sign in <!channel>" },
+    } as const;
+    const card = { call, requester, value };
+    const json = JSON.stringify(approvalMessage(card).blocks);
+    for (const part of [
+      "browser:control",
+      "approval:approve",
+      "approval:reject",
+      "&lt;!channel&gt;",
+    ])
+      expect(json).toContain(part);
+    expect(decidedMessage(card, { kind: "approved", by: requester }).text).toContain("handed back");
+    expect(decidedMessage(card, { kind: "rejected", by: requester }).text).toContain("closed by");
+    expect(decidedMessage(card, { kind: "expired" }).text).toContain("nobody handed it back");
+  });
+
+  it("keeps the live link out of the thread and in the member's own modal", () => {
+    expect(JSON.stringify(browserOpenedMessage(value))).not.toContain("http");
+    const url = "https://live.browser.run/ui/view?jwt=x";
+    expect(JSON.stringify(liveBrowserModal(url, true))).toContain("You have control");
+    expect(JSON.stringify(liveBrowserModal(url, false))).toContain(url);
   });
 });
