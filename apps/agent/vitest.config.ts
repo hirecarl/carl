@@ -33,6 +33,7 @@ function loopProject(mode: "hosted" | "selfhost") {
           bindings: {
             ...bindings,
             CARL_MODE: mode,
+            CARL_PAGES_URL: "https://carl-pages.test",
             GITHUB_WEBHOOK_SECRET: "fixture-github-webhook-secret",
             ...(mode === "hosted"
               ? {
@@ -66,6 +67,7 @@ function loopProject(mode: "hosted" | "selfhost") {
         "test/connections-api.test.ts",
         "test/public-api.test.ts",
         "test/wipe.test.ts",
+        "test/pages.test.ts",
       ],
     },
   });
@@ -77,10 +79,17 @@ const localBrowser = defineProject({
     cloudflareTest({
       wrangler,
       remoteBindings: false,
-      miniflare: { bindings, browserRendering: { binding: "BROWSER" } },
+      miniflare: {
+        bindings: {
+          ...bindings,
+          SLACK_BOT_TOKEN: "fixture-slack-bot",
+          CARL_PAGES_URL: "https://carl-pages.test",
+        },
+        browserRendering: { binding: "BROWSER" },
+      },
     }),
   ],
-  test: { name: "browser", include: ["test/local-browser.test.ts"] },
+  test: { name: "browser", include: ["test/local-browser.test.ts", "test/pages-browser.test.ts"] },
 });
 
 export default defineConfig({
@@ -126,6 +135,8 @@ export default defineConfig({
             "test/connections-api.test.ts",
             "test/public-api.test.ts",
             "test/wipe.test.ts",
+            "test/pages.test.ts",
+            "test/pages-browser.test.ts",
             "test/media-loop.test.ts",
             "test/wrangler-config.test.ts",
             "test/local-browser.test.ts",

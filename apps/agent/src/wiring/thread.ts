@@ -204,5 +204,6 @@ export async function wireThread(
     githubSchedules: config.GITHUB_WEBHOOK_SECRET ? github : undefined,
     maxOutputTokens: config.MAX_OUTPUT_TOKENS,
     agentUrl: config.agentUrl,
+    pagesUrl: config.pagesUrl,
   };
 }

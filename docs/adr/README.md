@@ -60,6 +60,7 @@ Facts quoted in these ADRs were verified against official docs on 2026-12-02.
 | [0054](0054-cloud-browser.md) | A cloud browser that members can watch and take over | Proposed |
 | [0055](0055-public-api.md) | A public API, an MCP server and an OpenAI-compatible endpoint | Proposed |
 | [0056](0056-helpers-and-jobs.md) | Helpers inside one task, and jobs that run for days | Proposed |
+| [0057](0057-hosted-pages.md) | Pages at a stable link | Proposed |
 | [0058](0058-access-levels-and-who-may-use-carl.md) | Read-only sharing of connections, and who may use Carl | Proposed |
 | [0059](0059-change-schedules-in-place.md) | Change schedules in place from Slack | Proposed |
 | [0060](0060-delete-workspace-data.md) | Let admins delete a workspace's data | Proposed |

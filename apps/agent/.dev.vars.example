@@ -50,6 +50,10 @@ GITHUB_APP_SLUG=
 # Optional. Use the same secret in the GitHub App webhook settings.
 GITHUB_WEBHOOK_SECRET=
 
+# Optional address for pages Carl publishes, used for nothing else. Its host can't be the host of
+# CARL_AGENT_URL or CARL_WEB_URL, nor above or below one. Empty, Carl publishes no pages.
+CARL_PAGES_URL=
+
 # Optional MCP connections and schedule webhooks (both modes).
 # Public HTTPS origin of the agent Worker. Needed for MCP connections and schedule webhooks.
 CARL_AGENT_URL=

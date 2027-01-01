@@ -20,6 +20,7 @@ import { ToolGate, requestApproval } from "./approval.js";
 import { analysisLimits, taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
+import { taskPages } from "./page-tools.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import {
   connectionTools,
@@ -278,6 +279,7 @@ export async function runMcpTask(
     gate,
     isPrivate: () => privateReply,
   });
+  const pages = taskPages(deps, { task, attachments, gate, isPrivate: () => privateReply });
 
   const connections = connectionList(catalog);
   const helpers =
@@ -319,6 +321,7 @@ export async function runMcpTask(
     skills,
     analysis,
     media,
+    pages,
   });
   const tools = {
     ...connectionTools({ search, call, ...(results ? { read } : {}) }),
@@ -367,6 +370,7 @@ export async function runMcpTask(
             summaryInstruction,
             ...analysis.instructions,
             ...media.instructions,
+            ...pages.instructions,
             ...browser.instructions,
             ...(task.commands ? [commandInstruction] : []),
             ...(skills.instructions ? [skills.instructions] : []),

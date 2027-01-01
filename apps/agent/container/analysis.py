@@ -23,7 +23,7 @@ OFFICE_PARTS = {
     ".xlsx": "xl/workbook.xml",
     ".pptx": "ppt/presentation.xml",
 }
-OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".csv", ".txt", ".json", ".md"}
+OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".csv", ".txt", ".json", ".md", ".html"}
 OUTPUT_TYPES.update(OFFICE_PARTS)
 MAX_FILES = 5
 MAX_FILE_BYTES = 4 * 1024 * 1024

@@ -557,6 +557,67 @@ hostedIt(
   },
 );
 
+hostedIt("makes a page public only when the member approves it in Slack", async () => {
+  const w = await workspace("pages");
+  await start(await w.token(ben));
+  steps = [
+    calls("publish_page", { title: "Late invoices", html: "<h1>Two are late</h1>" }),
+    says("Published."),
+  ];
+  await w.deliver();
+  const stored = () =>
+    runInDurableObject(w.stub, (_agent, state) =>
+      z
+        .object({ id: z.string(), slug: z.string(), public_version: z.int().nullable() })
+        .parse(state.storage.sql.exec("SELECT id, slug, public_version FROM pages").one()),
+    );
+  const { id, slug } = await stored();
+  const visit = () =>
+    worker.fetch(
+      new Request(`https://carl-pages.test/p/${w.team}/${slug}`),
+      env,
+      createExecutionContext(),
+    );
+
+  const ask = async (decision: "approve" | "reject") => {
+    await start(await w.token(ben));
+    steps = [calls("change_page", { action: "share_public", id }), says("Done.")];
+    await w.deliver();
+    const approval = click(w.team, ben, decision);
+    const thread = await getAgentByName(env.THREAD_AGENT, approval.thread ?? "");
+    const card = await runInDurableObject(thread, (_agent, state) =>
+      z
+        .object({ card_channel: z.string(), card_ts: z.string() })
+        .parse(state.storage.sql.exec("SELECT card_channel, card_ts FROM approvals").one()),
+    );
+    const shown = slackCalls.map(({ body }) => z.string().safeParse(body.get("blocks")).data ?? "");
+    expect(shown.findLast((text) => text.includes("approval:"))).toContain(
+      "This makes the page public. Anyone with the link can open it",
+    );
+    expect((await visit()).status).toBe(302);
+    return (member: MemberId) =>
+      w.deliver({
+        ...approval,
+        memberId: member,
+        cardChannel: card.card_channel,
+        cardTs: card.card_ts,
+      });
+  };
+  await (
+    await ask("reject")
+  )(ben);
+  expect((await visit()).status).toBe(302);
+
+  const approve = await ask("approve");
+  // Not even an admin can approve sharing another member's page.
+  await approve(ada);
+  expect((await visit()).status).toBe(302);
+  await approve(ben);
+  const response = await visit();
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("Two are late");
+});
+
 hostedIt("stops queued tasks and tasks that wait for approval", async () => {
   const w = await workspace("stop");
   const token = await w.token(ben);

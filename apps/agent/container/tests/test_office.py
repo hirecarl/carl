@@ -364,6 +364,21 @@ class RunnerTest(unittest.TestCase):
             ["broken.docx: not a valid .docx file", "huge.pptx: files can be up to 4 MiB"],
         )
 
+    def test_returns_a_web_page_with_its_chart(self):
+        result = self.run_code(
+            "from matplotlib import pyplot\n"
+            "pyplot.plot([1, 2, 3]); pyplot.savefig('out/chart.png')\n"
+            "open('out/report.html', 'w').write('<h1>Report</h1><img src=\"chart.png\">')\n"
+            "open('out/app.js', 'w').write('alert(1)')\n"
+        )
+        self.assertEqual(result["exitCode"], 0, result["stderr"])
+        self.assertEqual([file["name"] for file in result["files"]], ["chart.png", "report.html"])
+        self.assertEqual(
+            base64.b64decode(result["files"][1]["base64"]),
+            b'<h1>Report</h1><img src="chart.png">',
+        )
+        self.assertEqual(result["skipped"], ["app.js: .js files are not attached"])
+
 
 if __name__ == "__main__":
     unittest.main()

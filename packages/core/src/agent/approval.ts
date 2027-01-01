@@ -46,6 +46,13 @@ export const pendingCall = z.discriminatedUnion("kind", [
     site: z.string().min(1).max(253),
     args: toolArguments,
   }),
+  // Opening a page to more people, or deleting it (ADR 0057).
+  z.object({
+    kind: z.literal("page"),
+    toolCallId,
+    tool: z.literal("change_page"),
+    args: toolArguments,
+  }),
 ]);
 export type PendingCall = z.output<typeof pendingCall>;
 
@@ -271,6 +278,12 @@ function plain(value: JSONValue | undefined) {
   if (typeof value === "number") return String(value);
 }
 
+const pageCalls: Partial<Record<string, string>> = {
+  share_public: "share_page_publicly",
+  share_workspace: "share_page_with_workspace",
+  delete: "delete_page",
+};
+
 /** What the approval message names: the tool, its connection, or a plain description. */
 export function describePendingCall(call: PendingCall): {
   readonly tool: string;
@@ -284,6 +297,8 @@ export function describePendingCall(call: PendingCall): {
     return { tool, connection, ...(shown && { description: `Sends ${shown}` }) };
   }
   if (call.kind === "browser") return { tool: call.tool, connection: call.site };
+  // The arguments start with what it means, so the card needs no description of its own.
+  if (call.kind === "page") return { tool: pageCalls[plain(call.args.action) ?? ""] ?? call.tool };
   const action = plain(call.args.action);
   const subject = subjects[call.tool];
   if (!action || !subject) return { tool: call.tool };

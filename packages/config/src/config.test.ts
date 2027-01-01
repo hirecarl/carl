@@ -401,3 +401,39 @@ it("prices the plan at $39 and reads its optional Stripe price id", () => {
     new ConfigError(["STRIPE_PLAN_PRICE_ID"]),
   );
 });
+
+it("turns pages on only at an origin that shares no cookies with Carl's own", () => {
+  const selfhost = {
+    ...slack,
+    ANTHROPIC_API_KEY: "dummy-api",
+    CARL_AGENT_URL: "https://carl.example.test",
+  };
+  const site = {
+    ...hosted,
+    ANTHROPIC_API_KEY: "dummy-api",
+    CARL_AGENT_URL: "https://example.test",
+    CARL_WEB_URL: "https://example.test",
+  };
+  expect(parseAgentEnv(selfhost).pagesUrl).toBeUndefined();
+  for (const url of ["https://carl-pages.test/", "https://pages.example.test"])
+    expect(parseAgentEnv({ ...selfhost, CARL_PAGES_URL: url }).pagesUrl).toBe(new URL(url).origin);
+  for (const url of [
+    "https://carl.example.test",
+    "https://carl.example.test:8443",
+    "https://pages.carl.example.test",
+    "https://example.test",
+    "http://carl-pages.test",
+    "https://carl-pages.test/path",
+  ])
+    expect(() => parseAgentEnv({ ...selfhost, CARL_PAGES_URL: url })).toThrow("CARL_PAGES_URL");
+
+  expect(parseAgentEnv({ ...site, CARL_PAGES_URL: "https://carl-pages.test" }).pagesUrl).toBe(
+    "https://carl-pages.test",
+  );
+  expect(() => parseAgentEnv({ ...site, CARL_PAGES_URL: "https://pages.example.test" })).toThrow(
+    "CARL_PAGES_URL",
+  );
+  expect(() =>
+    parseAgentEnv({ ...site, CARL_WEB_URL: "", CARL_PAGES_URL: "https://carl-pages.test" }),
+  ).toThrow("CARL_WEB_URL");
+});

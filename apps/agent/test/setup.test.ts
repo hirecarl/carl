@@ -180,7 +180,9 @@ it("lists only the names of missing or invalid configuration settings", async ()
 
 it("keeps the generic unavailable page for other errors", async () => {
   const bindings = new Proxy(env, {
-    get() {
+    get(_target, key) {
+      // Read before any route, to keep the address for pages apart.
+      if (key === "CARL_PAGES_URL") return "";
       throw new Error("private setup failure");
     },
   });

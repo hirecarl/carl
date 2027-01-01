@@ -15,6 +15,7 @@ import { taskAnalysis } from "./analysis-tools.js";
 import { taskBrowser } from "./browser-tools.js";
 import { taskMedia } from "./media-tools.js";
 import { jobMessages } from "./job-tools.js";
+import { taskPages } from "./page-tools.js";
 import { Attachments, csvInstruction, deliverFiles } from "./file-tools.js";
 import { scheduleWebhookBodyLimit, startedOutside } from "./schedule-tools.js";
 import { scheduleNotesLimit } from "../schedule/parse.js";
@@ -251,6 +252,7 @@ async function runChatTask(
     signal,
     gate,
   });
+  const pages = taskPages(deps, { task, attachments, gate });
 
   try {
     await chat.setStatus(ref, "thinking");
@@ -268,6 +270,7 @@ async function runChatTask(
       skills,
       analysis,
       media,
+      pages,
     });
     stop?.throwIfAborted();
     const startedAt = clock();
@@ -281,6 +284,7 @@ async function runChatTask(
           csvInstruction,
           ...analysis.instructions,
           ...media.instructions,
+          ...pages.instructions,
           ...browser.instructions,
           ...(commands ? [commandInstruction] : []),
           ...(skills.instructions ? [skills.instructions] : []),

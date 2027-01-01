@@ -52,6 +52,24 @@ export type ApiChange =
   | { readonly kind: "revoke"; readonly id: string }
   | { readonly kind: "access"; readonly enabled: boolean };
 
+/** A published page as its owner or an admin sees it (ADR 0057). */
+interface PublishedPage {
+  readonly id: string;
+  readonly own: boolean;
+  readonly owner: MemberId;
+  /** Null for another member's page that only they can open. */
+  readonly title: string | null;
+  readonly link: string;
+  readonly latest: number;
+  readonly members: boolean;
+  readonly public: boolean;
+  readonly updatedAt: number;
+  readonly expiresAt: number;
+}
+export type PageChange =
+  | { readonly kind: "stop_public" | "make_private" | "delete"; readonly id: string }
+  | { readonly kind: "public"; readonly enabled: boolean };
+
 type Status = "pending" | "active" | "needs_auth" | "disabled" | "failed";
 export interface Caller {
   readonly workspaceId: WorkspaceId;
@@ -274,6 +292,24 @@ export interface ConnectionsBinding {
   changeApiTokens(
     request: Caller & { readonly change: ApiChange },
   ): Promise<Notice & { readonly token?: string }>;
+  /** The caller's own pages, or the workspace's when they are an admin. */
+  pages(caller: Caller): Promise<
+    | { readonly role: "ineligible" }
+    | {
+        readonly role: "admin" | "member";
+        readonly overview?: {
+          readonly publicLinks: boolean;
+          readonly pages: readonly PublishedPage[];
+        };
+      }
+  >;
+  changePages(request: Caller & { readonly change: PageChange }): Promise<Notice>;
+  /** A short-lived link to a page for a signed-in member who may open it. */
+  openPage(request: {
+    readonly workspaceId: WorkspaceId;
+    readonly memberId: MemberId;
+    readonly page: string;
+  }): Promise<string | undefined>;
   schedules(
     caller: Caller,
   ): Promise<

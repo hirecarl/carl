@@ -88,6 +88,30 @@ To turn it off, remove the line and deploy again. For local development, add the
 
 **Limits.** A browser stays open for up to 20 minutes, and a workspace can have two open. Its time counts toward the spend limits below and shows as server time on receipts. Sign-ins are gone when the browser closes. Carl doesn't upload or download files in it, and scheduled tasks can't use it. [ADR 0054](../../docs/adr/0054-cloud-browser.md) lists what Carl can't block.
 
+### Publish web pages
+
+Ask Carl for a page, for example `@Carl publish this summary as a page with a chart`, and ask again to change it. The link stays the same. Pages hold text, styles and images, with no scripts or forms. Pages are off until you give them their own address:
+
+1. Choose a host you use for nothing else, best on a domain that serves neither Carl's Worker nor your dashboard. Its domain must be an active zone in your Cloudflare account.
+2. In the Cloudflare dashboard, open the agent Worker, then **Settings > Domains & Routes > Add > Custom Domain**, and add that host.
+3. Set `CARL_PAGES_URL` to its origin, for example `https://carl-pages.example`, and deploy. Carl refuses a host that is the same as, above or below the host of `CARL_AGENT_URL` or `CARL_WEB_URL`. Hosted mode also needs `CARL_WEB_URL`, where members sign in.
+4. Ask Carl for a page and open its link in a private window. It must not show the page.
+
+**Who can open a page.** Full members of your workspace can. On hosted Carl they sign in with Slack. On self-hosted Carl they send `page open <id>` and get a link that works for 15 minutes. Anyone who has that link can use it until then. A page made from a direct message, a private channel or a private connection opens only for its owner until they approve sharing it.
+
+**Public links.** Ask Carl to make a page public. He asks the person who requested it to approve that version, and visitors keep seeing that version until a newer one is approved. Admins can turn public links off, which closes every public page.
+
+| Command                    | What it does                                                                |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `pages`                    | Lists your pages. Admins see every page, without the titles of private ones |
+| `page open <id>`           | Sends you a link that works for 15 minutes                                  |
+| `page unshare <id>`        | Ends public access                                                          |
+| `page private <id>`        | Leaves only the owner                                                       |
+| `page delete <id>`         | Deletes the page and all its versions                                       |
+| `pages public on` or `off` | Admins: allows or stops public links                                        |
+
+**Limits.** A page can have 256 KiB of HTML and 1.5 MiB with its images. A member can have 20 pages and a workspace 100. Carl keeps the last 5 versions and deletes a page 90 days after its last update. To limit visits to public pages, add a Cloudflare rate limiting rule on the host. [ADR 0057](../../docs/adr/0057-hosted-pages.md) explains the security design and what it can't prevent.
+
 ## 5. Set spend limits or switch to OpenRouter
 
 Set `MONTHLY_CAP_USD` for the workspace and `DEFAULT_MEMBER_LIMIT_USD` for each member. Carl applies both limits to model and sandbox usage.
