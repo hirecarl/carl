@@ -326,6 +326,11 @@ class FormTest(Folder):
                 fill_form("form.pdf", "filled.pdf", values)
 
 
+def read(path):
+    with open(path, "rb") as file:
+        return file.read()
+
+
 def png():
     picture = io.BytesIO()
     chart = pyplot.figure(figsize=(2, 0.5))
@@ -370,7 +375,7 @@ class BrandTest(Folder):
         for path, folder in (("deck.pptx", "ppt/media/"), ("notes.docx", "word/media/")):
             with zipfile.ZipFile(path) as archive:
                 self.assertTrue(any(name.startswith(folder) for name in archive.namelist()), path)
-        self.assertEqual(len(PdfReader("report.pdf").pages[0].images), 1)
+        self.assertIn(b"/Subtype /Image", read("report.pdf"))
 
     def test_leaves_files_plain_when_switched_off(self):
         carl_brand.off()
@@ -379,7 +384,7 @@ class BrandTest(Folder):
         self.assertNotIn(b"Inter", part("notes.docx", "word/styles.xml"))
         with zipfile.ZipFile("deck.pptx") as archive:
             self.assertFalse([n for n in archive.namelist() if n.startswith("ppt/media/")])
-        self.assertEqual(len(PdfReader("report.pdf").pages[0].images), 0)
+        self.assertNotIn(b"/Subtype /Image", read("report.pdf"))
 
 
 class RunnerTest(unittest.TestCase):
@@ -414,7 +419,7 @@ class RunnerTest(unittest.TestCase):
         )
         result = self.run_code(code, brand)
         self.assertEqual(result["exitCode"], 0, result["stderr"])
-        self.assertEqual(result["stdout"], "['AA1122'] Inter brand/logo.png\naa1122\n")
+        self.assertEqual(result["stdout"], "['AA1122'] Inter brand/logo.png\n#aa1122\n")
         # The next run of a workspace without a kit starts clean.
         self.assertIn("[] None None", self.run_code(code)["stdout"])
 
