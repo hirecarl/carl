@@ -82,6 +82,8 @@ With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on
 
 Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
 
+With an [address for pages](apps/agent/README.md#publish-web-pages) set, ask Carl to publish a report as a web page. The link stays the same when he updates it. Only your workspace can open it until you approve sharing it with anyone who has the link.
+
 With the [cloud browser](apps/agent/README.md#let-carl-use-websites) enabled, Carl can use a website that has no connection. He asks before he submits anything, and you can watch, take over to sign in, and hand it back.
 
 ## Try it

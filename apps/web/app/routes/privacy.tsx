@@ -83,6 +83,13 @@ export default function Privacy() {
           expire after 7 days.
         </li>
         <li>
+          <strong>Web pages.</strong> Pages you ask Carl to publish, with their images and recent
+          versions. Your workspace can open them, or only you when they come from a private
+          conversation or connection. Anyone with the link can open one only after you approve it in
+          Slack. We delete a page 90 days after its last update, when you or an admin delete it, and
+          on uninstall.
+        </li>
+        <li>
           <strong>Usage and billing.</strong> Credit purchases, balances and usage records such as
           model, token counts and cost. Usage records don’t contain your prompts or Carl’s replies.
           Card payments are handled by Stripe and we never see your full card number.

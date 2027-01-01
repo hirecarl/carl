@@ -32,7 +32,7 @@ Self-hosted Carl doesn't do this. A revoked token there is often a token being r
 
 | Where | What | Wipe |
 | --- | --- | --- |
-| `WorkspaceAgent` SQLite and keys | Settings, instructions, spend limits, sealed model keys, memories, channel knowledge, skills, schedules, webhooks and run history, connections, sealed OAuth tokens and API keys, activity and audit logs, the workspace's copy of the ledger, event claims, the list of threads | Deleted |
+| `WorkspaceAgent` SQLite and keys | Settings, instructions, spend limits, sealed model keys, memories, channel knowledge, skills, published pages with every version, schedules, webhooks and run history, connections, sealed OAuth tokens and API keys, activity and audit logs, the workspace's copy of the ledger, event claims, the list of threads | Deleted |
 | `ThreadAgent` SQLite, keys and alarms | Pending approvals with their tool arguments, task results, generated images, recent message IDs, browser state | Deleted |
 | Open cloud browsers and code sandboxes | Temporary pages and files | Closed and destroyed |
 | D1 `slack_installations`, `slack_knowledge_wipes`, `workspace_ai_settings`, `analytics_events` | Installation, bot token, workspace settings | Deleted |

@@ -25,6 +25,16 @@ Members want Carl to publish a report as a web page and update it at the same li
 - Public visits are served by the workspace's Durable Object. An operator can add a Cloudflare rate limit on the pages host.
 - Only the member who installed hosted Carl sees the dashboard's Pages list. Others use `pages` in Slack.
 
+## Open product questions
+
+The choices above hold until the owner decides:
+
+- Public links are on by default. Each still needs an approval.
+- Admins see that a private page exists, not its title.
+- Only the member who installed hosted Carl has the dashboard list.
+- The size and count limits, and the 90 days.
+- Pages have no scripts, so no interactive charts.
+
 ## Spaces later
 
 Small web apps would need scripts, so each app needs its own origin (a wildcard subdomain), plus a data store, sign-in and quotas. The main risks are data sent out by scripts, abuse and cost. That needs its own decision.

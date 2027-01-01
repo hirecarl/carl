@@ -45,6 +45,7 @@ Each of these must work end to end in a fresh workspace, with a written demo pro
 | 19  | **Workspace audit trail**          | Hosted workspace admins can see approval decisions, settings changes, settled workspace spend and organization top-ups in the dashboard, and download them as CSV. Admins can also delete everything Carl stores about their workspace. See [ADR 0040](adr/0040-workspace-audit-trail.md) and [ADR 0060](adr/0060-delete-workspace-data.md).                                                                                                                                                                                                                                                                                                                                                                                                                        | Admins can see who changed what                     |
 | 20  | **Auto top-up**                    | Hosted organization owners and admins can opt in after saving a card with a credit purchase. Carl tops up when credits fall below the chosen balance, up to the monthly limit they set. See [ADR 0035](adr/0035-auto-top-up.md).                                                                                                                                                                                                                                                                                                                                                                                   | Recurring work can keep running                     |
 | 21  | **Skills**                         | Save instructions for one kind of task and Carl uses them when they fit, or when you name one. Admins manage workspace skills, members propose them, and personal skills stay private. Scheduled tasks can use skills too. Start from nine included skills. Manage them in Slack or, on hosted, the dashboard. See [ADR 0047](adr/0047-skills.md). | Repeatable work done the team's way |
+| 22  | **Web pages** | Ask Carl to publish a report as a page at a link that stays the same. Members can open it; anyone with the link only after approval in Slack. Needs its own address. See [ADR 0057](adr/0057-hosted-pages.md). | Share a report without exporting files |
 
 ## Not in v0.1 (and when)
 
@@ -53,7 +54,7 @@ Each of these must work end to end in a fresh workspace, with a written demo pro
 | Microsoft Teams                                | v0.2, week 2. The core is platform-agnostic from day 1 (ADR 0005). |
 | Email, Discord, iMessage, voice, desktop apps  | Not planned                                                        |
 | Cloud browser you can watch                    | Later                                                              |
-| Hosted web apps ("Spaces")                     | Not planned                                                        |
+| Hosted web apps ("Spaces") | Later. ADR 0057 says what they need beyond pages. |
 | Public skills marketplace                      | Later. A starter library ships with Carl (ADR 0047).               |
 | SSO, SCIM                                      | Enterprise, later                                                  |
 
