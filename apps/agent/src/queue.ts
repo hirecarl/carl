@@ -112,7 +112,7 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
   let claimed: boolean;
   try {
     const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-    claimed = await workspace.claimEvent(eventId, workspaceId);
+    claimed = await workspace.claimEvent(eventId, workspaceId, delivery.id, delivery.attempts);
   } catch (error) {
     logger.error("queue.claim.failed", { ...fields, code: errorCode(error) });
     if (canRetry) delivery.retry();
@@ -134,7 +134,7 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
     if (canRetry) {
       try {
         const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-        await workspace.releaseEvent(eventId, workspaceId);
+        await workspace.releaseEvent(eventId, workspaceId, delivery.id);
         delivery.retry();
         return;
       } catch (releaseError) {

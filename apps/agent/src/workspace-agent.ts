@@ -205,6 +205,8 @@ const spendRequest = z.object({
   modelSpec: modelSpec.optional(),
 });
 const eventIdentifier = z.string().min(1);
+const claimDeliveryId = eventIdentifier.optional();
+const deliveryAttempts = z.int().positive().optional();
 const expectedOrgId = orgId.optional();
 const stoppedRetrySeconds = 60;
 const stoppedDeadlineMs = 24 * 60 * 60 * 1_000;
@@ -719,8 +721,19 @@ export class WorkspaceAgent extends Agent<Env> {
     }
     this.sql`CREATE TABLE IF NOT EXISTS event_claims (
       event_id TEXT PRIMARY KEY NOT NULL,
-      claimed_at INTEGER NOT NULL
+      claimed_at INTEGER NOT NULL,
+      delivery_id TEXT
     )`;
+    if (!this.sql`PRAGMA table_info(event_claims)`.some(({ name }) => name === "delivery_id")) {
+      this.sql`ALTER TABLE event_claims ADD COLUMN delivery_id TEXT`;
+    }
+    // A rolled-back worker renews expired claims by updating only claimed_at.
+    // Fresh claims use INSERT OR REPLACE, so this trigger only clears legacy renewals.
+    this.sql`CREATE TRIGGER IF NOT EXISTS event_claims_clear_delivery
+      AFTER UPDATE OF claimed_at ON event_claims WHEN NEW.delivery_id IS NOT NULL
+      BEGIN
+        UPDATE event_claims SET delivery_id = NULL WHERE event_id = NEW.event_id;
+      END`;
     await this.schedule("0 * * * *", "cleanupClaims");
     // Mondays 15:00 UTC. Cron schedules dedupe by callback, expression and payload.
     await this.schedule("0 15 * * 1", "weeklyUsageReport", undefined, { idempotent: true });
@@ -924,36 +937,59 @@ export class WorkspaceAgent extends Agent<Env> {
     );
   }
 
-  claimEvent(eventId: string, workspace: WorkspaceId): boolean {
-    return this.claim(eventIdentifier.parse(eventId), workspace, claimTtlMs);
+  claimEvent(eventId: string, workspace: WorkspaceId, deliveryId?: string, attempts?: number) {
+    const attemptCount = deliveryAttempts.parse(attempts);
+    const result = this.claim(
+      eventIdentifier.parse(eventId),
+      workspace,
+      claimTtlMs,
+      claimDeliveryId.parse(deliveryId) ?? null,
+    );
+    if (result === "reclaimed") {
+      this.logger.info("event.reclaimed", {
+        eventId,
+        workspaceId: workspace,
+        attempts: attemptCount,
+      });
+    }
+    return result !== "duplicate";
   }
 
   claimDropNotice(key: string, workspace: WorkspaceId): boolean {
-    return this.claim(
-      `${dropNoticePrefix}${eventIdentifier.parse(key)}`,
-      workspace,
-      dropNoticeTtlMs,
+    return (
+      this.claim(`${dropNoticePrefix}${eventIdentifier.parse(key)}`, workspace, dropNoticeTtlMs) ===
+      "claimed"
     );
   }
 
-  private claim(key: string, workspace: WorkspaceId, ttlMs: number): boolean {
+  private claim(
+    key: string,
+    workspace: WorkspaceId,
+    ttlMs: number,
+    deliveryId: string | null = null,
+  ) {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
     const now = Date.now();
-    const rows = this.sql`INSERT INTO event_claims (event_id, claimed_at)
-      VALUES (${key}, ${now}) ON CONFLICT (event_id)
-      DO UPDATE SET claimed_at = excluded.claimed_at
-      WHERE event_claims.claimed_at <= ${now - ttlMs} RETURNING event_id`;
-    return rows.length === 1;
+    const rows = this.sql`INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id)
+      SELECT ${key}, ${now}, ${deliveryId} WHERE NOT EXISTS (
+        SELECT 1 FROM event_claims WHERE event_id = ${key} AND claimed_at > ${now - ttlMs}
+      ) RETURNING event_id`;
+    if (rows.length === 1) return "claimed";
+    if (deliveryId === null) return "duplicate";
+    const owned = this.sql`SELECT event_id FROM event_claims
+      WHERE event_id = ${key} AND delivery_id = ${deliveryId}`;
+    return owned.length === 1 ? "reclaimed" : "duplicate";
   }
 
   /** Lets the queue retry an event whose run failed before Carl could reply. */
-  releaseEvent(eventId: string, workspace: WorkspaceId) {
+  releaseEvent(eventId: string, workspace: WorkspaceId, deliveryId?: string) {
     if (workspaceId.parse(workspace) !== this.name) {
       throw new ValidationError("Event workspace does not match this agent");
     }
-    this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}`;
+    this.sql`DELETE FROM event_claims WHERE event_id = ${eventIdentifier.parse(eventId)}
+      AND delivery_id IS ${claimDeliveryId.parse(deliveryId) ?? null}`;
   }
 
   async cleanupClaims() {
