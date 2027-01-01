@@ -64,6 +64,7 @@ function loopProject(mode: "hosted" | "selfhost") {
         "test/schedule-mcp.test.ts",
         "test/connections-api.test.ts",
         "test/public-api.test.ts",
+        "test/wipe.test.ts",
       ],
     },
   });
@@ -122,6 +123,7 @@ export default defineConfig({
             "test/schedule-mcp.test.ts",
             "test/connections-api.test.ts",
             "test/public-api.test.ts",
+            "test/wipe.test.ts",
             "test/media-loop.test.ts",
             "test/wrangler-config.test.ts",
             "test/local-browser.test.ts",

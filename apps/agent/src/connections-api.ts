@@ -1,5 +1,6 @@
 import {
   NotInstalledError,
+  auditExport,
   auditFilter,
   connectionId,
   memberId,
@@ -43,6 +44,13 @@ const skill = caller.extend({ target: skillTarget });
 const changedSkill = caller.extend({ change: skillChange });
 const changedApi = caller.extend({ change: apiAccessChange });
 const audit = caller.extend({ filter: auditFilter });
+const exportAudit = caller.extend({ query: auditExport });
+const changedWipe = caller.extend({
+  action: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("delete"), name: z.string().max(200) }),
+    z.object({ kind: z.literal("cancel") }),
+  ]),
+});
 type Caller = z.input<typeof caller>;
 
 /** Opening, saving and reloading a page in the same minute asks Slack for the names once. */
@@ -88,6 +96,17 @@ const apiResult = {
   off: "An admin turned off API access for this workspace.",
   forbidden: askAdmin,
   saved: "API access saved.",
+};
+
+const wipeNotices = {
+  requested: "Deletion requested. It starts in 24 hours, and any admin can cancel it until then.",
+  forbidden: "Only a Slack workspace admin or owner can delete workspace data.",
+  wrong_name: "That is not the workspace name, so nothing changed.",
+  plan_renews: "Cancel the plan on the Billing page first. Nothing changed.",
+  already_requested: "A deletion is already requested.",
+  cancelled: "Cancelled. Carl keeps this workspace's data.",
+  nothing_to_cancel: "No deletion is waiting.",
+  already_started: "The deletion has already started and can't be stopped.",
 };
 
 /** Hosted dashboard RPC over the existing CARL_AGENT service binding. */
@@ -319,6 +338,38 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
     if (!found) return ineligible;
     const rows = await found.stub.dashboardAudit(input);
     return rows ? { role: "admin" as const, rows } : { role: "member" as const };
+  }
+
+  /** One page of the audit log for a CSV export. The workspace checks the caller is an admin. */
+  async auditExport(raw: z.input<typeof exportAudit>) {
+    const input = exportAudit.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const page = await found.stub.dashboardAuditExport({ ...input.query, ...input });
+    return page ? { role: "admin" as const, ...page } : { role: "member" as const };
+  }
+
+  /** What "delete workspace data" would do, for the workspace's admins. */
+  async wipePreview(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const preview = await found.stub.wipePreview(input.workspaceId, input.memberId);
+    return preview ? { role: "admin" as const, preview } : { role: "member" as const };
+  }
+
+  /** Asks for or cancels a workspace wipe. The workspace checks the caller is an admin. */
+  async changeWipe(raw: z.input<typeof changedWipe>) {
+    const input = changedWipe.safeParse(raw);
+    if (!input.success) return { notice: "Type the workspace name to confirm." };
+    const found = await this.#member(input.data);
+    if (!found) return { notice: membersOnly };
+    const { workspaceId, memberId, action } = input.data;
+    const result =
+      action.kind === "cancel"
+        ? await found.stub.cancelWipe(workspaceId, memberId)
+        : await found.stub.requestWipe(workspaceId, memberId, action.name);
+    return { notice: wipeNotices[result] };
   }
 
   /** What the new-task form needs before the member fills it in. */

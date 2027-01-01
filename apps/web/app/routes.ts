@@ -17,6 +17,7 @@ export default [
   route("sitemap.xml", "routes/sitemap.tsx"),
   route("guides/:slug/img/:file", "routes/guide-figure.tsx"),
   route("app/usage.csv", "routes/usage-csv.tsx"),
+  route("app/activity-log.csv", "routes/activity-log-csv.tsx"),
   // Signed-in app.
   layout("routes/app-layout.tsx", [
     route("app", "routes/dashboard.tsx"),
@@ -36,5 +37,6 @@ export default [
     route("app/api", "routes/api.tsx"),
     route("app/limits", "routes/limits.tsx"),
     route("app/billing", "routes/billing.tsx"),
+    route("app/delete", "routes/delete-workspace.tsx"),
   ]),
 ] satisfies RouteConfig;

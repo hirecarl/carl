@@ -127,7 +127,9 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
   let claimed: boolean;
   try {
     const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-    claimed = await workspace.claimEvent(eventId, workspaceId, delivery.id, delivery.attempts);
+    const sentAt = Number(message.messageTs) * 1_000;
+    const { attempts, id: deliveryId } = delivery;
+    claimed = await workspace.claimEvent(eventId, workspaceId, { deliveryId, attempts, sentAt });
   } catch (error) {
     logger.error("queue.claim.failed", { ...fields, code: errorCode(error) });
     if (canRetry) delivery.retry();

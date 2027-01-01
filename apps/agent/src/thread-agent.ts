@@ -33,6 +33,7 @@ import type {
   TaskInput,
   TaskOutcome,
   ThreadRef,
+  WorkspaceId,
 } from "@carl/core";
 import { parseGitHubReference } from "@carl/github";
 import { escapeSlack, receiptText } from "@carl/slack";
@@ -86,6 +87,8 @@ import { skillCommand } from "./skill-commands.js";
 import { usageCommand } from "./usage-commands.js";
 import { TaskResults } from "./task-results.js";
 import { ThreadActivity, taskLink } from "./thread-activity.js";
+import { eraseStorage } from "./storage-erase.js";
+import { wipeCommand } from "./wipe-commands.js";
 import { agentConfig, agentLogger, errorCode } from "./wiring/config.js";
 import { slackPlatform } from "./wiring/slack.js";
 import { wireThread } from "./wiring/thread.js";
@@ -105,6 +108,14 @@ const browserUnavailable =
 const approvedCallFailed =
   "Carl couldn't finish what was approved. Nothing more will run; ask again to retry.";
 type ThreadWiring = Awaited<ReturnType<typeof wireThread>>;
+
+/** Hosted Carl asks for a wipe on the dashboard, where it shows what is deleted first. */
+function wipeDashboardUrl(env: Env) {
+  const config = agentConfig(env);
+  return config.CARL_MODE === "hosted" && config.CARL_WEB_URL
+    ? new URL("/app/delete", config.CARL_WEB_URL).href
+    : undefined;
+}
 
 /** A scheduled run carries its checked connection selection and schedule ID. */
 interface TaskOptions {
@@ -241,6 +252,9 @@ export class ThreadAgent extends Agent<Env> {
     this.media.expire();
   }
 
+  /** Set while a workspace wipe clears this thread, so queued work gives up. */
+  private wiping = false;
+
   /** The thread's cloud browser (ADR 0054). Tests give it a fake one. */
   protected browserBinding = () => this.env.BROWSER;
   private readonly browser = new ThreadBrowser({
@@ -249,6 +263,44 @@ export class ThreadAgent extends Agent<Env> {
     workspace: (id) => getAgentByName(this.env.WORKSPACE_AGENT, id),
     watch: (on) => this.watchBrowser(on),
   });
+
+  /** Stops what this thread is doing and deletes what it holds (ADR 0060). */
+  async wipe(): Promise<void> {
+    this.wiping = true;
+    try {
+      this.running?.abort();
+      await this.executor.run(async () => {
+        await this.browser.closeAll();
+        try {
+          await this.env.CODE_SANDBOX?.getByName(this.name).destroy();
+        } catch (error) {
+          // An idle container stops by itself, and holds no data afterwards.
+          agentLogger().warn("wipe.sandbox_failed", { code: errorCode(error) });
+        }
+        await this.activity.settled();
+        await this.erase();
+      });
+    } finally {
+      this.wiping = false;
+    }
+  }
+
+  private async erase() {
+    eraseStorage(this.ctx.storage);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  /**
+   * Puts the thread on its workspace's list before it stores anything. False while a wipe runs, or
+   * for work from before one.
+   */
+  private async enter(workspaceId: WorkspaceId, at?: number) {
+    if (this.wiping) return false;
+    const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
+    const { admitted, stale } = await workspace.enterThread(this.name, at);
+    if (stale) await this.erase();
+    return admitted;
+  }
 
   async run(rawJob: MessageJob): Promise<"failed-before-reply" | undefined> {
     const { message: inbound, eventId } = messageJob.parse(rawJob);
@@ -260,6 +312,7 @@ export class ThreadAgent extends Agent<Env> {
     await this.executor.run(async () => {
       const { workspaceId, channelId, threadTs, userId, messageTs } = inbound;
       const ref = { workspaceId, channelId, threadTs };
+      if (!(await this.enter(workspaceId, Number(messageTs) * 1_000))) return;
       let recorded: (() => Promise<void>) | undefined;
       let needsNotice = true;
       try {
@@ -371,7 +424,11 @@ export class ThreadAgent extends Agent<Env> {
           };
           const reply = request
             ? undefined
-            : ((await scheduleCommand(message, schedules)) ??
+            : ((await wipeCommand(message, {
+                store: workspace,
+                dashboardUrl: wipeDashboardUrl(this.env),
+              })) ??
+              (await scheduleCommand(message, schedules)) ??
               (await memoryCommand(message, memory(message))) ??
               (await knowledgeCommand(message, knowledge(message))));
           if (reply) {
@@ -479,6 +536,7 @@ export class ThreadAgent extends Agent<Env> {
     const lastDelivery = z.boolean().parse(finalDelivery);
     return this.executor.run(async () => {
       const { workspaceId, scheduleId, occurrence } = job;
+      if (!(await this.enter(workspaceId))) return;
       const workspace = await getAgentByName(this.env.WORKSPACE_AGENT, workspaceId);
       const destination = await workspace.scheduleDestination(job);
       if (!destination) return;
@@ -605,14 +663,17 @@ export class ThreadAgent extends Agent<Env> {
           schedule,
           capturePublicReply: true,
         };
-        permalink = taskLink(chat, ref, id);
+        const runLink = taskLink(chat, ref, id);
+        permalink = runLink;
         started = true;
-        const result = await this.executeTask({ ...input, text: prompt }, thread, {
-          route,
-          scheduleId,
-          modelOverride,
-          permalink,
-        });
+        const result = await this.whileRunning((signal) =>
+          this.executeTask({ ...input, text: prompt, signal }, thread, {
+            route,
+            scheduleId,
+            modelOverride,
+            permalink: runLink,
+          }),
+        );
         const report = {
           ...attempt,
           cost: meter.cost(),
@@ -907,6 +968,7 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   private async decide(job: ApprovalJob) {
+    if (!(await this.enter(job.workspaceId))) return;
     const logger = agentLogger();
     const fields = { approvalId: job.approvalId, workspaceId: job.workspaceId };
     const row = this.approvals.get(job.approvalId);

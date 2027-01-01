@@ -13,6 +13,12 @@ import { buildReceipt } from "@carl/metering";
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+/** An audit row's place in a newest-first list. */
+interface LedgerCursorAt {
+  readonly at: number;
+  readonly id: string;
+}
+
 interface LedgerCursor {
   readonly createdAt: number;
   readonly id: string;
@@ -66,6 +72,7 @@ export async function auditSpend(
   since: number,
   workspaceKeys: readonly string[],
   limit: number,
+  page: { readonly until?: number; readonly before?: LedgerCursorAt | undefined } = {},
 ) {
   const {
     id,
@@ -96,6 +103,7 @@ export async function auditSpend(
       and(
         eq(orgId, org),
         gt(createdAt, since),
+        page.until === undefined ? undefined : lt(createdAt, page.until),
         or(
           eq(kind, "topup"),
           and(
@@ -107,6 +115,7 @@ export async function auditSpend(
       ),
     )
     .groupBy(rowId, kind, actor)
+    .having(page.before && sql`(${at}, ${rowId}) < (${page.before.at}, ${page.before.id})`)
     .orderBy(desc(at), desc(rowId))
     .limit(limit)
     .all();

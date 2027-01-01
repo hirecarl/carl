@@ -38,6 +38,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { servicesContext } from "../app/context.js";
 import Dashboard from "../app/routes/dashboard.js";
 import ActivityLog, { loader as auditLoader } from "../app/routes/activity-log.js";
+import { loader as auditCsvLoader } from "../app/routes/activity-log-csv.js";
 import ConnectionDetail from "../app/routes/connection.js";
 import { action as memoryAction, loader as memoryLoader } from "../app/routes/memory.js";
 import Schedules from "../app/routes/schedules.js";
@@ -2145,6 +2146,9 @@ function dashboardBinding(): ConnectionsBinding {
     schedules: () => Promise.resolve({ role: "ineligible" }),
     activity: () => Promise.resolve({ role: "ineligible" }),
     audit: () => Promise.resolve({ role: "ineligible" }),
+    auditExport: () => Promise.resolve({ role: "ineligible" }),
+    wipePreview: () => Promise.resolve({ role: "ineligible" }),
+    changeWipe: () => Promise.resolve({ notice: "Unavailable" }),
     taskDefaults: () => Promise.resolve({ role: "ineligible" }),
     createSchedule: () => Promise.resolve({ notice: "Unavailable" }),
     learnedFacts: () => Promise.resolve(undefined),
@@ -3212,6 +3216,58 @@ it("loads Activity log for the signed-in workspace and omits rows for members", 
 
   await expect(auditLoader({ request: new Request(url), context })).resolves.toMatchObject({
     status: 302,
+  });
+
+  // The CSV download: admins only, page by page, with spreadsheet formulas neutralized.
+  const row = (id: string, actor: string) => ({
+    id,
+    at: Date.UTC(2026, 11, 31),
+    actor: memberId.parse(actor),
+    link: null,
+    detail: { kind: "schedule" as const, action: "paused" as const, id: "abc234" },
+  });
+  const auditExport = vi
+    .fn<ConnectionsBinding["auditExport"]>()
+    .mockResolvedValueOnce({ role: "member" })
+    .mockResolvedValueOnce({
+      role: "admin",
+      rows: [row("two", "UAUDITOR")],
+      next: { at: 2, id: "two" },
+    })
+    .mockResolvedValueOnce({ role: "admin", rows: [row("one", "UOTHER")] });
+  directory.mockImplementation(() =>
+    Promise.resolve({ names: [{ id: "UAUDITOR", name: "=1+1" }], partial: false }),
+  );
+  context.set(servicesContext, () =>
+    webServices({ ...env, CARL_AGENT: { ...binding, auditExport } }, Date.now),
+  );
+  const download = (range: string) =>
+    auditCsvLoader({
+      request: new Request(`${origin}/app/activity-log.csv?team=TAUDIT&type=all&${range}`, {
+        headers: { Cookie: owner.cookie },
+      }),
+      context,
+    });
+  await expect(download("from=2026-12-31&to=2026-12-01")).resolves.toMatchObject({ status: 400 });
+  const range = "from=2026-12-01&to=2026-12-31";
+  await expect(download(range)).resolves.toMatchObject({ status: 403 });
+  const file = await download(range);
+  expect(file.headers.get("content-disposition")).toContain("carl-activity-2026-12-01");
+  const lines = (await file.text()).trim().split("\r\n");
+  expect(lines).toHaveLength(3);
+  expect(lines[1]).toContain("'=1+1");
+  expect(lines[1]).toContain("schedule.paused");
+  expect(lines[2]).toContain("UOTHER");
+  expect(auditExport).toHaveBeenLastCalledWith({
+    workspaceId: "TAUDIT",
+    orgId: owner.org,
+    memberId: "UWebAudit",
+    query: {
+      filter: "all",
+      from: Date.UTC(2026, 11, 1),
+      to: Date.UTC(2027, 0, 1),
+      before: { at: 2, id: "two" },
+    },
   });
   expect(audit).toHaveBeenCalledTimes(2);
 });

@@ -675,7 +675,9 @@ it("recovers a delivery whose first attempt died after claiming the event", asyn
   const observed = await observeThread(job);
   using log = vi.spyOn(console, "log");
   // The first attempt died before it could call the thread or release the claim.
-  expect(await workspace.claimEvent(job.eventId, workspaceId, "delivery-1")).toBe(true);
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
   await deliver(job, 2);
   expect(observed.model.doStreamCalls).toHaveLength(1);
   expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
@@ -694,7 +696,9 @@ it("drops a Slack retry enqueued under a different delivery ID while the event i
   expect(retry.retryNum).toBe(1);
   const { workspaceId } = job.message;
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, workspaceId);
-  expect(await workspace.claimEvent(job.eventId, workspaceId, "delivery-1")).toBe(true);
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
   const observed = await observeThread(job);
   using run = vi.spyOn(ThreadAgent.prototype, "run");
   await deliver(retry, 1, "slack-retry-delivery");
@@ -711,7 +715,9 @@ it("reaches the thread without calling the model or posting after a completed ru
   const observed = await observeThread(job);
   using run = vi.spyOn(ThreadAgent.prototype, "run");
   // The first attempt completed the thread run and died before acknowledging the delivery.
-  expect(await workspace.claimEvent(job.eventId, workspaceId, "delivery-1")).toBe(true);
+  expect(await workspace.claimEvent(job.eventId, workspaceId, { deliveryId: "delivery-1" })).toBe(
+    true,
+  );
   await thread.run(job);
   expect(requests.filter(({ method }) => method === "chat.stopStream")).toHaveLength(1);
   const firstRequests = [...requests];
@@ -1182,7 +1188,7 @@ it("clears delivery ownership when a rolled-back deployment renews an expired cl
   const team = workspaceId.parse("T_rollback_claim");
   const eventId = "Ev_rollback_claim";
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
-  expect(await workspace.claimEvent(eventId, team, "original")).toBe(true);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "original" })).toBe(true);
   const rows = await runInDurableObject(workspace, (_agent, { storage }) => {
     storage.sql.exec(
       "INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id) VALUES (?, 0, ?)",
@@ -1203,9 +1209,9 @@ it("clears delivery ownership when a rolled-back deployment renews an expired cl
       .toArray();
   });
   expect(rows).toEqual([{ event_id: eventId }]);
-  expect(await workspace.claimEvent(eventId, team, "original")).toBe(false);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "original" })).toBe(false);
   await workspace.releaseEvent(eventId, team, "original");
-  expect(await workspace.claimEvent(eventId, team, "different")).toBe(false);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "different" })).toBe(false);
 });
 
 it.each([
@@ -1254,7 +1260,7 @@ it("lets a new delivery take over an expired claim and guards release by deliver
   const team = workspaceId.parse("T_release_owner");
   const eventId = "Ev_release_owner";
   const workspace = await getAgentByName(env.WORKSPACE_AGENT, team);
-  expect(await workspace.claimEvent(eventId, team, "old-delivery")).toBe(true);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(true);
   await runInDurableObject(workspace, (_agent, { storage }) => {
     storage.sql.exec(
       "INSERT OR REPLACE INTO event_claims (event_id, claimed_at, delivery_id) VALUES (?, 0, ?)",
@@ -1262,11 +1268,11 @@ it("lets a new delivery take over an expired claim and guards release by deliver
       "old-delivery",
     );
   });
-  expect(await workspace.claimEvent(eventId, team, "new-delivery")).toBe(true);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "new-delivery" })).toBe(true);
   await workspace.releaseEvent(eventId, team, "old-delivery");
-  expect(await workspace.claimEvent(eventId, team, "old-delivery")).toBe(false);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(false);
   await workspace.releaseEvent(eventId, team, "new-delivery");
-  expect(await workspace.claimEvent(eventId, team, "old-delivery")).toBe(true);
+  expect(await workspace.claimEvent(eventId, team, { deliveryId: "old-delivery" })).toBe(true);
 });
 
 it("claims a drop notice only once within its TTL", async () => {
