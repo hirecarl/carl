@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import carl_brand
 from pandas import DataFrame, RangeIndex
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4
@@ -25,6 +26,12 @@ STYLES["Title"].fontName = STYLES["Heading2"].fontName = "DejaVuSans-Bold"
 STYLES["BodyText"].fontName = "DejaVuSans"
 CELL = ParagraphStyle("Cell", fontName="DejaVuSans", fontSize=9, leading=12)
 HEADER = ParagraphStyle("Header", parent=CELL, fontName="DejaVuSans-Bold", textColor=white)
+DARK, INK = "27364A", "000000"
+
+
+def _branded(style):
+    ink = carl_brand.ink(INK)
+    return ParagraphStyle(style.name, parent=style, textColor=HexColor(f"#{ink}"))
 
 
 def _paragraph(text, style):
@@ -34,10 +41,16 @@ def _paragraph(text, style):
 class Report:
     def __init__(self, title):
         self.title = title
-        self.story = [_paragraph(title, STYLES["Title"])]
+        self.story = []
+        logo = carl_brand.logo()
+        if logo:
+            picture = Image(str(logo), width=160, height=40, kind="proportional", hAlign="LEFT")
+            picture.spaceAfter = 12
+            self.story.append(picture)
+        self.story.append(_paragraph(title, _branded(STYLES["Title"])))
 
     def heading(self, text):
-        self.story.append(_paragraph(text, STYLES["Heading2"]))
+        self.story.append(_paragraph(text, _branded(STYLES["Heading2"])))
 
     def paragraph(self, text):
         self.story.append(_paragraph(text, STYLES["BodyText"]))
@@ -53,8 +66,11 @@ class Report:
             rows = list(data)
         if not rows or not len(rows[0]):
             return
+        fill = carl_brand.fill(DARK)
+        ink = HexColor(f"#{carl_brand.on(fill)}")
+        header = ParagraphStyle("Brand", parent=HEADER, textColor=ink)
         cells = [
-            [_paragraph(value, HEADER if index == 0 else CELL) for value in row]
+            [_paragraph(value, header if index == 0 else CELL) for value in row]
             for index, row in enumerate(rows)
         ]
         table = LongTable(
@@ -65,7 +81,7 @@ class Report:
             spaceAfter=12,
             style=TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), HexColor("#27364a")),
+                    ("BACKGROUND", (0, 0), (-1, 0), HexColor(f"#{fill}")),
                     ("ROWBACKGROUNDS", (0, 1), (-1, -1), [white, HexColor("#f1f4f8")]),
                     ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ]

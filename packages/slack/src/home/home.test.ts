@@ -4,6 +4,7 @@ import type { AnyHomeTabBlock } from "slack-web-api-client";
 import { expect, it } from "vitest";
 import { autoTopUpModal } from "./auto-top-up.js";
 import { HOME_ACTIONS, HOME_INPUTS, HOME_MODALS } from "./ids.js";
+import { brandModal } from "./brand.js";
 import { instructionsModal } from "./instructions.js";
 import { connectionsSection } from "./connections.js";
 import { memorySection } from "./memory.js";
@@ -87,7 +88,8 @@ function controls(blocks: readonly AnyHomeTabBlock[]) {
 }
 
 it("starts with the unchanged intro and lists every settings section for admins", () => {
-  const { type, blocks } = view(state());
+  const brand = { colors: [], font: "", tone: "", logo: false };
+  const { type, blocks } = view(state({ brand }));
   expect(type).toBe("home");
   expect(blocks.slice(0, 2)).toMatchObject([
     { type: "header", text: { text: "Hey, I’m Carl" } },
@@ -98,6 +100,7 @@ it("starts with the unchanged intro and lists every settings section for admins"
     "Model",
     "Model keys",
     "Workspace instructions",
+    "Brand kit",
     "Who can use Carl",
     "Connections",
     "Spend",
@@ -106,6 +109,7 @@ it("starts with the unchanged intro and lists every settings section for admins"
   expect(controls(blocks)).toEqual([
     "static_select",
     "actions",
+    "button",
     "button",
     "button",
     "button",
@@ -784,4 +788,35 @@ it("shows GitHub webhook status in Connections when enabled", () => {
     expect(blocks).toContain("*GitHub:* configured");
     expect(blocks).toContain(expected);
   }
+});
+
+it("keeps many schedules with long names inside Slack's limits", () => {
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    id: "abcdef",
+    prompt: `${String(index)} <!channel> ${"&".repeat(2_000)}`,
+    schedule: `When ${"x".repeat(3_000)} changes`,
+    status: index % 2 ? ("paused" as const) : ("active" as const),
+    next: undefined,
+    last: "failed" as const,
+  }));
+  const facts = Array.from({ length: 20 }, (_, id) => ({ id, channelId: "C1", text: "Fact" }));
+  const { blocks } = view(state({ schedules: { items, total: 60 }, memory: { facts, total: 20 } }));
+  expect(blocks.length).toBeLessThanOrEqual(HOME_BLOCK_LIMIT);
+  expect(json(blocks)).toContain("Showing 5 of 60");
+  expect(json(blocks)).not.toContain("<!channel>");
+  expect(blocks.filter((block) => json([block]).includes("myschedules:"))).toHaveLength(5);
+  for (const block of blocks)
+    if (block.type === "section") expect(block.text?.text.length).toBeLessThanOrEqual(3_000);
+});
+
+it("shows the brand kit to admins with its text escaped, and fits the modal's limits", () => {
+  const brand = { colors: ["#112233"], font: "Inter", tone: "Say <!here>.", logo: true };
+  const admin = json(view(state({ brand })).blocks);
+  expect(admin).toContain("#112233");
+  expect(admin).toContain("Say &lt;!here&gt;.");
+  expect(json(view(state({ isAdmin: false, brand })).blocks)).not.toContain("Brand kit");
+
+  const modal = brandModal({ colors: [], font: "", tone: "" });
+  expect(modal.title.text.length).toBeLessThanOrEqual(24);
+  expect(JSON.stringify(modal)).not.toContain("initial_value");
 });

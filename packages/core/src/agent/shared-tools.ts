@@ -28,11 +28,23 @@ interface SharedToolOptions {
   readonly analysis: ToolGroup;
   readonly media: ToolGroup;
   readonly pages: ToolGroup;
+  readonly question: ToolGroup;
 }
 
 /** The tools chat and connection tasks both offer, with their definitions for the size estimate. */
 export function sharedTools(options: SharedToolOptions) {
-  const { commands, gate, schedule, outside, attachments, skills, analysis, media, pages } = options;
+  const {
+    commands,
+    gate,
+    schedule,
+    outside,
+    attachments,
+    skills,
+    analysis,
+    media,
+    pages,
+    question,
+  } = options;
   const isPrivate = options.isPrivate ?? (() => false);
   const groups: ToolGroup[] = [
     ...(commands
@@ -56,6 +68,7 @@ export function sharedTools(options: SharedToolOptions) {
     analysis,
     media,
     pages,
+    question,
   ];
   const tools = groups.reduce<ToolSet>((all, group) => ({ ...all, ...group.tools }), {});
   return { tools, estimates: groups.map(({ estimate }) => estimate).filter(Boolean) };

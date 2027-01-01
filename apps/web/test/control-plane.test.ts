@@ -3121,6 +3121,24 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
     connections: [{ id: "c_aaaaaaaa", personal: false }],
     channels: { names: [{ id: "CIN", name: "general", joined: true }] },
   });
+  // The pulse works from either tool, and ticks every one of them the member has.
+  await expect(newTaskPage(get("/x"), services, "weekly-pulse")).resolves.toMatchObject({
+    preselected: [],
+    connections: [],
+  });
+  list.mockResolvedValueOnce({
+    role: "member",
+    connections: (["stripe", "github", "github"] as const).map((preset, index) => ({
+      ...linear,
+      id: `c_pulse00${String(index)}`,
+      status: "active" as const,
+      preset,
+    })),
+    notSetUp: [],
+  });
+  await expect(newTaskPage(get("/x"), services, "weekly-pulse")).resolves.toMatchObject({
+    preselected: ["c_pulse001", "c_pulse000"],
+  });
   memberChannels = undefined;
   await expect(newTaskPage(get("/x"), services, "standup")).resolves.toMatchObject({
     channels: undefined,
@@ -3191,7 +3209,7 @@ it("sets up a ready-made task with a connected tool, then shows it on the schedu
   await expect(send({})).resolves.toEqual({ notice: "Use @carl & retry." });
 });
 
-it("keeps every ready-made prompt within the agent's limit and to one tool", () => {
+it("keeps every ready-made prompt within the agent's limit and read-only", () => {
   expect(new Set(readyMadeTasks.map(({ id }) => id)).size).toBe(readyMadeTasks.length);
   for (const { prompt, tools, repeat, time } of readyMadeTasks) {
     expect(schedulePrompt.safeParse(prompt).success).toBe(true);

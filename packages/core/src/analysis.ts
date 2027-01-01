@@ -1,3 +1,4 @@
+import type { BrandKit } from "./brand.js";
 import type { CommandResult } from "./code-workspace.js";
 import type { TaskId } from "./ids.js";
 import type { MicroUsd } from "./money.js";
@@ -14,6 +15,8 @@ export interface AnalysisFile {
 }
 
 export interface AnalysisRequest {
+  /** The workspace's brand kit, for the files the code makes (ADR 0061). */
+  readonly brand?: BrandKit | undefined;
   readonly taskId: TaskId;
   readonly code: string;
   readonly inputs: readonly AnalysisInput[];

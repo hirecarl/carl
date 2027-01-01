@@ -5,7 +5,7 @@ import {
   noticeDroppedMessage,
 } from "./dropped-job-notices.js";
 import { queueJob, scheduleThreadName, threadAgentName } from "./job.js";
-import type { ApprovalJob, ScheduleJob } from "./job.js";
+import type { AnswerJob, ApprovalJob, ScheduleJob } from "./job.js";
 import type { ApiJob } from "./public-api/contracts.js";
 import { agentLogger, errorCode } from "./wiring/config.js";
 
@@ -28,6 +28,20 @@ async function decideApproval(job: ApprovalJob, delivery: Message, env: Env) {
       delivery.ack();
       await noticeDroppedApproval(env, job, delivery.id);
     }
+  }
+}
+
+/** The thread answers each question once, so a second delivery does nothing. */
+async function answerQuestion(job: AnswerJob, delivery: Message, env: Env) {
+  try {
+    const thread = await getAgentByName(env.THREAD_AGENT, job.thread);
+    await thread.answerQuestion(job);
+    delivery.ack();
+  } catch (error) {
+    const { workspaceId } = job;
+    agentLogger().error("queue.answer.failed", { workspaceId, code: errorCode(error) });
+    if (delivery.attempts < maxRunAttempts) delivery.retry();
+    else delivery.ack();
   }
 }
 
@@ -75,6 +89,7 @@ async function processJob(delivery: Message, env: Env): Promise<void> {
   if (job.data.kind === "schedule") return runSchedule(job.data, delivery, env);
   if (job.data.kind === "api") return runApiTask(job.data, delivery, env);
   if (job.data.kind === "approval") return decideApproval(job.data, delivery, env);
+  if (job.data.kind === "answer") return answerQuestion(job.data, delivery, env);
 
   if (job.data.kind === "handover") {
     const { workspaceId, scheduleId } = job.data;

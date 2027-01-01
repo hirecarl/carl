@@ -507,6 +507,16 @@ main > * {
   outline-offset: 0;
 }
 
+/* The logo sits on white in both themes, as it will in the files. */
+.brand-logo {
+  max-width: 200px;
+  max-height: 64px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
 textarea.field {
   padding-block: 10px;
   line-height: 1.55;

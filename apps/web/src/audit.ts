@@ -47,6 +47,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       return `${who} ${detail.action} the model key for ${detail.provider}.`;
     case "always_allow_button":
       return `${who} ${detail.shown ? "showed" : "hid"} the Always allow button.`;
+    case "brand_kit":
+      return `${who} ${detail.cleared ? "removed" : "edited"} the brand kit.`;
     case "instructions":
       return `${who} ${detail.cleared ? "cleared" : "edited"} the workspace instructions.`;
     case "ai_mode":

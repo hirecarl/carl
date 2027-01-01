@@ -34,6 +34,17 @@ export const approvalJob = z.object({
 });
 export type ApprovalJob = z.infer<typeof approvalJob>;
 
+/** A press on an option button under one of Carl's questions, for the ThreadAgent that asked. */
+export const answerJob = z.object({
+  kind: z.literal("answer"),
+  workspaceId,
+  thread: z.string().min(1).max(512),
+  questionId: z.string().regex(/^[0-9a-f]{32}$/),
+  option: z.int().min(0).max(3),
+  memberId,
+});
+export type AnswerJob = z.infer<typeof answerJob>;
+
 export const messageJob = z
   .object({
     kind: z.literal("message").default("message"),
@@ -53,11 +64,14 @@ export const queueJob = z.union([
   messageJob,
   scheduleJob,
   approvalJob,
+  answerJob,
   slackScheduleMessage.extend({ kind: z.literal("slack_schedule") }),
   handoverJob,
   apiJob,
   channelObservation.extend({ kind: z.literal("knowledge"), retryNum: z.int().nonnegative() }),
 ]);
+
+export type QueueJob = z.infer<typeof queueJob>;
 
 /** Runs `run` before the acknowledgement deadline, reserving time for a retryable response. */
 export async function withinAckBudget<Result>(

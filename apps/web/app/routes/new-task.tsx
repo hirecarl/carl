@@ -160,8 +160,7 @@ function Destination({
 
 function Setup({ data }: { readonly data: Ready }) {
   const { task, team, tools, connections, channels, tz, models } = data;
-  const first = tools.length ? connections[0]?.id : undefined;
-  const [chosen, setChosen] = useState(first ? [first] : []);
+  const [chosen, setChosen] = useState(data.preselected);
   const [model, setModel] = useState("");
   const cost = model
     ? models.find(({ spec }) => modelOptionValue(spec) === model)?.cost

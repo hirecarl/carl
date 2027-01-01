@@ -1,4 +1,5 @@
 import type { AnalysisServices } from "../analysis.js";
+import type { BrandKit } from "../brand.js";
 import type { TaskBrowser } from "../browser.js";
 import type { ChatPlatform } from "../chat.js";
 import type { MemberId, TaskId, ThreadRef } from "../ids.js";
@@ -11,6 +12,7 @@ import type { Telemetry } from "../telemetry.js";
 import type { ApprovalRequester, TaskResume } from "./approval.js";
 import type { CarlCommands } from "./carl-tools.js";
 import type { JobRun } from "./job-tools.js";
+import type { QuestionAsker } from "./question-tool.js";
 import type { StoppedBilling } from "./stopped-spend.js";
 
 export interface TaskInput {
@@ -73,6 +75,8 @@ export type TaskOutcome =
   | { outcome: "waiting" };
 
 export interface TaskDependencies extends StoppedBilling {
+  /** Buttons for one choice (ADR 0061). Only for a member's own message in Slack. */
+  readonly questions?: QuestionAsker;
   /** Pauses a task on an Ask call. Without it, Ask calls are refused. */
   readonly approvals?: ApprovalRequester;
   /** Records a confirmed reply before any remaining task cleanup. */
@@ -97,6 +101,8 @@ export interface TaskDependencies extends StoppedBilling {
   readonly media?: MediaServices & { readonly store: MediaStore };
   /** Publishes web pages at a stable link. Without it, no page tool is offered. */
   readonly pages?: PageStore;
+  /** The workspace's brand kit (ADR 0061). Read only by a task that makes a file. */
+  readonly brand?: () => Promise<BrandKit | undefined>;
   /** Without `analysis`: one sentence on how an admin turns code runs on, for the model. */
   readonly analysisUnavailable?: string;
   /** A cloud browser for a member's own request. Without it, no browser tool is offered. */

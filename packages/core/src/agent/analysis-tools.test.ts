@@ -10,7 +10,7 @@ import {
   taskId,
   workspaceId,
 } from "../index.js";
-import type { AnalysisResult, AnalysisSandbox, SpendRequest } from "../index.js";
+import type { AnalysisResult, AnalysisSandbox, BrandKit, SpendRequest } from "../index.js";
 import { analysisTools, taskAnalysis } from "./analysis-tools.js";
 
 const task = {
@@ -30,7 +30,14 @@ const ran = (overrides: Partial<AnalysisResult> = {}): AnalysisResult => ({
   ...overrides,
 });
 
-function setup(options: { now?: number; deadline?: number; readResult?: boolean } = {}) {
+function setup(
+  options: {
+    now?: number;
+    deadline?: number;
+    readResult?: boolean;
+    loadBrand?: () => Promise<BrandKit | undefined>;
+  } = {},
+) {
   let now = options.now ?? 0;
   const sandbox = {
     run: vi.fn<AnalysisSandbox["run"]>(() => {
@@ -55,6 +62,7 @@ function setup(options: { now?: number; deadline?: number; readResult?: boolean 
     clock: () => now,
     logger: createLogger(log),
     deadline: options.deadline ?? 180_000,
+    loadBrand: options.loadBrand,
     signal: new AbortController().signal,
     ...(options.readResult === false
       ? {}
@@ -304,4 +312,45 @@ it("offers no tool without a sandbox, only the deployment's how-to-enable senten
   const on = taskAnalysis({ ...deps, analysis: { sandbox, quote } }, options);
   expect(Object.keys(on.tools)).toEqual(["run_python"]);
   expect(on.instructions[0]).toContain("call run_python");
+});
+
+const kit: BrandKit = { colors: ["#112233"], font: "Inter", tone: "Plain and warm." };
+
+it("reads the brand kit only when code runs, and adds nothing to the tool's description", async () => {
+  const loadBrand = vi.fn(() => Promise.resolve(kit));
+  const { analysis, sandbox, run } = setup({ loadBrand });
+  expect(loadBrand).not.toHaveBeenCalled();
+  expect(analysis.tools.run_python.description).not.toContain("#112233");
+
+  // Arithmetic makes no file, so the model hears nothing about the brand.
+  expect((await run({ code: "print(2 + 2)" })).content).toContain("mean 120");
+  expect(sandbox.run).toHaveBeenCalledOnce();
+});
+
+it("gives the brand note once, before the first file, then passes the kit to the sandbox", async () => {
+  const loadBrand = vi.fn(() => Promise.resolve(kit));
+  const { analysis, sandbox, billing } = setup({ loadBrand });
+  const execute = () =>
+    analysis.tools.run_python.execute(
+      { code: "fig.savefig('out/chart.png')", inputs: [], timeoutSec: 60 },
+      { toolCallId: "t1", messages: [], context: {} },
+    );
+  const first = await execute();
+  expect(first).toMatchObject({ note: expect.stringContaining("Plain and warm.") as unknown });
+  expect(sandbox.run).not.toHaveBeenCalled();
+  expect(billing.reserve).not.toHaveBeenCalled();
+
+  await execute();
+  expect(sandbox.run).toHaveBeenCalledWith(
+    expect.objectContaining({ brand: kit }),
+    expect.anything(),
+  );
+  expect(loadBrand).toHaveBeenCalledOnce();
+});
+
+it("makes the file without a brand when the kit cannot be read", async () => {
+  const { sandbox, run, log } = setup({ loadBrand: () => Promise.reject(new Error("down")) });
+  await run({ code: "open('out/a.txt', 'w')" });
+  expect(sandbox.run).toHaveBeenCalledOnce();
+  expect(log).toHaveBeenCalled();
 });
