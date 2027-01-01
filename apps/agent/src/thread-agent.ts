@@ -211,6 +211,7 @@ async function checkScheduleConnections(
 
 export class ThreadAgent extends Agent<Env> {
   private readonly executor = new SerialJobExecutor();
+  private recentMessageTs: string[] | undefined;
   protected readonly wireTask = wireThread;
   private readonly activity = new ThreadActivity(this.ctx);
   /** Aborts the run in progress when the member presses Stop in Slack. */
@@ -259,10 +260,14 @@ export class ThreadAgent extends Agent<Env> {
         // Slack can deliver one post with different event IDs. The post is recorded when the run
         // ends, so a run the platform cut short (a restart) can be retried by the queue.
         const key = "recent-message-ts";
-        const seen = (await this.ctx.storage.get<string[]>(key)) ?? [];
+        const seen = (this.recentMessageTs ??= (await this.ctx.storage.get<string[]>(key)) ?? []);
         if (seen.includes(messageTs)) return;
-        recorded = () =>
-          this.ctx.storage.put(key, [...seen.slice(1 - recentMessageLimit), messageTs]);
+        recorded = () => {
+          const recent = [...seen.slice(1 - recentMessageLimit), messageTs];
+          // A live agent can still deduplicate if writing the completion record fails.
+          this.recentMessageTs = recent;
+          return this.ctx.storage.put(key, recent);
+        };
 
         const wiring = await this.wireTask(this.env, workspaceId, undefined, inbound);
         const {

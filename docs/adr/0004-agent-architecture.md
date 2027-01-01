@@ -15,8 +15,8 @@ The Cloudflare Agents SDK (`agents`) gives us:
 ## Decision
 Three units, wired as follows:
 
-1. **Ingress Worker** (stateless). It verifies the request signature, deduplicates by event ID, acknowledges within 3 seconds, and enqueues to a **Queue**.
-2. **Queue consumer.** It routes each job to the right agent.
+1. **Ingress Worker** (stateless). It verifies the request signature, acknowledges within 3 seconds, and enqueues to a **Queue**.
+2. **Queue consumer.** It routes each job to the right agent. Before running a Slack message job, it claims the Slack event ID in `WorkspaceAgent` for 24 hours. A retry of the same queue message can reuse that claim. The consumer drops separate queue messages for the same Slack event while the claim is live.
 3. **`WorkspaceAgent`**, one Durable Object per chat workspace (Slack `team_id`). It owns:
    - settings and tool policy
    - MCP connections and their tokens
