@@ -36,14 +36,17 @@ import {
   confirmSchedulePrompt,
   frequencyLines,
   missingSchedule,
+  asCreatorOrAdmin,
   readProfile,
+  visibleTo,
   routeSchedulePrompt,
   scheduleCodingLines,
   scheduleConnectionLines,
   schedulePromptText,
   scheduleQuote,
 } from "./schedule-preview.js";
-import type { ScheduleCommands, ScheduleCommandsStore } from "./schedule-preview.js";
+import type { ScheduleCommands } from "./schedule-preview.js";
+import { jobHelp, jobStarted, manageJob, parseJobCommand } from "./job-commands.js";
 import { shortSlackPrompt } from "./slack-text.js";
 import type { WorkspaceAgent } from "./workspace-agent.js";
 import { webhookRunsPerWindow } from "./workspace-schedules.js";
@@ -63,7 +66,8 @@ export const scheduleHelp =
   `Use \`${commandUsage.setScheduleEnd}\` to set a date or \`${commandUsage.clearScheduleEnd}\` to clear it.` +
   ` To edit a schedule, use \`${commandUsage.setScheduleTask}\`, \`${commandUsage.setScheduleTime}\` or \`${commandUsage.setScheduleModel}\`.` +
   " Use `schedule <id> handover @member` to offer a handover. " +
-  "Use `schedule follow <id>` for result DMs or `schedule unfollow <id>` to stop. DM Carl `schedules` to see what you follow.";
+  "Use `schedule follow <id>` for result DMs or `schedule unfollow <id>` to stop. DM Carl `schedules` to see what you follow. " +
+  jobHelp;
 const noDraft =
   "You don't have an open schedule draft in this thread. Drafts expire after 30 minutes.";
 const webhookSetup =
@@ -177,6 +181,7 @@ async function savedReply(
   { schedule, secret, watchProblem }: SavedSchedule,
 ) {
   const { id, rule, nextFireAt, tz } = schedule;
+  if (schedule.job) return jobStarted(schedule);
   if (rule.kind === "slack") return `Saved schedule ${id}. It will run on matching Slack messages.`;
   if (rule.kind === "github")
     return `Saved schedule ${id}. It will run on matching GitHub events. Carl skips the test run because it needs an event.`;
@@ -221,6 +226,8 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
       : missingDraft;
   }
   if (!explicit) return;
+  const job = parseJobCommand(message.text);
+  if (job) return manageJob(message, deps, job);
   if (/^(schedules|schedule\s+list)$/i.test(command)) return listSchedules(message, deps);
   if (/^schedule\b/i.test(command)) {
     const edit = parseScheduleEdit(command);
@@ -257,18 +264,13 @@ export async function scheduleCommand(message: InboundMessage, deps: ScheduleCom
   return draftSchedule(message, deps);
 }
 
-/** What `schedules` shows this member: their own, this channel's, or all for an admin. */
-async function visibleTo(message: InboundMessage, deps: ScheduleCommands) {
-  const { workspaceId, channelId, userId: memberId } = message;
-  const { isAdmin } = await readProfile(deps, message);
-  return { workspaceId, orgId: deps.orgId, channelId, memberId, isAdmin };
-}
-
 export async function listSchedules(message: InboundMessage, deps: ScheduleCommands) {
   const scope = await visibleTo(message, deps);
   const store = await deps.store();
   const schedules = await store.listWorkspaceSchedules(scope);
-  const lines = schedules.map((schedule) => listLine(schedule, scope.memberId));
+  // Jobs have their own list.
+  const plain = schedules.filter(({ job }) => job === null);
+  const lines = plain.map((schedule) => listLine(schedule, scope.memberId));
   if (message.trigger === "direct" && message.channelId.startsWith("D")) {
     const followed = await store.listFollowedSchedules(scope);
     if (followed.length) lines.push(`Following: ${followed.map((id) => `\`${id}\``).join(", ")}`);
@@ -307,25 +309,6 @@ export async function scheduleRuns(message: InboundMessage, deps: ScheduleComman
     );
   }
   return [...lines, ...runs.map((run) => runLine(run, tz))].join("\n");
-}
-
-type ChangeScope = Omit<ScheduleChange, "action" | "isAdmin">;
-
-/** Tries a change as the member, then as an admin if the creator check refused it. */
-async function asCreatorOrAdmin<Result>(
-  message: InboundMessage,
-  deps: ScheduleCommands,
-  scheduleId: string,
-  change: (store: ScheduleCommandsStore, scope: ChangeScope, isAdmin: boolean) => Promise<Result>,
-  refused: (result: Result) => boolean,
-) {
-  const store = await deps.store();
-  const { workspaceId, userId: memberId } = message;
-  const scope = { workspaceId, orgId: deps.orgId, scheduleId, memberId };
-  const result = await change(store, scope, false);
-  if (refused(result) && (await readProfile(deps, message)).isAdmin)
-    return change(store, scope, true);
-  return result;
 }
 
 export async function changeSchedule(

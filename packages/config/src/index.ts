@@ -132,7 +132,7 @@ function requireGitHubFields<Env>(
   }
 }
 
-const agentUrl = optionalSecret.pipe(
+const optionalOrigin = optionalSecret.pipe(
   z
     .url()
     .transform((value) => new URL(value))
@@ -149,6 +149,12 @@ const agentUrl = optionalSecret.pipe(
     .transform((url) => url.origin)
     .optional(),
 );
+
+/** Cookies can reach sub- and superdomains, so pages may live on neither. */
+function related(a: string, b: string) {
+  const [first, second] = [new URL(a).hostname, new URL(b).hostname];
+  return first === second || first.endsWith(`.${second}`) || second.endsWith(`.${first}`);
+}
 
 /** Each vendor's pre-registered OAuth client, when both of its variables are set. */
 function mcpOAuthClients(env: Readonly<Record<string, unknown>>) {
@@ -169,7 +175,8 @@ function mcpOAuthClients(env: Readonly<Record<string, unknown>>) {
 
 const mcpFields = z
   .object({
-    CARL_AGENT_URL: agentUrl,
+    CARL_AGENT_URL: optionalOrigin,
+    CARL_PAGES_URL: optionalOrigin,
     MCP_TOKEN_ENCRYPTION_KEY: optionalSecret.pipe(slackTokenEncryptionKey.optional()),
     MCP_ALLOW_PRIVATE_HOSTS: z.literal("true").optional().catch(undefined).transform(Boolean),
     ...Object.fromEntries(
@@ -180,9 +187,11 @@ const mcpFields = z
       ]),
     ),
   })
-  .transform(({ CARL_AGENT_URL, MCP_TOKEN_ENCRYPTION_KEY, MCP_ALLOW_PRIVATE_HOSTS, ...env }) => ({
+  .transform(({ CARL_AGENT_URL, CARL_PAGES_URL, MCP_TOKEN_ENCRYPTION_KEY, ...env }) => ({
     /** The agent's public origin, for links Carl gives out such as schedule webhook URLs. */
     agentUrl: CARL_AGENT_URL,
+    /** The origin Carl publishes pages on, and nothing else (ADR 0057). Unset turns pages off. */
+    pagesUrl: CARL_PAGES_URL,
     /** Also seals model keys saved from App Home; needs no agent origin. */
     secretsKey: MCP_TOKEN_ENCRYPTION_KEY,
     mcp:
@@ -190,7 +199,7 @@ const mcpFields = z
         ? {
             baseUrl: CARL_AGENT_URL,
             secret: MCP_TOKEN_ENCRYPTION_KEY,
-            allowPrivate: MCP_ALLOW_PRIVATE_HOSTS,
+            allowPrivate: env.MCP_ALLOW_PRIVATE_HOSTS,
             oauthClients: mcpOAuthClients(env),
           }
         : undefined,
@@ -210,7 +219,7 @@ const agentFields = {
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 };
 
-const agentEnv = z.intersection(
+const agentFieldsByMode = z.intersection(
   mcpFields,
   z.intersection(
     z.discriminatedUnion("CARL_MODE", [
@@ -300,6 +309,19 @@ const agentEnv = z.intersection(
       }),
   ),
 );
+
+const agentEnv = agentFieldsByMode.superRefine((env, context) => {
+  const { pagesUrl, agentUrl } = env;
+  if (!pagesUrl) return;
+  const fail = (path: string, message: string) => {
+    context.addIssue({ code: "custom", path: [path], message });
+  };
+  const webUrl = env.CARL_MODE === "hosted" ? env.CARL_WEB_URL : undefined;
+  if (env.CARL_MODE === "hosted" && !webUrl)
+    fail("CARL_WEB_URL", "Members open hosted pages through the web app's sign-in");
+  if ([agentUrl, webUrl].some((url) => url && related(url, pagesUrl)))
+    fail("CARL_PAGES_URL", "Pages need a host that shares no cookies with Carl's own");
+});
 
 const stripeEnv = z.object({
   STRIPE_SECRET_KEY: secret,

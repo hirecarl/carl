@@ -1,3 +1,4 @@
+import { brandChange, brandNotices } from "./workspace-brand.js";
 import { memberId } from "@carl/core";
 import type { Logger, MemberId, WorkspaceId } from "@carl/core";
 import { providerKeySavedNotice } from "@carl/slack";
@@ -22,6 +23,7 @@ export const settingsChange = z.discriminatedUnion("kind", [
     members: chosenMembersInput,
   }),
   z.object({ kind: z.literal("instructions"), text: workspaceInstructionsInput }),
+  brandChange.pick({ text: true, logo: true }).extend({ kind: z.literal("brand-kit") }),
   z.object({ kind: z.literal("model"), value: modelChange.shape.value }),
   z.object({ kind: z.literal("mode"), mode: z.enum(["credits", "own"]) }),
   z.object({ kind: z.literal("save-key"), provider: keyProvider, key: z.string().max(512) }),
@@ -38,6 +40,7 @@ type SettingsStore = Pick<
   | "setAlwaysAllow"
   | "setChosenMembers"
   | "setWorkspaceInstructions"
+  | "setBrandKit"
   | "setDefaultModel"
   | "setAiMode"
   | "saveModelKey"
@@ -67,6 +70,8 @@ export async function changeSettings(
         ? "Saved who can use Carl."
         : "Only a Slack workspace admin or owner can change this setting.";
     }
+    case "brand-kit":
+      return brandNotices(await store.setBrandKit({ ...by, text: action.text, logo: action.logo }));
     case "instructions":
       await store.setWorkspaceInstructions({ ...by, text: action.text });
       return "Workspace instructions saved.";

@@ -82,6 +82,8 @@ With the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on
 
 Ask Carl to make an image, change one he made earlier in the thread, or read a text aloud. This needs a Google or OpenAI key for images and a Google key for audio. See [images and audio](apps/agent/README.md#images-and-audio).
 
+With an [address for pages](apps/agent/README.md#publish-web-pages) set, ask Carl to publish a report as a web page. The link stays the same when he updates it. Only your workspace can open it until you approve sharing it with anyone who has the link.
+
 With the [cloud browser](apps/agent/README.md#let-carl-use-websites) enabled, Carl can use a website that has no connection. He asks before he submits anything, and you can watch, take over to sign in, and hand it back.
 
 ## Try it
@@ -104,6 +106,14 @@ Carl makes the change on a new branch, opens a pull request, and posts the link 
 
 Carl reads your Linear workspace and replies with a text summary in the thread.
 
+For a weekly pulse with a chart, connect GitHub, Stripe or both, then send this. The chart needs the [analysis sandbox](apps/agent/README.md#4-enable-coding-and-analysis-on-workers-paid).
+
+```text
+@Carl every Friday at 16:00 use github and stripe: write our weekly pulse with one chart, and say what is missing
+```
+
+If you have only one of them, name only that one. Hosted Carl also has a ready-made **Weekly pulse** task on the dashboard.
+
 **3. Scheduled post.**
 
 ```text
@@ -119,6 +129,8 @@ To choose a model for this schedule, use `@Carl every Monday at 9 with claude-op
 For a temporary schedule, put `until Jan 31` after the time and before the comma. Carl runs it through that date in your Slack time zone.
 
 Use `@Carl schedules` to find the ID of a schedule you created. Change it with `@Carl schedule <id> task: <new task>`, `@Carl schedule <id> time: <new timing>` or `@Carl schedule <id> model <model id|default>`. Reply `confirm` in the preview's thread to save the change.
+
+For a goal that takes days, tell Carl what you want and when it is done, such as `@Carl work on getting a price from all ten suppliers by Jan 31, and spend at most $20`. He posts a plan for you to `confirm`. See [Jobs](apps/agent/README.md#jobs).
 
 **4. Notes to action items.** Needs no integrations.
 

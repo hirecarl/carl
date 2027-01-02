@@ -6,6 +6,7 @@ export type ErrorCode =
   | "installation_conflict"
   | "not_installed"
   | "spend_limit"
+  | "job_limit"
   | "plan_inactive"
   | "sandbox_limit"
   | "tool_limit"
@@ -76,6 +77,14 @@ export class NotInstalledError extends CarlError<"not_installed"> {
 export class SpendLimitError extends CarlError<"spend_limit"> {
   constructor(readonly scope: "workspace" | "member") {
     super("spend_limit", `Monthly ${scope} spend limit reached`);
+  }
+}
+
+/** The job's next step could cost more than what is left under its cap (ADR 0056). */
+export class JobLimitError extends CarlError<"job_limit"> {
+  /** `cap` is the formatted amount. */
+  constructor(readonly cap: string) {
+    super("job_limit", "The job reached its spending cap");
   }
 }
 

@@ -33,6 +33,7 @@ function loopProject(mode: "hosted" | "selfhost") {
           bindings: {
             ...bindings,
             CARL_MODE: mode,
+            CARL_PAGES_URL: "https://carl-pages.test",
             GITHUB_WEBHOOK_SECRET: "fixture-github-webhook-secret",
             ...(mode === "hosted"
               ? {
@@ -47,8 +48,8 @@ function loopProject(mode: "hosted" | "selfhost") {
                 }
               : {
                   SLACK_BOT_TOKEN: "fixture-slack-bot",
-                  MONTHLY_CAP_USD: "0.1",
-                  DEFAULT_MEMBER_LIMIT_USD: "0.05",
+                  MONTHLY_CAP_USD: "0.2",
+                  DEFAULT_MEMBER_LIMIT_USD: "0.1",
                 }),
           },
         },
@@ -62,9 +63,11 @@ function loopProject(mode: "hosted" | "selfhost") {
         "test/schedule-edit.test.ts",
         "test/spend-loop.test.ts",
         "test/schedule-mcp.test.ts",
+        "test/jobs.test.ts",
         "test/connections-api.test.ts",
         "test/public-api.test.ts",
         "test/wipe.test.ts",
+        "test/pages.test.ts",
       ],
     },
   });
@@ -76,10 +79,17 @@ const localBrowser = defineProject({
     cloudflareTest({
       wrangler,
       remoteBindings: false,
-      miniflare: { bindings, browserRendering: { binding: "BROWSER" } },
+      miniflare: {
+        bindings: {
+          ...bindings,
+          SLACK_BOT_TOKEN: "fixture-slack-bot",
+          CARL_PAGES_URL: "https://carl-pages.test",
+        },
+        browserRendering: { binding: "BROWSER" },
+      },
     }),
   ],
-  test: { name: "browser", include: ["test/local-browser.test.ts"] },
+  test: { name: "browser", include: ["test/local-browser.test.ts", "test/pages-browser.test.ts"] },
 });
 
 export default defineConfig({
@@ -101,7 +111,7 @@ export default defineConfig({
               bindings: {
                 ...bindings,
                 SLACK_BOT_TOKEN: "fixture-slack-bot",
-                MONTHLY_CAP_USD: "0.05",
+                MONTHLY_CAP_USD: "0.1",
                 KNOWLEDGE_MODEL_ID: "claude-haiku-5-5",
                 // Pre-registered OAuth clients. Asana stays unset for the "not set up" path.
                 MCP_GOOGLE_CLIENT_ID: "fixture-google-client",
@@ -121,9 +131,12 @@ export default defineConfig({
             "test/schedule-edit.test.ts",
             "test/spend-loop.test.ts",
             "test/schedule-mcp.test.ts",
+            "test/jobs.test.ts",
             "test/connections-api.test.ts",
             "test/public-api.test.ts",
             "test/wipe.test.ts",
+            "test/pages.test.ts",
+            "test/pages-browser.test.ts",
             "test/media-loop.test.ts",
             "test/wrangler-config.test.ts",
             "test/local-browser.test.ts",

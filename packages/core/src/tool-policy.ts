@@ -110,11 +110,13 @@ const carlReads = new Set<CarlToolName>([
   "list_schedule_runs",
   "list_memory",
 ]);
-const carlDestructive: Partial<Record<CarlToolName, string>> = {
-  manage_connection: "disconnect",
-  manage_schedule: "delete",
-  schedule_webhook: "delete",
-  change_memory: "delete",
+/** Actions that delete something, or that let a job spend more or do something else. */
+const carlAsks: Partial<Record<CarlToolName, readonly string[]>> = {
+  manage_connection: ["disconnect"],
+  manage_schedule: ["delete"],
+  schedule_webhook: ["delete"],
+  change_memory: ["delete"],
+  manage_job: ["end", "set_cap", "set_end_date", "set_goal", "set_rhythm"],
 };
 
 /** The policy for one of Carl's own tools and the action it was called with. */
@@ -123,9 +125,10 @@ export function decideCarlToolPolicy(
   action: string | undefined,
   task: PolicyTaskState,
 ): ToolPolicy {
-  if (carlReads.has(tool)) return "auto";
+  if (carlReads.has(tool) || (tool === "manage_job" && (action === "list" || action === "view")))
+    return "auto";
   // Later tasks follow a skill's text, so a member always sees it before it is saved (ADR 0047).
   if (tool === "change_skill") return "ask";
-  if (action !== undefined && carlDestructive[tool] === action) return "ask";
+  if (action !== undefined && carlAsks[tool]?.includes(action)) return "ask";
   return task.readUntrusted ? "ask" : "auto";
 }

@@ -43,7 +43,7 @@ const unexpectedRequests: string[] = [];
 
 const { ts, text, user } = slackMention.event;
 const member = memberId.parse(user);
-const initialBalance = 50_000;
+const initialBalance = 100_000;
 const answer = "Reply from the hosted model";
 
 function modelResponse() {
@@ -860,8 +860,8 @@ it.skipIf(Boolean(env.DB))(
         kind: "sandbox",
         maxCost: coding.quoteSandbox(seconds),
       });
-    await expect(reserve(3_000)).rejects.toMatchObject({ scope: "member" });
-    await expect(reserve(6_000)).rejects.toMatchObject({ scope: "workspace" });
+    await expect(reserve(6_000)).rejects.toMatchObject({ scope: "member" });
+    await expect(reserve(12_000)).rejects.toMatchObject({ scope: "workspace" });
   },
 );
 

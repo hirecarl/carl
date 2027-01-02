@@ -28,6 +28,15 @@ function usable(task: ReadyMadeTask, connections: readonly Connected[]) {
     .map(({ id, name, preset, private: personal }) => ({ id, name, preset, personal }));
 }
 
+/** The connections the form starts with ticked. */
+function preselected({ tools, together }: ReadyMadeTask, connections: ReturnType<typeof usable>) {
+  if (!tools.length) return [];
+  const picked = together
+    ? tools.flatMap((tool) => connections.find(({ preset }) => preset === tool) ?? [])
+    : connections.slice(0, 1);
+  return picked.map(({ id }) => id);
+}
+
 /** The services a task works with, without any this Carl can't sign in to yet. */
 function services({ tools }: ReadyMadeTask, notSetUp: readonly McpPreset[]) {
   return tools
@@ -72,6 +81,7 @@ export async function newTaskPage(request: Request, web: Services, id: string) {
     task,
     tools: services(task, listed.notSetUp),
     connections: usable(task, listed.connections),
+    preselected: preselected(task, usable(task, listed.connections)),
     tz: defaults.tz,
     cost: defaults.cost,
     models: defaults.models,

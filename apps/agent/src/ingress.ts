@@ -8,6 +8,7 @@ import { mascotUrl, publishHome } from "./home-tab.js";
 import { routeInteraction } from "./interactivity/router.js";
 import { isCodingMessage, queueJob, threadAgentName, withinAckBudget } from "./job.js";
 import { mcpRoutes } from "./mcp/routes.js";
+import { pagesHost } from "./pages/routes.js";
 import { publicApi } from "./public-api/routes.js";
 import { scheduleWebhooks } from "./schedule-webhooks.js";
 import { welcomeSelfHost } from "./self-host-welcome.js";
@@ -22,6 +23,8 @@ const noRetry = { "x-slack-no-retry": "1" };
 const slackScheduleLookupBudgetMs = 500;
 
 export const ingress = new Hono<{ Bindings: Env }>();
+// First: the address for pages never answers Slack, setup, MCP or API requests.
+ingress.use(pagesHost);
 ingress.route("/", setup);
 ingress.route("/", mcpRoutes);
 ingress.route("/", scheduleWebhooks);

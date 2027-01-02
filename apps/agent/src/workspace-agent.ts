@@ -47,6 +47,8 @@ import type {
   MicroUsd,
   ModelProvider,
   OrgId,
+  PageChange,
+  PageDraft,
   Reservation,
   ReservationId,
   SpendRequest,
@@ -72,6 +74,8 @@ import { recordGitHubDelivery, readGitHubDelivery } from "./github-delivery-stat
 import { apiAccessChange, apiCaller, apiJob, isApiTask } from "./public-api/contracts.js";
 import type { ApiJob, ApiResult, apiRequest } from "./public-api/contracts.js";
 import { WorkspaceApi } from "./public-api/workspace-api.js";
+import { WorkspacePages, pageCaller, pageOperation, ticketMs } from "./pages/store.js";
+import type { PageActor, PageCaller, PageOperation } from "./pages/store.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import {
   KnowledgeRuntime,
@@ -170,7 +174,7 @@ import {
   auditExportRequest,
   auditRequest,
 } from "./workspace-audit.js";
-import type { ApprovalAudit } from "./workspace-audit.js";
+import type { ApprovalAudit, RecordSetting } from "./workspace-audit.js";
 import { WorkspaceAutoTopUp, autoTopUpChange } from "./workspace-auto-top-up.js";
 import { WorkspaceContext } from "./workspace-context.js";
 import {
@@ -195,7 +199,12 @@ import type { MemoryChange, MemoryScope, MemorySource } from "./workspace-memory
 import { handoverDetails } from "./schedule-handover-card.js";
 import { updateWelcome } from "./self-host-welcome-state.js";
 import type { WelcomeOperation } from "./self-host-welcome-state.js";
+import { WorkspaceBrand, brandChange, brandHome } from "./workspace-brand.js";
+import type { BrandSave } from "./workspace-brand.js";
+import { homeSchedules } from "./home-schedules.js";
 import { WorkspaceSchedules } from "./workspace-schedules.js";
+import type { TimerKind } from "./workspace-schedules.js";
+import { jobAnswer, jobChange, jobSave, jobWait, jobWaitEnd } from "./job-records.js";
 import { WorkspaceSettings, chosenMembersInput } from "./workspace-settings.js";
 import { WorkspaceWipe } from "./workspace-wipe.js";
 import { permalinkThread } from "./schedule-report.js";
@@ -242,7 +251,14 @@ type ReserveResult =
   | { kind: "plan_inactive" }
   | { kind: "sandbox_limit"; limit: number }
   | { kind: "tool_limit"; limit: number }
+  | { kind: "job_limit"; cap: MicroUsd }
   | { kind: "not_installed" };
+
+const timerCallbacks = {
+  clock: "fireSchedule",
+  cadence: "fireCadence",
+  job: "fireJob",
+} as const satisfies Record<TimerKind, string>;
 
 /** Whether a member's task may start, answered before anything is reserved. */
 export type TaskAdmission =
@@ -310,12 +326,14 @@ export class WorkspaceAgent extends Agent<Env> {
   private settings?: {
     home: WorkspaceHome;
     storage: WorkspaceSettings;
+    brand: WorkspaceBrand;
     slackAdmin: (member: MemberId) => Promise<boolean>;
     admins: ReturnType<typeof workspaceAdmins>;
     currentOrg: () => Promise<OrgId | undefined>;
   };
   private autoTopUp?: WorkspaceAutoTopUp;
   private api?: WorkspaceApi;
+  private pages?: WorkspacePages;
   private skills?: WorkspaceSkills;
   private readonly wipe = new WorkspaceWipe(this.ctx.storage);
   private wipeDeps?: Parameters<WorkspaceWipe["tick"]>[0];
@@ -459,9 +477,11 @@ export class WorkspaceAgent extends Agent<Env> {
           const recipients = (await admins.list())
             .filter((member) => member !== creator)
             .slice(0, 5);
-          let action = "Recreate or delete the schedule.";
+          const kind = schedule.job ? "job" : "schedule";
+          let action = `Recreate or ${schedule.job ? "end" : "delete"} the ${kind}.`;
           if (
             status !== "done" &&
+            !schedule.job &&
             !schedule.channelId.startsWith("D") &&
             !schedule.connectionIds.some((id) =>
               this.integrations?.isPrivateConnection(id, schedule.orgId ?? undefined),
@@ -477,8 +497,8 @@ export class WorkspaceAgent extends Agent<Env> {
           }
           const outcome =
             status === "done"
-              ? `Carl skipped a run of finished schedule ${id}`
-              : `Carl paused schedule ${id}`;
+              ? `Carl skipped a run of finished ${kind} ${id}`
+              : `Carl paused ${kind} ${id}`;
           const text = `${outcome} because its owner ${why}. ${action}`;
           for (const member of recipients) {
             try {
@@ -561,14 +581,13 @@ export class WorkspaceAgent extends Agent<Env> {
         const defaultModel = model ?? { provider: config.MODEL_PROVIDER, id: config.MODEL_ID };
         return { role, choices, defaultModel };
       },
-      arm: async (payload, repeating) =>
+      jobSpend: (owner, id) => this.spendFor(account).ledger.spentOn(owner, `schedule:${id}:`),
+      arm: async (payload, timer) =>
         (
-          await this.schedule(
-            new Date(payload.occurrence),
-            repeating ? "fireCadence" : "fireSchedule",
-            payload,
-            { idempotent: true, retry: { maxAttempts: 3 } },
-          )
+          await this.schedule(new Date(payload.occurrence), timerCallbacks[timer], payload, {
+            idempotent: true,
+            retry: { maxAttempts: 3 },
+          })
         ).id,
       paused: () => carlPaused(this.env),
       cancel: (id) => this.cancelSchedule(id),
@@ -597,20 +616,41 @@ export class WorkspaceAgent extends Agent<Env> {
       logger,
     });
     this.planUrl = mode.topUpUrl;
+    // Throws when the entry can't be saved, so a change and its entry succeed or fail together.
+    const auditOrFail: RecordSetting = (org, actor, detail) => {
+      const entry = { id: crypto.randomUUID(), at: Date.now(), actor, detail, link: null };
+      this.audit.record(org, entry);
+    };
+    // Also without an address for pages, so pages from before still expire and are deleted.
+    this.pages = new WorkspacePages({
+      storage: this.ctx.storage,
+      workspace: account,
+      pagesUrl: config.pagesUrl,
+      signIn: config.CARL_MODE === "hosted",
+      currentOrg,
+      mayOpen: async (member) => {
+        const role = await chat.memberRole(account, member);
+        return (role === "admin" || role === "member") && this.mayUseCarl(account, member);
+      },
+      isPublicChannel: async (channelId) => {
+        try {
+          const channel = await new SlackChannels((await mode.credentials(account)).token).info(
+            channelId,
+          );
+          return channel?.id === channelId && channel.is_ext_shared !== true;
+        } catch (error) {
+          logger.warn("pages.channel.lookup_failed", { code: errorCode(error) });
+          return false;
+        }
+      },
+      audit: auditOrFail,
+    });
     this.api = new WorkspaceApi({
       storage: this.ctx.storage,
       workspace: account,
       logger,
       currentOrg,
-      audit: (org, actor, detail) => {
-        this.audit.record(org, {
-          id: crypto.randomUUID(),
-          at: Date.now(),
-          actor,
-          detail,
-          link: null,
-        });
-      },
+      audit: auditOrFail,
       role: (member) => chat.memberRole(account, member),
       mayUse: (member) => this.mayUseCarl(account, member),
       refusal: async () => {
@@ -725,6 +765,7 @@ export class WorkspaceAgent extends Agent<Env> {
     const settings = new WorkspaceSettings(this.sql.bind(this));
     this.settings = {
       storage: settings,
+      brand: new WorkspaceBrand(this.sql.bind(this)),
       slackAdmin: (member) =>
         chat.isWorkspaceAdmin(account, member).catch((error: unknown) => {
           logger.warn("admins.lookup_failed", { code: errorCode(error) });
@@ -1233,6 +1274,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.audit.cleanup();
     this.skills?.cleanup();
     this.api?.cleanup();
+    this.pages?.cleanup();
     const schedules = this.schedulesFor();
     await schedules.cleanup(now);
     await schedules.unread.cleanup(now);
@@ -1273,6 +1315,7 @@ export class WorkspaceAgent extends Agent<Env> {
       orgId: org,
       threadTs: null,
       endAt: null,
+      job: null,
     });
   }
 
@@ -1335,12 +1378,13 @@ export class WorkspaceAgent extends Agent<Env> {
           channelId,
           connectionIds,
           orgId,
+          job,
         }) => {
           const own = creator === parsed.memberId;
           return {
             id,
             prompt: own ? prompt : shortSchedulePrompt(prompt),
-            schedule: describeSchedule(rule),
+            schedule: `${job ? "Job. " : ""}${describeSchedule(rule)}`,
             tz,
             status,
             nextFireAt,
@@ -1380,6 +1424,49 @@ export class WorkspaceAgent extends Agent<Env> {
   claimApiTask(raw: ApiJob) {
     const job = apiJob.parse(raw);
     return this.owned(job.workspaceId, this.api, "Workspace API").claim(job);
+  }
+
+  // ---- Published pages (ADR 0057). ----
+
+  publishPage(actor: PageActor, draft: PageDraft) {
+    return this.pagesFor(actor.workspaceId).publish(actor, draft);
+  }
+
+  readPage(actor: PageActor, id: string | undefined, offset: number) {
+    return this.pagesFor(actor.workspaceId).read(actor, id, offset);
+  }
+
+  /** `approved` is set only by a thread that runs a member's approval. */
+  changePage(actor: PageActor, change: PageChange, approved: boolean) {
+    return this.pagesFor(actor.workspaceId).change(actor, change, approved);
+  }
+
+  async pagesOverview(raw: PageCaller) {
+    const caller = pageCaller.parse(raw);
+    const admin = await this.isWorkspaceAdmin(caller.workspaceId, caller.memberId);
+    return { admin, ...this.pagesFor(caller.workspaceId).overview(caller, admin) };
+  }
+
+  async operatePage(raw: PageCaller, operation: PageOperation) {
+    const caller = pageCaller.parse(raw);
+    const admin = await this.isWorkspaceAdmin(caller.workspaceId, caller.memberId);
+    return this.pagesFor(caller.workspaceId).operate(caller, admin, pageOperation.parse(operation));
+  }
+
+  pageTicket(raw: PageCaller, page: string, from: keyof typeof ticketMs) {
+    const caller = pageCaller.parse(raw);
+    return this.pagesFor(caller.workspaceId).ticket(caller, page, ticketMs[from]);
+  }
+
+  /** What a browser sees at a page's link. Nothing while a wipe runs. */
+  openPage(slug: string, ticket: string | undefined, latest: boolean) {
+    return this.wipe.blocks() ? undefined : this.pages?.open(slug, ticket, latest);
+  }
+
+  private pagesFor(workspace: WorkspaceId) {
+    if (this.wipe.blocks()) throw new ValidationError("This workspace's data is being deleted");
+    if (!this.config.pagesUrl) throw new ConfigError("CARL_PAGES_URL isn't set");
+    return this.owned(workspace, this.pages, "Workspace pages");
   }
 
   /** For the dashboard, which checks that the caller is an active full member. */
@@ -1509,6 +1596,41 @@ export class WorkspaceAgent extends Agent<Env> {
   /** Timers of interval and watch schedules. See `ScheduleServices.arm`. */
   fireCadence(payload: ScheduleOccurrence, timer?: { id: string }) {
     return this.fireSchedule(payload, timer);
+  }
+
+  /** Timers of jobs. See `TimerKind`. */
+  fireJob(payload: ScheduleOccurrence, timer?: { id: string }) {
+    return this.fireSchedule(payload, timer);
+  }
+
+  jobStatus(request: ScheduleLookup) {
+    const { workspaceId, scheduleId } = scheduleLookup.parse(request);
+    return Promise.resolve(this.schedulesFor(workspaceId).jobs.view(scheduleId));
+  }
+
+  saveJob(raw: z.input<typeof jobSave>) {
+    const request = jobSave.parse(raw);
+    return this.schedulesFor(request.workspaceId).saveJob(request);
+  }
+
+  waitForJobApproval(raw: z.input<typeof jobWait>) {
+    const request = jobWait.parse(raw);
+    this.schedulesFor(request.workspaceId).jobs.wait(request);
+  }
+
+  endJobWait(raw: z.input<typeof jobWaitEnd>) {
+    const request = jobWaitEnd.parse(raw);
+    return this.schedulesFor(request.workspaceId).endJobWait(request);
+  }
+
+  answerJob(raw: z.input<typeof jobAnswer>) {
+    const request = jobAnswer.parse(raw);
+    return this.schedulesFor(request.workspaceId).answerJob(request);
+  }
+
+  changeJob(raw: z.input<typeof jobChange>) {
+    const request = jobChange.parse(raw);
+    return this.schedulesFor(request.workspaceId).changeJob(request);
   }
 
   offerScheduleHandover(raw: z.input<typeof handoverRequest>) {
@@ -1742,6 +1864,7 @@ export class WorkspaceAgent extends Agent<Env> {
     this.audit.clear(removedOrg, reinstall);
     this.skills?.clear(removedOrg, reinstall);
     this.api?.clear(removedOrg, reinstall);
+    this.pages?.clear(removedOrg, reinstall);
     this.schedulesFor(workspace).unread.clear(removedOrg ?? null, reinstall);
     await this.stopIdleKnowledge(knowledge);
     // The rest of a hosted workspace's data follows, unless Carl is already back (ADR 0060).
@@ -1821,6 +1944,12 @@ export class WorkspaceAgent extends Agent<Env> {
         taskId: spend.taskId,
         maxMicroUsd: reservation.request.maxCost,
       });
+      // Checked with this hold in the ledger, so steps that run at once can't pass the cap together.
+      const cap = this.schedules?.jobs.overCap(spend.taskId);
+      if (cap !== undefined) {
+        await this.release(reservation.id, expectedOrg);
+        return { kind: "job_limit", cap };
+      }
       return { kind: "reserved", reservation };
     } catch (error) {
       if (error instanceof SpendLimitError) {
@@ -2065,7 +2194,14 @@ export class WorkspaceAgent extends Agent<Env> {
       memberId: member,
       includeWorkspace: isAdmin,
     });
-    const state = await home.state(member, isAdmin, spend);
+    const org = await this.settingsFor(workspace).currentOrg();
+    const state = {
+      ...(await home.state(member, isAdmin, spend)),
+      // Hosted admins edit the brand kit on the web dashboard.
+      ...(isAdmin &&
+        this.config.CARL_MODE === "selfhost" && { brand: brandHome(this.brandKit(workspace)) }),
+      schedules: homeSchedules(this.schedulesFor(workspace), workspace, org, member),
+    };
     const autoTopUp = isAdmin ? await this.autoTopUp?.home(Date.now()) : undefined;
     const withTopUp = autoTopUp ? { ...state, autoTopUp } : state;
     // Receipts are hosted only, and each member sees their own.
@@ -2131,6 +2267,23 @@ export class WorkspaceAgent extends Agent<Env> {
   setDefaultModel(change: z.input<typeof modelChange>) {
     const parsed = modelChange.parse(change);
     return this.settingsFor(parsed.workspaceId).home.setModel(parsed);
+  }
+
+  /** Thread wiring and the settings pages. Callers that show it check for an admin first. */
+  brandKit(workspace: WorkspaceId) {
+    return this.settingsFor(workspaceId.parse(workspace)).brand.get();
+  }
+
+  /** Saves the brand kit for an admin (ADR 0061). */
+  async setBrandKit(raw: z.input<typeof brandChange>): Promise<BrandSave> {
+    const change = brandChange.parse(raw);
+    const settings = this.settingsFor(change.workspaceId);
+    if (!(await settings.admins.isAdmin(change.setBy))) return { kind: "forbidden" };
+    const org = await settings.currentOrg();
+    const result = settings.brand.save(change, Date.now());
+    if (result.kind === "saved")
+      this.audit.setting(org, change.setBy, { kind: "brand_kit", cleared: result.cleared });
+    return result;
   }
 
   workspaceInstructions(workspace: WorkspaceId) {

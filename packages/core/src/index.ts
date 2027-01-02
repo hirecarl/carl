@@ -1,5 +1,9 @@
 export * from "./agent/code-task.js";
 export * from "./agent/run-task.js";
+export { brandImageNote, brandLimits, brandNote, brandText, readLogo } from "./brand.js";
+export type { BrandKit, BrandLogo, BrandText } from "./brand.js";
+export { question, questionText, taskQuestion } from "./agent/question-tool.js";
+export type { Question, QuestionAsker } from "./agent/question-tool.js";
 export { replySummary } from "./agent/reply-summary.js";
 export * from "./analysis.js";
 export { graceNudge, planMessage } from "./agent/task-helpers.js";
@@ -22,6 +26,7 @@ export * from "./log.js";
 export * from "./media.js";
 export * from "./model.js";
 export * from "./money.js";
+export * from "./pages.js";
 export * from "./telemetry.js";
 export * from "./tool-policy.js";
 export * from "./abort.js";
@@ -36,6 +41,7 @@ export {
   parseScheduleEndDate,
   resolveScheduleModel,
   schedulePrompt,
+  scheduleNotesLimit,
 } from "./schedule/parse.js";
 export {
   describeInterval,
@@ -69,7 +75,9 @@ export type { RestCredential, RestRequest, RestTarget, RestToolRow } from "./res
 export * from "./sealed-envelope.js";
 export * from "./agent/mcp-task.js";
 export { readPage, resultHandle, taskResultLimit } from "./agent/task-results.js";
-export { scheduleNotesLimit, scheduleWebhookBodyLimit } from "./agent/schedule-tools.js";
+export { jobDoneWhen, jobLimits, jobStep, jobUpdate } from "./agent/job-tools.js";
+export type { JobCommands, JobRun, JobStep, JobUpdate } from "./agent/job-tools.js";
+export { scheduleWebhookBodyLimit } from "./agent/schedule-tools.js";
 export type { ResultReadOptions, ResultStore } from "./agent/task-results.js";
 export type { CarlCommands } from "./agent/carl-tools.js";
 export { runApprovedCarlCall } from "./agent/carl-tools.js";

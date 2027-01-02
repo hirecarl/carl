@@ -72,10 +72,10 @@ export async function createScheduleFixture(
       memberId: creator,
       taskId: taskId.parse("fixture-member-spend"),
       kind: "model",
-      maxCost: microUsd(50_000),
+      maxCost: microUsd(100_000),
     });
     if (hold.kind !== "reserved") throw new Error("Could not seed member spend");
-    await workspace.settle(hold.reservation.id, microUsd(50_000));
+    await workspace.settle(hold.reservation.id, microUsd(100_000));
   }
   const scope = { workspaceId: team, orgId: org };
 

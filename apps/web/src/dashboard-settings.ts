@@ -1,4 +1,4 @@
-import { WORKSPACE_INSTRUCTIONS_LIMIT, memberId, workspaceId } from "@carl/core";
+import { WORKSPACE_INSTRUCTIONS_LIMIT, brandLimits, memberId, workspaceId } from "@carl/core";
 import { MAX_LEARNING_CHANNELS } from "@carl/slack";
 import { z } from "zod";
 import {
@@ -28,6 +28,25 @@ const setting = z.discriminatedUnion("kind", [
     mode: z.enum(["everyone", "chosen"]),
     members: z.array(memberId).max(100),
   }),
+  z
+    .object({
+      kind: z.literal("brand-kit"),
+      colors: z.string().max(100),
+      font: z.string().max(200),
+      tone: z.string().max(2_000),
+      logo: z.instanceof(File).optional(),
+      removeLogo: z.literal("yes").optional(),
+    })
+    .transform(async ({ kind, logo, removeLogo, ...text }) => ({
+      kind,
+      text,
+      logo: removeLogo
+        ? ("remove" as const)
+        : // A form sends an empty file when none was chosen.
+          logo?.size
+          ? new Uint8Array(await logo.slice(0, brandLimits.logoBytes + 1).arrayBuffer())
+          : undefined,
+    })),
   z.object({
     kind: z.literal("instructions"),
     text: z.string().trim().max(WORKSPACE_INSTRUCTIONS_LIMIT),
@@ -162,7 +181,7 @@ async function dashboardAction(
   if (scope instanceof Response) return scope;
   if (!scope.caller) return { notice: fullMemberRequired };
   const caller = scope.caller;
-  const result = await agentData((): Promise<ActionResult | undefined> => {
+  const result = await agentData(async (): Promise<ActionResult | undefined> => {
     if (page === "schedules") {
       const parsed = schedule.safeParse(fields);
       if (!parsed.success)
@@ -170,8 +189,8 @@ async function dashboardAction(
       const { scheduleId, action } = parsed.data;
       return binding.changeSchedule({ ...caller, action: { scheduleId, action } });
     }
-    const parsed = setting.safeParse(fields);
-    if (!parsed.success) return Promise.resolve({ notice: "Check the value and try again." });
+    const parsed = await setting.safeParseAsync(fields);
+    if (!parsed.success) return { notice: "Check the value and try again." };
     if (parsed.data.kind === "search-learned-facts")
       return searchFacts(binding, caller, parsed.data.query);
     if (parsed.data.kind === "forget-learned-fact") return forgetFact(binding, caller, parsed.data);

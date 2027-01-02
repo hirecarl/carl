@@ -1,10 +1,12 @@
 import {
   InsufficientFundsError,
+  JobLimitError,
   NotInstalledError,
   PlanInactiveError,
   SandboxLimitError,
   SpendLimitError,
   ToolLimitError,
+  formatUsd,
   ValidationError,
   noopTelemetry,
 } from "@carl/core";
@@ -52,6 +54,7 @@ function workspaceBilling(
       if (result.kind === "plan_inactive") throw new PlanInactiveError();
       if (result.kind === "sandbox_limit") throw new SandboxLimitError(result.limit);
       if (result.kind === "tool_limit") throw new ToolLimitError(result.limit);
+      if (result.kind === "job_limit") throw new JobLimitError(formatUsd(result.cap));
       if (result.kind === "not_installed") throw new NotInstalledError();
       return result.reservation;
     },
@@ -150,6 +153,7 @@ export async function wireThread(
     ...(services.topUpUrl === undefined ? {} : { topUpUrl: services.topUpUrl }),
     ...(chosen.instructions ? { workspaceInstructions: chosen.instructions } : {}),
     ...(env.CODE_SANDBOX ? {} : { analysisUnavailable }),
+    brand: async () => (await workspace()).brandKit(workspaceId),
   };
   const sandbox = env.CODE_SANDBOX;
   // One container per thread, shared with coding tasks, which run one at a time with it.
@@ -193,11 +197,14 @@ export async function wireThread(
     mcp,
     model,
     modelChoices: chosen.choices,
+    /** Model and server time cost nothing here, so a job's cap can't hold them back. */
+    ownKey: chosen.ownKey,
     analysis,
     coding: coding && { ...coding, verifyWorkspace },
     media,
     githubSchedules: config.GITHUB_WEBHOOK_SECRET ? github : undefined,
     maxOutputTokens: config.MAX_OUTPUT_TOKENS,
     agentUrl: config.agentUrl,
+    pagesUrl: config.pagesUrl,
   };
 }

@@ -572,3 +572,133 @@ it("lets an admin choose who may use Carl and shows others a Home without settin
   await expect(stub.chosenMembers(team)).resolves.toBeNull();
   await expect(stub.mayUseCarl(team, member)).resolves.toBe(true);
 });
+
+async function savedSchedule(team: WorkspaceId, creator: typeof member, prompt: string) {
+  const result = await (
+    await workspace(team)
+  ).createSchedule({
+    workspaceId: team,
+    memberId: creator,
+    channelId: "C0REPORTS",
+    tz: "Europe/London",
+    rule: { kind: "weekly", days: [1], time: "09:00" },
+    prompt,
+    connectionIds: [],
+    model: null,
+  });
+  if (result.kind !== "saved") throw new Error(`Schedule setup failed: ${result.kind}`);
+  return result.schedule.id;
+}
+
+const press = (team: WorkspaceId, user: string, actionId: string, value: string) =>
+  interact(action(team, user, { action_id: actionId, value }));
+
+async function statusOf(team: WorkspaceId, viewer: typeof member, id: string) {
+  const list = await (
+    await workspace(team)
+  ).listWorkspaceSchedules({ workspaceId: team, memberId: viewer, isAdmin: true });
+  return list.find((schedule) => schedule.id === id)?.status;
+}
+
+it("shows a member only their own schedules and lets only them pause and resume", async () => {
+  const team = newTeam();
+  const own = await savedSchedule(team, member, "Member digest");
+  await savedSchedule(team, alice, "Alice private digest");
+
+  await press(team, member, "myschedules:pause", own);
+  expect(await statusOf(team, member, own)).toBe("paused");
+  expect(publishedView().view).toContain("Member digest");
+  expect(publishedView().view).toContain("Paused · ");
+  expect(publishedView().view).not.toContain("Alice private digest");
+
+  await press(team, member, "myschedules:resume", own);
+  expect(await statusOf(team, member, own)).toBe("active");
+
+  // Neither another member nor a Slack admin changes it from App Home.
+  for (const other of [alice, admin]) {
+    requests.length = 0;
+    await press(team, other, "myschedules:pause", own);
+    expect(await statusOf(team, member, own)).toBe("active");
+    expect(requests.find(({ method }) => method === "views.open")?.body.get("view")).toContain(
+      "Only the creator",
+    );
+  }
+  expect(publishedView().view).not.toContain("Member digest");
+});
+
+it("refuses the schedule buttons from a member who can't use Carl", async () => {
+  const team = newTeam();
+  const own = await savedSchedule(team, member, "Member digest");
+  await (
+    await workspace(team)
+  ).setChosenMembers({ workspaceId: team, setBy: admin, members: [alice] });
+  await press(team, member, "myschedules:pause", own);
+  expect(await statusOf(team, member, own)).toBe("active");
+  expect(publishedView().view).not.toContain("Member digest");
+});
+
+const brandValues = (colors: string, font: string, tone: string) => ({
+  brand_colors: text(colors),
+  brand_font: text(font),
+  brand_tone: text(tone),
+});
+
+it("lets a self-host admin set the brand kit's text, keeping a saved logo", async () => {
+  const team = newTeam();
+  const stub = await workspace(team);
+  const png = new Uint8Array(32);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  png.set([0, 0, 0, 40, 0, 0, 0, 40], 16);
+  await stub.setBrandKit({
+    workspaceId: team,
+    setBy: admin,
+    text: { colors: "", font: "", tone: "" },
+    logo: png,
+  });
+  await interact(action(team, admin, { action_id: "home:brand:open" }));
+  expect(methods()).toContain("views.open");
+
+  const refused = await interact(
+    submission(team, admin, "home:brand:submit", brandValues("navy", "", "")),
+  );
+  await expect(refused.json()).resolves.toMatchObject({
+    response_action: "errors",
+    errors: { brand_colors: expect.stringContaining("hex") as unknown },
+  });
+
+  await interact(
+    submission(team, admin, "home:brand:submit", brandValues("#112233", "Inter", "Be <warm>.")),
+  );
+  await expect(stub.brandKit(team)).resolves.toMatchObject({
+    colors: ["#112233"],
+    font: "Inter",
+    tone: "Be <warm>.",
+    logo: { type: "png" },
+  });
+  expect(publishedView().view).toContain("Tone: Be &lt;warm&gt;.");
+  expect(publishedView().view).toContain("Logo: saved");
+});
+
+it("does not show or change the brand kit for a member", async () => {
+  const team = newTeam();
+  const stub = await workspace(team);
+  await stub.setBrandKit({
+    workspaceId: team,
+    setBy: admin,
+    text: { colors: "", font: "", tone: "Admin tone." },
+  });
+  await interact(action(team, member, { action_id: "home:brand:open" }));
+  expect(methods()).not.toContain("views.open");
+  await interact(submission(team, member, "home:brand:submit", brandValues("", "", "Forged")));
+  await expect(
+    stub.setBrandKit({
+      workspaceId: team,
+      setBy: member,
+      text: { colors: "", font: "", tone: "Forged" },
+    }),
+  ).resolves.toEqual({ kind: "forbidden" });
+  await expect(stub.brandKit(team)).resolves.toMatchObject({ tone: "Admin tone." });
+  await expect(stub.homeState({ workspaceId: team, memberId: member })).resolves.not.toHaveProperty(
+    "brand",
+  );
+});

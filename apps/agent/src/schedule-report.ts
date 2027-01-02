@@ -79,13 +79,16 @@ export async function sendScheduleNotice(
     reason,
     unavailableConnectionId,
   } = report;
-  const { creator, channelId, model, connectionIds } = schedule;
-  const resume = `\`@carl schedule resume ${scheduleId}\``;
-  let message = `Scheduled task ${scheduleId} failed: an internal error.`;
+  const { creator, channelId, model, connectionIds, job } = schedule;
+  const kind = job ? "job" : "schedule";
+  const resume = `\`@carl ${kind} resume ${scheduleId}\``;
+  let message = job
+    ? `A check-in of job ${scheduleId} failed: an internal error.`
+    : `Scheduled task ${scheduleId} failed: an internal error.`;
   if (report.outcome === "limited") {
     const title = paused
-      ? `Paused schedule ${scheduleId}`
-      : `Stopped a run of schedule ${scheduleId}`;
+      ? `Paused ${kind} ${scheduleId}`
+      : `Stopped a run of ${kind} ${scheduleId}`;
     message = `${title}: ${limitMessage ?? "A spend limit was reached."}`;
     if (paused) message += `\nOnce the limit is resolved, run ${resume}.`;
   } else if (pause === "model_unavailable" || pause === "connection_unavailable") {
@@ -98,8 +101,8 @@ export async function sendScheduleNotice(
           ? `connection \`${connection}\``
           : "connection";
     const title = paused
-      ? `Paused schedule ${scheduleId}`
-      : `Carl skipped a run of schedule ${scheduleId}`;
+      ? `Paused ${kind} ${scheduleId}`
+      : `Carl skipped a run of ${kind} ${scheduleId}`;
     message = `${title} because its ${unavailable} is unavailable.`;
     if (pause === "connection_unavailable" && reason) message += ` ${escapeSlack(reason)}`;
     if (paused) message += `\nOnce access is restored, run ${resume}.`;

@@ -88,6 +88,30 @@ To turn it off, remove the line and deploy again. For local development, add the
 
 **Limits.** A browser stays open for up to 20 minutes, and a workspace can have two open. Its time counts toward the spend limits below and shows as server time on receipts. Sign-ins are gone when the browser closes. Carl doesn't upload or download files in it, and scheduled tasks can't use it. [ADR 0054](../../docs/adr/0054-cloud-browser.md) lists what Carl can't block.
 
+### Publish web pages
+
+Ask Carl for a page, for example `@Carl publish this summary as a page with a chart`, and ask again to change it. The link stays the same. Pages hold text, styles and images, with no scripts or forms. Pages are off until you give them their own address:
+
+1. Choose a host you use for nothing else, best on a domain that serves neither Carl's Worker nor your dashboard. Its domain must be an active zone in your Cloudflare account.
+2. In the Cloudflare dashboard, open the agent Worker, then **Settings > Domains & Routes > Add > Custom Domain**, and add that host.
+3. Set `CARL_PAGES_URL` to its origin, for example `https://carl-pages.example`, and deploy. Carl refuses a host that is the same as, above or below the host of `CARL_AGENT_URL` or `CARL_WEB_URL`. Hosted mode also needs `CARL_WEB_URL`, where members sign in.
+4. Ask Carl for a page and open its link in a private window. It must not show the page.
+
+**Who can open a page.** Full members of your workspace can. On hosted Carl they sign in with Slack. On self-hosted Carl they send `page open <id>` and get a link that works for 15 minutes. Anyone who has that link can use it until then. A page made from a direct message, a private channel or a private connection opens only for its owner until they approve sharing it.
+
+**Public links.** These are off until an admin turns them on with `pages public on`. Then ask Carl to make a page public. He asks the person who requested it to approve that version, and visitors keep seeing that version until a newer one is approved. Turning public links off closes every public page.
+
+| Command                    | What it does                                                                |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `pages`                    | Lists your pages. Admins see every page, without the titles of private ones |
+| `page open <id>`           | Sends you a link that works for 15 minutes                                  |
+| `page unshare <id>`        | Ends public access                                                          |
+| `page private <id>`        | Leaves only the owner                                                       |
+| `page delete <id>`         | Deletes the page and all its versions                                       |
+| `pages public on` or `off` | Admins: allows or stops public links                                        |
+
+**Limits.** A page can have 256 KiB of HTML and 1.5 MiB with its images. A member can have 20 pages and a workspace 100. Carl keeps the last 5 versions and deletes a page 90 days after its last update. To limit visits to public pages, add a Cloudflare rate limiting rule on the host. [ADR 0057](../../docs/adr/0057-hosted-pages.md) explains the security design and what it can't prevent.
+
 ## 5. Set spend limits or switch to OpenRouter
 
 Set `MONTHLY_CAP_USD` for the workspace and `DEFAULT_MEMBER_LIMIT_USD` for each member. Carl applies both limits to model and sandbox usage.
@@ -188,6 +212,15 @@ Workspace admins and owners set them in Carl's App Home under **Workspace instru
 - `@Carl instructions set <text>` replaces them. `@Carl instructions clear` removes them.
 
 Carl adds them after its own rules, so they cannot turn off its safety rules. Content labeled untrusted stays data, and tools keep their approvals. Changing the instructions changes the cached prompt, so the next request in each thread pays one cache write.
+
+## Brand kit
+
+Admins can save a brand kit so the files Carl makes look like yours: a logo, up to 4 colours, a font name and a short note on tone. Carl uses it for documents, decks, PDFs and charts from the analysis sandbox, and mentions the colours and tone when he makes images. Ask for a file without branding to get a plain one.
+
+- On hosted Carl, set it on the dashboard's Instructions page. The logo must be a PNG or JPEG of up to 256 KB and 4,000 pixels a side.
+- On self-hosted Carl, set the colours, font and tone in App Home under **Brand kit**. Self-hosted installs can't add a logo yet.
+
+The font applies to Word and PowerPoint files, and shows only where that font is installed. PDFs and charts use Carl's own font. Deleting the workspace's data deletes the kit, and so does uninstalling hosted Carl. See [ADR 0061](../../docs/adr/0061-question-buttons-and-brand-kit.md).
 
 ## Who can use Carl
 
@@ -423,6 +456,28 @@ Say `use <name>` to use the API, as in `@Carl use billing to list unpaid invoice
 ### Use your connections
 
 Ask for a table, as in `@Carl use tavily to compare three CI tools and give me a table`, and Carl answers with its sources and attaches a CSV to the thread (or to the DM for a private answer). Carl builds the file from structured rows, quotes cells per RFC 4180 and prefixes cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return so spreadsheets don't run them as formulas. A file holds at most 1,000 rows and 1 MiB. Uploads need the `files:write` bot scope. Workspaces that installed Carl before it was added keep the text answer and get a note asking an admin to reinstall Carl. For a self-hosted app, add `files:write` under **OAuth & Permissions** and reinstall it to the workspace.
+
+## Jobs
+
+A job is a goal Carl works on over several days. Ask for one in your own words: the goal, how to tell that it is done, and if you like an end date and the most it may spend. Carl posts a draft with a plan, a check-in rhythm, an end date and a spending cap. Reply `confirm` in that thread to start it. Nothing runs before that.
+
+Each check-in does the next part of the plan, posts a short report in the thread and saves the plan and notes for the next one. It is charged to you like any other request and asks for the same approvals. A job's approval request stays open for 7 days. If Carl asks you a question, reply in the job's thread; you don't need to mention him. Your next message there counts as the answer, unless it is a command.
+
+| Command                         | What it does                                                                              |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `jobs`                          | Lists the jobs you can see                                                                |
+| `job <id>`                      | Shows the plan, notes, cost and any open question, in the job's channel or its owner's DM |
+| `job pause\|resume\|end <id>`   | Controls a job. For its owner and workspace admins                                        |
+| `job <id> cap $20`              | Changes the spending cap. The owner only, like the commands below                         |
+| `job <id> until <date>`         | Changes the end date                                                                      |
+| `job <id> goal: <new goal>`     | Changes the goal                                                                          |
+| `job <id> rhythm: <new rhythm>` | Changes how often Carl checks in, at most once an hour                                    |
+
+A job ends when its goal is met or its end date passes. Carl pauses it when it reaches its cap or after 5 check-ins without progress. He always says why. If your workspace uses its own AI key, Carl can't count model costs toward the cap, and the draft says so. You can have 3 open jobs, and a workspace 10. See [ADR 0056](../../docs/adr/0056-helpers-and-jobs.md).
+
+## Helpers
+
+For a request that needs a lot of reading in connected services, Carl can split the work between up to three helpers at the same time, and six for one request. A helper can only read. Its cost is part of the same receipt and the same limits, and Stop ends all of them. Requests from the public API can't use helpers or start jobs.
 
 ## API
 

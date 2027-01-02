@@ -1,6 +1,6 @@
 """Run one analysis script for Carl's run_python tool and print a JSON result.
 
-Reads {"task", "code", "inputs": [{"name", "content"}], "timeout"} on stdin. Runs as the
+Reads {"task", "code", "inputs": [{"name", "content"}], "timeout", "brand"?} on stdin. Runs as the
 unprivileged carl user in a container without network access (ADR 0030).
 """
 
@@ -23,7 +23,7 @@ OFFICE_PARTS = {
     ".xlsx": "xl/workbook.xml",
     ".pptx": "ppt/presentation.xml",
 }
-OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".csv", ".txt", ".json", ".md"}
+OUTPUT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".pdf", ".csv", ".txt", ".json", ".md", ".html"}
 OUTPUT_TYPES.update(OFFICE_PARTS)
 MAX_FILES = 5
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -32,6 +32,7 @@ MAX_STREAM_BYTES = 16 * 1024
 MIB = 1024 * 1024
 TASK = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 NAME = re.compile(r"^[A-Za-z0-9 _.-]{1,120}$")
+COLOR = re.compile(r"^#[0-9a-f]{6}$")
 
 
 def fail(message):
@@ -74,6 +75,30 @@ def write_inputs(cwd, inputs):
             file.write(item.get("content", ""))
 
 
+def write_brand(cwd, logs, brand):
+    """The workspace's brand kit for carl_brand, and its colours for any matplotlib chart."""
+    folder = os.path.join(cwd, "brand")
+    reset(folder)
+    if not brand:
+        return
+    colors = [color for color in brand.get("colors", []) if COLOR.match(color)]
+    kit = {"colors": colors, "font": brand.get("font", "")}
+    logo = brand.get("logo")
+    if logo and logo.get("type") in ("png", "jpeg"):
+        kit["logo"] = f"logo.{logo['type']}"
+        with open(os.path.join(folder, kit["logo"]), "xb") as file:
+            file.write(base64.b64decode(logo["base64"]))
+    with open(os.path.join(folder, "brand.json"), "x", encoding="utf-8") as file:
+        json.dump(kit, file)
+    if colors:
+        # Matplotlib's own colours follow, for charts with more series than the brand has colours.
+        cycle = [color[1:] for color in colors] + ["7f7f7f", "17becf", "bcbd22", "8c564b"]
+        config = os.path.join(logs, "matplotlib")
+        os.mkdir(config)
+        with open(os.path.join(config, "matplotlibrc"), "x", encoding="utf-8") as file:
+            file.write(f"axes.prop_cycle: cycler('color', {cycle})\n")
+
+
 def limits(seconds):
     def apply():
         resource.setrlimit(resource.RLIMIT_AS, (2048 * MIB, 2048 * MIB))
@@ -100,9 +125,10 @@ def tail(path):
     return data.decode("utf-8", "replace"), size > MAX_STREAM_BYTES
 
 
-def run(cwd, code, seconds):
+def run(cwd, code, seconds, brand=None):
     logs = os.path.join(cwd, ".carl")
     reset(logs)
+    write_brand(cwd, logs, brand)
     script = os.path.join(logs, "main.py")
     with open(script, "w", encoding="utf-8") as file:
         file.write(code)
@@ -206,7 +232,7 @@ def main():
     os.chdir(cwd)
     write_inputs(cwd, request.get("inputs", []))
     reset(os.path.join(cwd, "out"))
-    result = run(cwd, str(request["code"]), seconds)
+    result = run(cwd, str(request["code"]), seconds, request.get("brand"))
     files, skipped = collect(cwd)
     json.dump({**result, "files": files, "skipped": skipped}, sys.stdout)
 

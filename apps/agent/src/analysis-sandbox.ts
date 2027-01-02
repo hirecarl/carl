@@ -1,5 +1,6 @@
+import { base64 } from "./workspace-brand.js";
 import { ValidationError } from "@carl/core";
-import type { AnalysisSandbox } from "@carl/core";
+import type { AnalysisSandbox, BrandKit } from "@carl/core";
 import { z } from "zod";
 import { sandboxExec } from "./code-workspace.js";
 import type { CodeSandbox } from "./sandbox.js";
@@ -21,11 +22,30 @@ const result = z.object({
   skipped: z.array(z.string().max(512)).max(100),
 });
 
+function sandboxBrand({ colors, font, logo }: BrandKit) {
+  return {
+    colors,
+    font,
+    ...(logo && {
+      logo: {
+        type: logo.type,
+        base64: base64(logo.bytes),
+      },
+    }),
+  };
+}
+
 /** run_python on the thread's CodeSandbox, with the container's internet access off. */
 export function analysisSandbox(sandbox: DurableObjectStub<CodeSandbox>): AnalysisSandbox {
   return {
-    async run({ taskId, code, inputs, timeoutSec }, signal) {
-      const stdin = JSON.stringify({ task: taskId, code, inputs, timeout: timeoutSec });
+    async run({ taskId, code, inputs, timeoutSec, brand }, signal) {
+      const stdin = JSON.stringify({
+        task: taskId,
+        code,
+        inputs,
+        timeout: timeoutSec,
+        ...(brand && { brand: sandboxBrand(brand) }),
+      });
       if (encoder.encode(stdin).byteLength > maxRequestBytes)
         throw new ValidationError("The code and inputs are too large to run.");
       const output = await sandboxExec(

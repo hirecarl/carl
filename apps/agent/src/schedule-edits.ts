@@ -59,7 +59,7 @@ export function scheduleEditTiming(
 }
 
 interface EditTimers {
-  arm(payload: ScheduleOccurrence, repeating: boolean): Promise<string>;
+  arm(payload: ScheduleOccurrence, timer: "clock" | "cadence"): Promise<string>;
   cancel(id: string): Promise<boolean>;
   logger: Logger;
 }
@@ -104,7 +104,10 @@ export async function applyScheduleEdit(
       const timerId =
         next === null
           ? null
-          : await timers.arm({ scheduleId: id, occurrence: next }, cadence !== null);
+          : await timers.arm(
+              { scheduleId: id, occurrence: next },
+              cadence === null ? "clock" : "cadence",
+            );
       // Keep the old timer live until the transaction commits the new rule and timer together.
       try {
         storage.transactionSync(() => {

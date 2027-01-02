@@ -2,6 +2,7 @@ import { approvedCalls, groupableEmail, mcpResultText, runApprovedCarlCall } fro
 import type { PendingCall, ResultStore, SuspendedTask } from "@carl/core";
 import { escapeSlack } from "@carl/slack";
 import { carlCommands } from "../carl-commands.js";
+import { runApprovedPageCall } from "../pages/task.js";
 import { agentLogger, errorCode } from "../wiring/config.js";
 import type { wireThread } from "../wiring/thread.js";
 import type { ApprovalRow } from "./store.js";
@@ -155,6 +156,12 @@ export async function runApprovedCall(
     return { result, untrusted };
   }
   if (call.kind === "browser") return browser(call);
+  if (call.kind === "page") {
+    const task = { ref: row.thread, memberId: row.requester };
+    const result = await runApprovedPageCall(call, task, wiring);
+    logger.info("approval.call.finished", { ...fields, code: "ok" });
+    return { result, untrusted: false };
+  }
   if (!row.trigger) {
     return { result: "Carl didn't run it: the request has no conversation.", untrusted: false };
   }

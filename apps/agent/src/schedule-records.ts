@@ -15,6 +15,7 @@ import {
 } from "@carl/core";
 import { z } from "zod";
 import { githubDeliveryId, githubEvent } from "./github-events.js";
+import { jobDraft, jobState } from "./job-records.js";
 
 const channel = z.string().min(1);
 const timestamp = z.string().min(1);
@@ -47,6 +48,7 @@ const draftFields = z.object({
   threadTs: timestamp.nullable(),
   endAt: z.int().nonnegative().nullable().default(null),
   model: modelSpec.nullable().default(null),
+  job: jobDraft.nullable().default(null),
 });
 export const scheduleConnectionFields = {
   connectionIds: scheduleConnectionIds.optional(),
@@ -113,6 +115,8 @@ export const scheduleRecord = storedFields.extend({
   notes: z.string(),
   /** Has a webhook URL. Only the secret's hash is stored. */
   webhook: z.boolean(),
+  /** Set when the schedule is a job (ADR 0056). */
+  job: jobState.nullable(),
 });
 export type ScheduleRecord = z.infer<typeof scheduleRecord>;
 

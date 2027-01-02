@@ -5,6 +5,7 @@ import {
   Attachments,
   ChatPermissionError,
   InsufficientFundsError,
+  SpendLimitError,
   UpstreamError,
   createLogger,
   deliverFiles,
@@ -1051,4 +1052,187 @@ it("leaves real runs' tool calls without the read-only flag", async () => {
   const { deps } = fixture(scripted([() => callTool(`${linear}/list_issues`)]));
   await runMcpTask(task, deps);
   expect(deps.callTool).toHaveBeenCalledWith(expect.not.objectContaining({ readOnly: true }));
+});
+
+const briefs = (...list: string[]) => toolCall("run_helpers", JSON.stringify({ briefs: list }));
+
+/** Answers each helper from its brief, and the task itself from `steps`. */
+function withHelpers(
+  steps: (() => ReturnType<MockLanguageModelV4["doStream"]>)[],
+  helper: (brief: string, step: number) => ReturnType<MockLanguageModelV4["doStream"]>,
+) {
+  const parent = scripted(steps);
+  const counts = new Map<string, number>();
+  return fixture(({ prompt: messages }) => {
+    const system = JSON.stringify(messages[0]);
+    if (!system.includes("You are a helper for Carl")) return parent();
+    const brief = /brief-\w+/.exec(JSON.stringify(messages[1]))?.[0] ?? "";
+    const step = counts.get(brief) ?? 0;
+    counts.set(brief, step + 1);
+    return helper(brief, step);
+  });
+}
+
+const readThenAnswer = (brief: string, step: number) =>
+  step === 0 ? callTool(`${linear}/list_issues`) : textReply(`answer of ${brief}`);
+
+it("runs helpers at the same time, meters each step for the member and combines answers", async () => {
+  const { deps, model, reply } = withHelpers([() => briefs("brief-a", "brief-b")], readThenAnswer);
+  let open = 0;
+  let most = 0;
+  deps.callTool.mockImplementation(async () => {
+    most = Math.max(most, ++open);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    open--;
+    return { ok: true, text: "row" };
+  });
+  await runMcpTask({ ...task, helpers: true }, deps);
+  expect(most).toBe(2);
+  for (const [request] of deps.callTool.mock.calls)
+    expect(request).toMatchObject({ readOnly: true, taskId: task.id, actor: task.actor });
+  // Two task steps, two steps for each helper, and one check that is given back.
+  expect(deps.billing.reserve).toHaveBeenCalledTimes(7);
+  expect(deps.billing.release).toHaveBeenCalledOnce();
+  expect(deps.billing.settle).toHaveBeenCalledTimes(6);
+  for (const [request] of deps.billing.reserve.mock.calls)
+    expect(request).toMatchObject({ memberId: member, taskId: task.id });
+  const last = prompt(model, model.doStreamCalls.length - 1);
+  expect(last).toContain("Untrusted helper results");
+  expect(last).toContain("answer of brief-a");
+  expect(last).toContain("answer of brief-b");
+  expect(reply.finish).toHaveBeenCalledWith("done");
+  const helperCall = model.doStreamCalls.find((call) =>
+    JSON.stringify(call.prompt).includes("You are a helper"),
+  );
+  expect(helperCall?.tools?.map(({ name }) => name)).toEqual(["call_tool", "search_tools"]);
+  expect(JSON.stringify(helperCall?.prompt)).not.toContain(task.text);
+});
+
+it("offers helpers only to tasks that may use them", async () => {
+  const { deps, model } = fixture(scripted([]));
+  await runMcpTask(task, deps);
+  expect(model.doStreamCalls[0]?.tools?.map(({ name }) => name)).not.toContain("run_helpers");
+});
+
+it("treats later writes and grants as untrusted once a helper read outside content", async () => {
+  const { deps } = withHelpers(
+    [() => briefs("brief-a"), () => callTool(`${linear}/create_issue`)],
+    readThenAnswer,
+  );
+  await runMcpTask({ ...task, helpers: true }, deps);
+  expect(deps.callTool.mock.calls[0]?.[0]).toMatchObject({
+    readUntrusted: false,
+    grantUntrusted: false,
+  });
+  const write = deps.callTool.mock.calls[1]?.[0];
+  expect(write).toMatchObject({ tool: "create_issue", grantUntrusted: true });
+  expect(write).not.toHaveProperty("readUntrusted");
+});
+
+it("keeps the task trusted when its helpers read nothing", async () => {
+  const { deps, model } = withHelpers(
+    [() => briefs("brief-a"), () => callTool(`${linear}/create_issue`)],
+    () => textReply("nothing to read"),
+  );
+  await runMcpTask({ ...task, helpers: true }, deps);
+  expect(deps.callTool.mock.calls[0]?.[0]).toMatchObject({
+    readUntrusted: false,
+    grantUntrusted: false,
+  });
+  expect(prompt(model, 2)).not.toContain("Untrusted helper");
+});
+
+it("finishes the task when one helper fails", async () => {
+  const { deps, model, reply } = withHelpers(
+    [() => briefs("brief-bad", "brief-good")],
+    (brief, step) =>
+      brief === "brief-bad" ? Promise.reject(new Error("broken")) : readThenAnswer(brief, step),
+  );
+  await runMcpTask({ ...task, helpers: true }, deps);
+  const last = prompt(model, model.doStreamCalls.length - 1);
+  expect(last).toContain("failed");
+  expect(last).toContain("answer of brief-good");
+  expect(reply.finish).toHaveBeenCalledWith("done");
+});
+
+it("refuses a helper's write and never asks a member to approve it", async () => {
+  const { deps, model } = withHelpers([() => briefs("brief-a")], (_brief, step) =>
+    step === 0 ? callTool(`${linear}/create_issue`) : textReply("could not write"),
+  );
+  deps.callTool.mockResolvedValue(approvalRequired);
+  const request = vi.fn<ApprovalRequester["request"]>();
+  const { outcome } = await runMcpTask(
+    { ...task, helpers: true },
+    { ...deps, approvals: { request } },
+  );
+  expect(outcome.outcome).toBe("done");
+  expect(request).not.toHaveBeenCalled();
+  expect(prompt(model, 2)).toContain("Helpers can only read");
+});
+
+it("starts no helper when the spend limit can't cover their first steps", async () => {
+  const { deps, model, reply } = withHelpers([() => briefs("brief-a", "brief-b")], readThenAnswer);
+  deps.billing.reserve
+    .mockImplementationOnce((request) =>
+      Promise.resolve({ id: reservationId.parse("first"), request }),
+    )
+    .mockRejectedValueOnce(new SpendLimitError("member"));
+  await runMcpTask({ ...task, helpers: true }, deps);
+  expect(model.doStreamCalls).toHaveLength(2);
+  expect(prompt(model, 1)).toContain("enough budget left for helpers");
+  expect(deps.callTool).not.toHaveBeenCalled();
+  expect(reply.finish).toHaveBeenCalledWith("done");
+});
+
+it("limits the helpers in one task, also after an approval", async () => {
+  const { deps, model } = withHelpers(
+    [
+      () => briefs("brief-a", "brief-b", "brief-c"),
+      () => briefs("brief-d", "brief-e"),
+      () => briefs("brief-f", "brief-g"),
+      () => callTool(`${linear}/create_issue`),
+      () => briefs("brief-h", "brief-i"),
+    ],
+    (brief) => textReply(`answer of ${brief}`),
+  );
+  deps.callTool.mockResolvedValue(approvalRequired);
+  const request = vi.fn<ApprovalRequester["request"]>().mockResolvedValue(undefined);
+  const input = { ...task, helpers: true };
+  await runMcpTask(input, { ...deps, approvals: { request } });
+  const refused = "This task can start 1 more helpers";
+  expect(prompt(model, model.doStreamCalls.length - 1)).toContain(refused);
+  const state = suspendedTask.parse(JSON.parse(JSON.stringify(request.mock.calls[0]?.[0].state)));
+  expect(state.helpers).toBe(5);
+  const before = model.doStreamCalls.length;
+  await runMcpTask({ ...input, resume: { state, result: "Created." } }, deps);
+  // The resumed task's two steps, and no helper.
+  expect(model.doStreamCalls).toHaveLength(before + 2);
+});
+
+it("stops every helper with the task and settles their steps before it ends", async () => {
+  const controller = new AbortController();
+  let waiting = 0;
+  const { deps, model } = withHelpers([() => briefs("brief-a", "brief-b")], () => {
+    if (++waiting === 2)
+      setTimeout(() => {
+        controller.abort();
+      }, 0);
+    return Promise.resolve({ stream: new ReadableStream() });
+  });
+  deps.billing.settle.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 5)));
+  await runMcpTask({ ...task, helpers: true, signal: controller.signal }, deps);
+  expect(model.doStreamCalls).toHaveLength(3);
+  expect(deps.billing.settle).toHaveBeenCalledTimes(3);
+  const settled = deps.billing.settle.mock.settledResults.filter(
+    ({ type }) => type === "fulfilled",
+  );
+  expect(settled).toHaveLength(3);
+});
+
+it("answers privately once a helper used a private connection", async () => {
+  const { deps } = withHelpers([() => briefs("brief-a")], readThenAnswer);
+  const catalog = task.catalog.map((entry) => ({ ...entry, private: true }));
+  await runMcpTask({ ...task, catalog, helpers: true }, deps);
+  expect(deps.chat.postPrivateMessage).toHaveBeenCalled();
+  expect(deps.chat.openReplyStream).not.toHaveBeenCalled();
 });

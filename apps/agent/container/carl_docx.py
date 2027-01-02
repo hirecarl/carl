@@ -1,5 +1,6 @@
 """Build Word documents with headings, text, lists, tables, images, header and footer."""
 
+import carl_brand
 from docx import Document as new_document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -43,11 +44,12 @@ class Document:
         self.width = Emu(section.page_width - 2 * Inches(1))
         self.height = Emu(section.page_height - 2 * Inches(1))
         styles = self.document.styles
-        styles["Normal"].font.name = FONT
+        family, ink = carl_brand.font(FONT), carl_brand.ink(NAVY)
+        styles["Normal"].font.name = family
         styles["Normal"].font.size = Pt(11)
         for name in ("Title", "Heading 1", "Heading 2", "Heading 3"):
-            styles[name].font.name = FONT
-            styles[name].font.color.rgb = RGBColor.from_string(NAVY)
+            styles[name].font.name = family
+            styles[name].font.color.rgb = RGBColor.from_string(ink)
             fonts = styles[name].element.rPr.rFonts
             # Theme fonts would win over the name set above.
             for key in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
@@ -58,6 +60,11 @@ class Document:
             paragraph = section.header.paragraphs[0]
             paragraph.text = header
             paragraph.runs[0].font.color.rgb = RGBColor.from_string(MUTED)
+        logo = carl_brand.logo()
+        if logo:
+            picture = section.header.paragraphs[0].add_run().add_picture(str(logo))
+            scale = min(Inches(2) / picture.width, Inches(0.4) / picture.height)
+            picture.width, picture.height = int(picture.width * scale), int(picture.height * scale)
         bottom = section.footer.paragraphs[0]
         bottom.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if footer:
@@ -101,11 +108,12 @@ class Document:
                 cell.width = width
                 cell.text = value
                 if index == 0:
-                    _shade(cell, NAVY)
+                    fill = carl_brand.fill(NAVY)
+                    _shade(cell, fill)
                     run = cell.paragraphs[0].runs[0] if cell.paragraphs[0].runs else None
                     if run:
                         run.font.bold = True
-                        run.font.color.rgb = RGBColor(255, 255, 255)
+                        run.font.color.rgb = RGBColor.from_string(carl_brand.on(fill))
                 elif index % 2 == 0:
                     _shade(cell, STRIPE)
         # The header row repeats on every page the table reaches.

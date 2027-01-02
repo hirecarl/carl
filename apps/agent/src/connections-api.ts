@@ -1,3 +1,5 @@
+import type { BrandKit } from "@carl/core";
+import { base64 } from "./workspace-brand.js";
 import {
   NotInstalledError,
   auditExport,
@@ -5,6 +7,7 @@ import {
   connectionId,
   memberId,
   orgId,
+  pageSlug,
   workspaceId,
 } from "@carl/core";
 import {
@@ -24,6 +27,7 @@ import { learnedFactId, learnedFactSearch } from "./knowledge-runtime.js";
 import { webCommandRequest } from "./mcp/workspace.js";
 import type { WebCommandResult, WebConnections } from "./mcp/workspace.js";
 import { modelRoleLookupError } from "./model-policy.js";
+import { pageOperation } from "./pages/store.js";
 import { apiAccessChange, apiLimits } from "./public-api/contracts.js";
 import { scheduleChange } from "./schedule-records.js";
 import { skillChange, skillTarget } from "./workspace-skills.js";
@@ -43,6 +47,8 @@ const forget = caller.extend({ id: learnedFactId });
 const skill = caller.extend({ target: skillTarget });
 const changedSkill = caller.extend({ change: skillChange });
 const changedApi = caller.extend({ change: apiAccessChange });
+const changedPages = caller.extend({ change: pageOperation });
+const openedPage = z.object({ workspaceId, memberId, page: pageSlug });
 const audit = caller.extend({ filter: auditFilter });
 const exportAudit = caller.extend({ query: auditExport });
 const changedWipe = caller.extend({
@@ -70,7 +76,7 @@ const notInstalled: WebConnections = { role: "ineligible", connections: [], notS
 const ineligible = { role: "ineligible" } as const;
 const askAdmin = "Ask a Slack workspace admin to change this setting.";
 const membersOnly = "Sign in with a full member account for this Slack workspace.";
-const scheduleResult = {
+export const scheduleResult = {
   missing: "Schedule not found.",
   forbidden: "Only the creator or a Slack workspace admin can change this schedule.",
   paused: "Schedule paused. Resume it before running it.",
@@ -88,6 +94,17 @@ const scheduleResult = {
   deleted: "Schedule deleted.",
 };
 
+/** The brand kit as the settings page shows it: the logo as an image address. */
+function brandPage(kit: BrandKit | undefined) {
+  const logo = kit?.logo;
+  return {
+    colors: kit?.colors.join(", ") ?? "",
+    font: kit?.font ?? "",
+    tone: kit?.tone ?? "",
+    logo: logo && `data:image/${logo.type};base64,${base64(logo.bytes)}`,
+  };
+}
+
 const apiResult = {
   created: "Token created. Copy it now: Carl won't show it again.",
   revoked: "Token revoked. It stopped working.",
@@ -96,6 +113,13 @@ const apiResult = {
   off: "API access is off for this workspace. An admin can turn it on.",
   forbidden: askAdmin,
   saved: "API access saved.",
+};
+
+const pageResult = {
+  missing: "That page is no longer available.",
+  forbidden: askAdmin,
+  saved: "Saved.",
+  deleted: "Page deleted. Its link stopped working.",
 };
 
 const wipeNotices = {
@@ -183,6 +207,7 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
         : undefined,
       instructions: isAdmin ? instructions : instructionsPreview(instructions),
       chosenMembers: state.whoMayUse?.chosen,
+      ...(isAdmin && { brand: brandPage(await found.stub.brandKit(input.workspaceId)) }),
       spend: isAdmin ? spend : { member: spend.member },
       memory: isAdmin
         ? memory
@@ -309,6 +334,45 @@ export class ConnectionsApi extends WorkerEntrypoint<Env> {
       notice: apiResult[result.kind],
       ...(result.kind === "created" && { token: result.token }),
     };
+  }
+
+  /** Published pages (ADR 0057). `overview` is missing where the deployment has no address for them. */
+  async pages(raw: Caller) {
+    const input = caller.parse(raw);
+    const found = await this.#member(input);
+    if (!found) return ineligible;
+    const role = found.role === "admin" ? ("admin" as const) : ("member" as const);
+    if (!found.config.pagesUrl) return { role };
+    const { admin, ...overview } = await found.stub.pagesOverview(input);
+    return { role: admin ? ("admin" as const) : ("member" as const), overview };
+  }
+
+  async changePages(raw: z.input<typeof changedPages>) {
+    const input = changedPages.safeParse(raw);
+    if (!input.success) return { notice: "Choose a page and try again." };
+    const found = await this.#member(input.data);
+    if (!found?.config.pagesUrl) return { notice: membersOnly };
+    return { notice: pageResult[await found.stub.operatePage(input.data, input.data.change)] };
+  }
+
+  /**
+   * A short-lived link to a page for a member who signed in with Slack. Members of a workspace
+   * other than the one who installed Carl have no organization of their own here, so the workspace
+   * checks the member itself, and the web Worker that they signed in to this workspace.
+   */
+  async openPage(raw: z.input<typeof openedPage>) {
+    const { workspaceId: workspace, memberId: member, page } = openedPage.parse(raw);
+    const config = agentConfig(this.env);
+    if (config.CARL_MODE !== "hosted" || !config.pagesUrl) return undefined;
+    try {
+      const { orgId: org } = await modeServices(this.env, config).credentials(workspace);
+      const stub = await getAgentByName(this.env.WORKSPACE_AGENT, workspace);
+      const caller = { workspaceId: workspace, memberId: member, orgId: org };
+      return await stub.pageTicket(caller, page, "dashboard");
+    } catch (error) {
+      if (error instanceof NotInstalledError) return undefined;
+      throw error;
+    }
   }
 
   async schedules(raw: Caller) {

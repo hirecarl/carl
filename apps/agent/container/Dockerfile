@@ -20,7 +20,7 @@ RUN apt-get update \
 COPY office-requirements.txt /tmp/office-requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes --break-system-packages \
     -r /tmp/office-requirements.txt && rm /tmp/office-requirements.txt
-COPY carl_office.py carl_docx.py carl_deck.py carl_edit.py carl_check.py /usr/lib/python3/dist-packages/
+COPY carl_brand.py carl_office.py carl_docx.py carl_deck.py carl_edit.py carl_check.py /usr/lib/python3/dist-packages/
 COPY --from=sandbox-tools /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 COPY analysis.py checkout.py run-session.py /usr/local/lib/carl/
 # Isolated Python (-I) still imports modules from Debian's system package directory.

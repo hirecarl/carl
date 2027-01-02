@@ -47,6 +47,8 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
       return `${who} ${detail.action} the model key for ${detail.provider}.`;
     case "always_allow_button":
       return `${who} ${detail.shown ? "showed" : "hid"} the Always allow button.`;
+    case "brand_kit":
+      return `${who} ${detail.cleared ? "removed" : "edited"} the brand kit.`;
     case "instructions":
       return `${who} ${detail.cleared ? "cleared" : "edited"} the workspace instructions.`;
     case "ai_mode":
@@ -118,6 +120,21 @@ function description({ actor, detail }: AuditRow, members: Directory, channels: 
     }
     case "api_access":
       return `${who} turned API access ${detail.enabled ? "on" : "off"}.`;
+    case "page": {
+      const actions = {
+        published: "published page",
+        updated: "updated page",
+        restored: "went back to an earlier version of page",
+        shared_workspace: "opened to the whole workspace the page",
+        shared_public: "opened to anyone with the link the page",
+        stopped_public: "ended public access to page",
+        made_private: "closed to everyone but its owner the page",
+        deleted: "deleted page",
+      };
+      return `${who} ${actions[detail.action]} ${detail.id}.`;
+    }
+    case "public_pages":
+      return `${who} turned public page links ${detail.enabled ? "on" : "off"}.`;
     case "learning_channels":
       return `${who} updated the channels Carl learns from (${String(detail.count)} selected).`;
     case "fact_forgotten":
@@ -207,6 +224,8 @@ function columns({ detail }: AuditRow, members: Directory, channels: Directory):
       };
     case "schedule":
       return { action: `schedule.${detail.action}`, target: detail.id };
+    case "page":
+      return { action: `page.${detail.action}`, target: detail.id };
     case "skill":
       return { action: `skill.${detail.action}`, target: detail.name };
     case "member_limit":

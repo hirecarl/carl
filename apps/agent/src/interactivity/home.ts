@@ -1,4 +1,4 @@
-import { memberId } from "@carl/core";
+import { brandText, memberId } from "@carl/core";
 import type { MemberId, WorkspaceId } from "@carl/core";
 import {
   HOME_ACTIONS,
@@ -6,6 +6,7 @@ import {
   HOME_MODALS,
   accessModal,
   autoTopUpModal,
+  brandModal,
   defaultLimitModal,
   instructionsModal,
   memberLimitModal,
@@ -23,6 +24,7 @@ import { limitAmountHelp, readLimitAmount } from "../limit-amount.js";
 import { ownAppConnect } from "../mcp/commands.js";
 import { mcpSharedCallbackUrl } from "../mcp/oauth.js";
 import { saveCheckedModelKey } from "../model-key-save.js";
+import { brandHome } from "../workspace-brand.js";
 import { slackPlatform } from "../wiring/slack.js";
 import {
   chosenMembersInput,
@@ -108,6 +110,11 @@ async function handleAction(actor: Actor, payload: BlockActions) {
     case HOME_ACTIONS.openAccess: {
       const chosen = await (await workspaceOf(actor)).chosenMembers(workspaceId);
       return openModal(actor, payload.trigger_id, accessModal({ chosen }));
+    }
+    case HOME_ACTIONS.openBrand: {
+      if (actor.context.config.CARL_MODE !== "selfhost") return acknowledged();
+      const kit = await (await workspaceOf(actor)).brandKit(workspaceId);
+      return openModal(actor, payload.trigger_id, brandModal(brandHome(kit)));
     }
     case HOME_ACTIONS.openInstructions: {
       const instructions = await (await workspaceOf(actor)).workspaceInstructions(workspaceId);
@@ -241,6 +248,29 @@ async function saveInstructions(actor: Actor, view: ViewSubmission["view"]) {
   return undefined;
 }
 
+async function saveBrand(actor: Actor, view: ViewSubmission["view"]) {
+  if (actor.context.config.CARL_MODE !== "selfhost") return undefined;
+  const text = {
+    colors: inputValue(view, HOME_INPUTS.brandColors) ?? "",
+    font: inputValue(view, HOME_INPUTS.brandFont) ?? "",
+    tone: inputValue(view, HOME_INPUTS.brandTone) ?? "",
+  };
+  const checked = brandText.safeParse(text);
+  if (!checked.success) {
+    const [issue] = checked.error.issues;
+    const blocks = {
+      colors: HOME_INPUTS.brandColors,
+      font: HOME_INPUTS.brandFont,
+      tone: HOME_INPUTS.brandTone,
+    };
+    const field = z.enum(["colors", "font", "tone"]).catch("colors").parse(issue?.path[0]);
+    return inputErrors({ [blocks[field]]: issue?.message ?? "Check the brand kit." });
+  }
+  const { workspaceId, member: setBy } = actor;
+  await (await workspaceOf(actor)).setBrandKit({ workspaceId, setBy, text });
+  return undefined;
+}
+
 async function saveAccess(actor: Actor, view: ViewSubmission["view"]) {
   const mode = readField(z.enum(["everyone", "chosen"]), inputValue(view, HOME_INPUTS.access));
   const picked = view.state.values[HOME_INPUTS.chosen]?.[HOME_INPUTS.chosen]?.selected_users;
@@ -302,6 +332,9 @@ async function handleSubmission(actor: Actor, { view }: ViewSubmission) {
       break;
     case HOME_MODALS.access:
       await saveAccess(actor, view);
+      break;
+    case HOME_MODALS.brand:
+      failed = await saveBrand(actor, view);
       break;
     case HOME_MODALS.instructions:
       failed = await saveInstructions(actor, view);

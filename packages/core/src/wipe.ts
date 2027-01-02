@@ -11,6 +11,7 @@ export const wipeDeletes = [
   "Connections, with their sign-ins and API keys",
   "Scheduled tasks, their webhooks, run history and pending approvals",
   "Skills, saved facts, facts learned from channels and the activity log",
+  "Published pages, with every version. Their links stop working",
   "Carl's working memory and generated images in every thread",
 ];
 

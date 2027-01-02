@@ -1,11 +1,10 @@
 import { tool } from "ai";
 import { z } from "zod";
+import { scheduleNotesLimit } from "../schedule/parse.js";
 import type { SuspendedTask } from "./approval.js";
 import type { ScheduledRun, TaskInput } from "./task.js";
 import { toolsEstimate } from "./tool-estimate.js";
 
-/** The most a schedule keeps between runs, in characters. */
-export const scheduleNotesLimit = 2_000;
 /** The largest webhook body a schedule accepts, in bytes. */
 export const scheduleWebhookBodyLimit = 16 * 1024;
 

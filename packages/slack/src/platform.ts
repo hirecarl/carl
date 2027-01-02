@@ -1,3 +1,4 @@
+import { answeredMessage, questionMessage } from "./question-blocks.js";
 import { z } from "zod";
 import { ChatPermissionError, UpstreamError, ValidationError } from "@carl/core";
 import type {
@@ -633,6 +634,42 @@ export class SlackChatPlatform implements ChatPlatform, MemberProfiles {
     const { channelId: channel, ts } = message;
     await slackCall("chat.update", () =>
       client.chat.update({ channel, ts, ...decidedMessage(card, decision) }),
+    );
+  }
+
+  /** Posts one of Carl's questions with its option buttons. Returns the message's timestamp. */
+  async postQuestion(
+    ref: ThreadRef,
+    asked: { readonly question: string; readonly options: readonly string[] },
+    value: string,
+  ): Promise<string> {
+    const client = await this.client(ref.workspaceId);
+    const { ts } = await slackCall(
+      "chat.postMessage",
+      () =>
+        client.chat.postMessage({
+          channel: ref.channelId,
+          thread_ts: ref.threadTs,
+          ...questionMessage(asked, value),
+          unfurl_links: false,
+          unfurl_media: false,
+        }),
+      messageTimestamp,
+    );
+    return ts;
+  }
+
+  /** Replaces a question's buttons with the choice, or removes them. */
+  async closeQuestion(
+    ref: ThreadRef,
+    ts: string,
+    asked: string,
+    member: MemberId,
+    chosen?: string,
+  ): Promise<void> {
+    const client = await this.client(ref.workspaceId);
+    await slackCall("chat.update", () =>
+      client.chat.update({ channel: ref.channelId, ts, ...answeredMessage(asked, member, chosen) }),
     );
   }
 

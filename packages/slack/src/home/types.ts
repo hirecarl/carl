@@ -1,4 +1,4 @@
-import type { McpPreset, MemberId, MicroUsd, ModelSpec, TaskReceipt } from "@carl/core";
+import type { BrandText, McpPreset, MemberId, MicroUsd, ModelSpec, TaskReceipt } from "@carl/core";
 
 /** Providers whose keys a workspace can save from App Home. */
 export type KeyProvider = "anthropic" | "openai" | "google" | "openrouter";
@@ -130,6 +130,28 @@ export interface WhoMayUseHome {
   readonly editable: boolean;
 }
 
+/** The brand kit as App Home shows it (ADR 0061). */
+export interface BrandHome extends BrandText {
+  /** Whether a logo is saved. */
+  readonly logo: boolean;
+}
+
+export interface ScheduleHome {
+  readonly id: string;
+  readonly prompt: string;
+  /** In words, like "Every weekday at 09:00". */
+  readonly schedule: string;
+  readonly status: "active" | "paused" | "done";
+  /** The next run in the schedule's time zone. */
+  readonly next: string | undefined;
+  readonly last: "done" | "waiting" | "failed" | "limited" | undefined;
+}
+
+export interface SchedulesHome {
+  readonly items: readonly ScheduleHome[];
+  readonly total: number;
+}
+
 /** Everything App Home shows one member. Admin-only data is absent for members. */
 export interface HomeState {
   readonly isAdmin: boolean;
@@ -142,7 +164,11 @@ export interface HomeState {
   readonly instructions?: string | undefined;
   /** Admins only. */
   readonly whoMayUse?: WhoMayUseHome | undefined;
+  /** Self-hosted admins only. */
+  readonly brand?: BrandHome | undefined;
   readonly connections: ConnectionsHome;
+  /** This member's own scheduled tasks. */
+  readonly schedules?: SchedulesHome | undefined;
   readonly spend: SpendHome;
   readonly memory: MemoryHome;
   readonly autoTopUp?: AutoTopUpHome;

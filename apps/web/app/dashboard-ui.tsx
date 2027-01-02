@@ -175,12 +175,15 @@ export function SettingsForm({
   kind,
   once = false,
   className = "form",
+  upload = false,
   children,
 }: Children &
   Team & {
     readonly kind?: string;
     readonly once?: boolean;
     readonly className?: string;
+    /** The form sends a file. */
+    readonly upload?: boolean;
   }) {
   const [changed, setChanged] = useState(false);
   // Each answer from the server starts the one-time fields again, empty.
@@ -192,6 +195,7 @@ export function SettingsForm({
   return (
     <Form
       method="post"
+      {...(upload && { encType: "multipart/form-data" })}
       preventScrollReset
       className={className === "form" ? "form" : `form ${className}`}
       data-changed={changed}

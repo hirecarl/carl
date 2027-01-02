@@ -1,6 +1,7 @@
 import { memberId } from "./ids.js";
 import { mcpPreset } from "./mcp/presets.js";
 import { microUsd } from "./money.js";
+import { pageId } from "./pages.js";
 import { skillName } from "./skills/skill.js";
 import { z } from "zod";
 
@@ -65,6 +66,7 @@ export const auditSetting = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("always_allow_button"), shown: z.boolean() }),
   z.object({ kind: z.literal("instructions"), cleared: z.boolean() }),
+  z.object({ kind: z.literal("brand_kit"), cleared: z.boolean() }),
   z.object({ kind: z.literal("ai_mode"), mode: z.enum(["credits", "own"]) }),
   z.object({
     kind: z.literal("default_limit"),
@@ -133,6 +135,21 @@ export const auditSetting = z.discriminatedUnion("kind", [
     memberId,
   }),
   z.object({ kind: z.literal("api_access"), enabled: z.boolean() }),
+  z.object({
+    kind: z.literal("page"),
+    action: z.enum([
+      "published",
+      "updated",
+      "restored",
+      "shared_workspace",
+      "shared_public",
+      "stopped_public",
+      "made_private",
+      "deleted",
+    ]),
+    id: pageId,
+  }),
+  z.object({ kind: z.literal("public_pages"), enabled: z.boolean() }),
   z.object({ kind: z.literal("learning_channels"), count: z.int().nonnegative() }),
   z.object({ kind: z.literal("fact_forgotten"), id: z.int().positive() }),
   z.object({

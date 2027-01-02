@@ -1,3 +1,6 @@
+import type { QueueJob } from "../job.js";
+import { withinAckBudget } from "../job.js";
+import { errorCode } from "../wiring/config.js";
 import type { HomeContext } from "../home-tab.js";
 import type { Interaction } from "./payloads.js";
 
@@ -15,6 +18,17 @@ export interface InteractionRoute {
 }
 
 export const acknowledged = () => new Response(null, { status: 200 });
+
+/** Queues a button press inside Slack's three seconds. A failure is logged and thrown. */
+export async function queuePress(context: InteractionContext, job: QueueJob, failedEvent: string) {
+  try {
+    await withinAckBudget(() => context.env.CARL_JOBS.send(job), context.startedAt);
+  } catch (error) {
+    const { workspaceId } = job.kind === "message" ? job.message : job;
+    context.logger.error(failedEvent, { workspaceId, code: errorCode(error) });
+    throw error;
+  }
+}
 
 /** Keeps a modal open with an error under the named input block. */
 export function inputErrors(errors: Record<string, string>) {

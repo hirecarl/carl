@@ -80,6 +80,9 @@ async function workspace(name: string) {
   if (env.DB) await install(team, org);
   const agent = await getAgentByName(env.WORKSPACE_AGENT, team);
   await agent.setWorkspaceInstructions({ workspaceId: team, setBy: admin, text: `Notes ${name}` });
+  const actor = { workspaceId: team, memberId: member, orgId: env.DB ? org : undefined };
+  const draft = { title: "Plan", html: "<h1>Plan</h1>", files: [], private: false };
+  await agent.publishPage({ ...actor, channelId: "C1" }, draft);
   const threadName = `${team}:C1:1.000001`;
   const thread = await getAgentByName(env.THREAD_AGENT, threadName);
   await agent.enterThread(threadName);
@@ -186,6 +189,12 @@ it("takes requests from admins who type the workspace name, and lets them cancel
 it("deletes one workspace, refuses late work and can be set up again", async () => {
   const gone = await workspace("GONE");
   const kept = await workspace("KEPT");
+  for (const { agent, team } of [gone, kept])
+    await agent.setBrandKit({
+      workspaceId: team,
+      setBy: admin,
+      text: { colors: "#112233", font: "Inter", tone: "Warm." },
+    });
   const before = await contents(kept);
   const sentBefore = Date.now() - 1_000;
   await gone.agent.requestWipe(gone.team, admin, "Acme");
@@ -195,6 +204,8 @@ it("deletes one workspace, refuses late work and can be set up again", async () 
   expect(store).toEqual({ rows: [], keys: ["wipe:done-at"] });
   expect(thread).toEqual({ rows: [], keys: [] });
   await expect(contents(kept)).resolves.toEqual(before);
+  await expect(gone.agent.brandKit(gone.team)).resolves.toBeUndefined();
+  await expect(kept.agent.brandKit(kept.team)).resolves.toMatchObject({ font: "Inter" });
   await expect(kept.agent.workspaceInstructions(kept.team)).resolves.toBe("Notes KEPT");
   if (env.DB) {
     await expect(installations(gone.team)).resolves.toBe(0);
@@ -394,9 +405,9 @@ hosted("gives the dashboard's wipe and export to this workspace's admins only", 
   const second = await api().auditExport({ ...caller, query: { ...query, before: first.next } });
   if (second.role !== "admin") throw new Error("Expected a page");
   const ids = [...first.rows, ...second.rows].map(({ id }) => id);
-  // 600 inserted and the instructions edit, each once, then nothing more.
-  expect(new Set(ids).size).toBe(601);
-  expect(ids).toHaveLength(601);
+  // 600 inserted and the instructions edit and the page, each once, then nothing more.
+  expect(new Set(ids).size).toBe(602);
+  expect(ids).toHaveLength(602);
   expect(second.next).toBeUndefined();
 
   const after = await api().auditExport({ ...caller, query });

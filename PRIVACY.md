@@ -14,9 +14,13 @@ Carl keeps a 30-day list of when and where each member asked him for something, 
 
 Carl checks Slack replies and reactions on scheduled posts and keeps only the IDs and timestamps needed for those checks.
 
+For a job, Carl stores the goal, the plan, short notes, and any question and answer, so the next check-in can go on. They show only in the conversation the job runs in, or to its owner in a direct message with Carl. Carl deletes them on uninstall.
+
 Carl stores the skills that members save, and sends a skill's text to the configured model provider when a task uses it. A personal skill is visible only to the member who saved it, and workspace admins can't read it in Carl. Carl deletes proposals nobody approves after 30 days, and all skills and proposals on uninstall.
 
 When Carl uses a website for a member, the page loads in a temporary browser at Cloudflare. Carl sends page text to the configured model provider and posts screenshots in the thread when asked. While the member has control, Carl can't read the page, so passwords and codes they type go only to Cloudflare's browser and the site. Afterwards, what Carl reads from a signed-in page can appear in the conversation. Carl keeps no recording, and cookies and sign-ins are gone when the browser closes, after at most 20 minutes. An approval request holds what Carl would type into a page, like other approval requests.
+
+When a member asks for a web page, Carl stores its text, images and last 5 versions, plus any older version still shared. Full members of the workspace can open it, or only its owner when it came from a private conversation or connection. Anyone with the link can open it only after the member approves that version in Slack, and can then copy it or pass the link on. Carl deletes a page 90 days after its last update, when its owner or an admin deletes it, and on uninstall.
 
 When a task starts through the API, Carl keeps the request text until the task starts, and the answer for 24 hours after the task's last change so the app can fetch it. The start of the request and the answer are also in the member's direct messages with Carl in Slack. For each API token, Carl keeps its name, owner, dates and a hash, never the token. He deletes tokens and API tasks on uninstall.
 

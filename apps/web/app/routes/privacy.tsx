@@ -70,7 +70,9 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Schedules and settings.</strong> Scheduled tasks, tool connections and workspace
-          settings that admins configure.
+          settings that admins configure, including a brand kit (logo, colours, font and tone) if an
+          admin saves one. Carl sends the kit to the code sandbox when he makes a file, and the
+          colours and tone to the model provider when he makes a file or an image.
         </li>
         <li>
           <strong>Workspace activity log.</strong> Carl keeps up to 1,000 approval decisions and
@@ -81,6 +83,13 @@ export default function Privacy() {
         <li>
           <strong>Files.</strong> Files Carl produces are posted to the Slack thread. Our copies
           expire after 7 days.
+        </li>
+        <li>
+          <strong>Web pages.</strong> Pages you ask Carl to publish, with their images and recent
+          versions. Your workspace can open them, or only you when they come from a private
+          conversation or connection. Anyone with the link can open one only after you approve it in
+          Slack. We delete a page 90 days after its last update, when you or an admin delete it, and
+          on uninstall.
         </li>
         <li>
           <strong>Usage and billing.</strong> Credit purchases, balances and usage records such as

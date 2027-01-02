@@ -11,6 +11,7 @@ import {
   Toast,
   askAdmin,
 } from "../dashboard-ui.js";
+import { BrandPanel } from "../brand-panel.js";
 import { NamePicker, NamesUnavailable } from "../name-picker.js";
 import type { Route } from "./+types/instructions.js";
 
@@ -151,6 +152,7 @@ export default function Instructions({ loaderData, actionData }: Route.Component
       {settings?.chosenMembers !== undefined && (
         <WhoCanUse chosen={settings.chosenMembers} names={names} team={team} />
       )}
+      {settings?.brand && <BrandPanel brand={settings.brand} team={team} />}
       <Toast result={actionData} />
     </>
   );
